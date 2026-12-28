@@ -169,16 +169,16 @@ export function getFoldersClientHelperMembers() {
         },
 
         async queueSelectedForRelatedPins(pinIdsOverride = null) {
-          if (!this.activeFolderId || this.queueingPinGraphSeeds) return;
+          if (!this.activeFolderId || this.queueingPinGraphSeeds) return false;
           const rawList = Array.isArray(pinIdsOverride) && pinIdsOverride.length ? pinIdsOverride : this.selectedStudioPinIds;
           const pinIds = Array.from(new Set((rawList || []).map((id) => String(id || '').trim()).filter((id) => /^\\d{10,30}$/.test(id))));
           if (!pinIds.length) {
             this.showToast('Select at least one pin first', 'warning');
-            return;
+            return false;
           }
           if (pinIds.length > 50) {
             this.showToast('Select up to 50 pins per Related Pins extraction batch', 'warning');
-            return;
+            return false;
           }
           this.queueingPinGraphSeeds = true;
           try {
@@ -197,13 +197,16 @@ export function getFoldersClientHelperMembers() {
               this.invalidateBootstrap('folders');
               await this.loadPinGraphSeeds();
               this._emitCampaignPinMutationCounts('pin_graph_seeds_extract');
+              return true;
             } else if (res.status === 409) {
               this.showToast(data.message || 'Related Pins crawl is already queued for the selected pin(s)', 'warning');
             } else {
               this.showToast(data.message || data.error || 'Failed to launch Related Pins crawl', 'error');
             }
+            return false;
           } catch (err) {
             this.showToast('Network error: ' + err.message, 'error');
+            return false;
           } finally {
             this.queueingPinGraphSeeds = false;
           }
@@ -220,8 +223,8 @@ export function getFoldersClientHelperMembers() {
             this.showToast('No valid Pin IDs found', 'warning');
             return;
           }
-          await this.queueSelectedForRelatedPins(ids);
-          this.manualPinGraphSeedInput = '';
+          const ok = await this.queueSelectedForRelatedPins(ids);
+          if (ok) this.manualPinGraphSeedInput = '';
         },
 
         async removePinGraphSeed(pinId) {

@@ -145,15 +145,18 @@ export function evaluateOvernightAnomalies(telemetry, { env = process.env } = {}
   }
 
   const s7 = telemetry?.stage7 || {};
-  if (s7.result === 'cancelled') {
-    anomalies.push({ code: 'stage_cancelled', severity: 'warning', stage: 'kickoff-tail', message: 'Stage 7 - Kickoff Overnight Tail was cancelled' });
-  }
+  if (s7.result === 'cancelled') anomalies.push({ code: 'stage_cancelled', severity: 'warning', stage: 'kickoff-tail', message: 'Stage 7 - Kickoff Overnight Tail was cancelled' });
   const s7Expected = !preflightFailed && !anyStageCancelled && s7.result !== 'cancelled' && s7.result !== 'skipped';
   if ((s7Expected && (s7.result === 'failure' || s7.outcome_ok === false)) || Number(s7.error_count || 0) > 0) {
     anomalies.push({
       code: 'stage7_error', severity: 'critical', result: s7.result, http_status: Number(s7.http_status || 0),
       tail_stage: s7.tail_stage || '', error_count: Number(s7.error_count || 0),
       message: `Stage 7 Tail Drain error (result=${s7.result}, http=${s7.http_status || 0}, errors=${s7.error_count || 0})`
+    });
+  } else if (s7Expected && s7.tail_stage === 'yielded_to_next_night') {
+    anomalies.push({
+      code: 'stage7_yielded', severity: 'warning', result: s7.result, http_status: Number(s7.http_status || 0),
+      tail_stage: s7.tail_stage, message: 'Stage 7 Tail Drain yielded to an active overnight stage heartbeat (dispatched=0)'
     });
   }
 

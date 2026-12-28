@@ -226,7 +226,7 @@ export async function executeDualSerpPasses(sql, {
   excludePromoted, excludeBoardsAndSuggestions, excludeIgnoredPins, ignoredPinSet,
   skipTopEnrich = false, skipGuestPass = false, sharedGuestFetchResult = null,
   authHooks: hoistedAuthHooks = null, poolSession = null, env = null, shardIndex = null,
-  prefetchTasks = null, onHeartbeat = null, signal = null
+  prefetchTasks = null, onHeartbeat = null, signal = null, folderId = null, explicitFolderId = null, authLane = null
 }) {
   let authFetchRes = null, authPassAttempted = false, authPassSucceeded = false, authLeaseReason = null;
   const authBusyDegraded = false;
@@ -329,7 +329,8 @@ export async function executeDualSerpPasses(sql, {
         authPassAttempted = true;
         return executeZoneASerpAuthBurst(sql, {
           workspaceId, keywordId, cookieId, cookieSource: effectiveCookieSource,
-          rawCookie, hoistedAuthHooks, poolSession, env, shardIndex, signal, runBurstFn: runAuthBurst
+          rawCookie, hoistedAuthHooks, poolSession, env, shardIndex, signal, runBurstFn: runAuthBurst,
+          authLane: authLane || ((explicitFolderId ?? folderId) ? 'folder_intake' : 'stage1a_serp')
         }).then((out) => { authLeaseReason = out?.authLeaseReason || null; });
       })()
     : Promise.resolve();

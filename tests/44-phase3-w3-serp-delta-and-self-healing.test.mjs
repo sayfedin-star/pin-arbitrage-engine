@@ -451,7 +451,7 @@ describe('44.4 Phase 3 Objective 3: Watchlist/Related 0-Candidate Stamping, Dyna
       assert.equal(dispatchedBodies.length, 1);
       assert.equal(dispatchedBodies[0].body.inputs.mode, 'seed_deep');
       assert.equal(dispatchedBodies[0].body.inputs.trigger_source, 'manual');
-      assert.equal(dispatchedBodies[0].body.inputs.seed_pin_id, '100000000041');
+      assert.equal(dispatchedBodies[0].body.inputs.seed_pin_id, '100000000041,100000000042');
       assert.equal(dispatchedBodies[0].body.inputs.max_pages, '20');
     } finally {
       await wlApp.close();

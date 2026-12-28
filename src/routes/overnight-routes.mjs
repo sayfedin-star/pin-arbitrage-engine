@@ -131,6 +131,7 @@ export async function runOvernightTailDrain(sql, {
   globalHandoff = false,
   source = 'overnight_tail',
   triggerSource = 'overnight_tail',
+  githubRunId = null,
   dryRun = false,
   limit = 25,
   nowMs = Date.now()
@@ -139,6 +140,9 @@ export async function runOvernightTailDrain(sql, {
   const cleanTrigger = ['manual', 'scheduled_rehunt', 'overnight_tail'].includes(String(triggerSource || '').trim())
     ? String(triggerSource).trim()
     : 'overnight_tail';
+  const cleanRunId = (githubRunId !== null && githubRunId !== undefined && String(githubRunId).trim())
+    ? String(githubRunId).trim().slice(0, 128)
+    : null;
   const checkedAt = new Date(nowMs).toISOString();
   const maybeRefreshTailHeartbeat = async (scopeWorkspaceId) => {
     if (dryRun || cleanTrigger !== 'overnight_tail') return;
@@ -146,7 +150,7 @@ export async function runOvernightTailDrain(sql, {
       stage: 'kickoff_tail',
       workflow: OVERNIGHT_STAGE_WORKFLOWS.kickoff_tail,
       workspaceScope: scopeWorkspaceId !== null && scopeWorkspaceId !== undefined ? String(scopeWorkspaceId) : 'all',
-      githubRunId: null,
+      githubRunId: cleanRunId,
       nowMs
     });
   };
@@ -156,7 +160,14 @@ export async function runOvernightTailDrain(sql, {
   };
 
   const activeHeartbeat = await readOvernightStageHeartbeat(sql, { nowMs });
-  if (activeHeartbeat && activeHeartbeat.stage && activeHeartbeat.stage !== 'kickoff_tail') {
+  const sameRunUpstreamHandoff = Boolean(
+    activeHeartbeat &&
+    cleanSource === 'overnight_tail' &&
+    cleanRunId &&
+    activeHeartbeat.github_run_id &&
+    activeHeartbeat.github_run_id === cleanRunId
+  );
+  if (activeHeartbeat && activeHeartbeat.stage && activeHeartbeat.stage !== 'kickoff_tail' && !sameRunUpstreamHandoff) {
     return buildTailDrainOutcome({
       stage: 'yielded_to_next_night',
       source: cleanSource,
@@ -290,6 +301,10 @@ export async function overnightRoutesPlugin(app) {
 
     const source = String(body?.source ?? searchParams?.get('source') ?? 'overnight_tail').trim().slice(0, 64) || 'overnight_tail';
     const triggerSource = String(body?.trigger_source ?? searchParams?.get('trigger_source') ?? 'overnight_tail').trim() || 'overnight_tail';
+    const rawRunId = body?.github_run_id ?? body?.githubRunId ?? searchParams?.get('github_run_id') ?? null;
+    const githubRunId = (rawRunId !== null && rawRunId !== undefined && String(rawRunId).trim())
+      ? String(rawRunId).trim().slice(0, 128)
+      : null;
     const dryRun = body?.dry_run === true || body?.dryRun === true;
     const limit = clampLimit(body?.limit, 25, 100);
 
@@ -299,6 +314,7 @@ export async function overnightRoutesPlugin(app) {
         workspaceId: wsCheck.value,
         source,
         triggerSource,
+        githubRunId,
         dryRun,
         limit
       });

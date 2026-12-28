@@ -47,6 +47,7 @@ export async function evaluateOvernightCollision(
     isScoped = false,
     isFanout = false,
     force = false,
+    blockAllOvernightStages = false,
     nowMs = Date.now()
   } = {}
 ) {
@@ -90,7 +91,9 @@ export async function evaluateOvernightCollision(
 
   const cleanWorkflow = normalizeWorkflowFile(workflowFile);
   const scopesOverlap = doesWorkspaceScopeOverlap(hb.workspace_scope, workspaceId);
-  const stageMatches = (Boolean(cleanWorkflow) && activeWorkflow === cleanWorkflow) || hb.stage === 'preflight';
+  const stageMatches = Boolean(blockAllOvernightStages)
+    || (Boolean(cleanWorkflow) && activeWorkflow === cleanWorkflow)
+    || hb.stage === 'preflight';
 
   if (scopesOverlap && stageMatches && !force) {
     return {

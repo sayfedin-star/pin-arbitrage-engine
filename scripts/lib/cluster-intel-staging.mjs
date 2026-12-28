@@ -7,6 +7,7 @@
  * and `scripts/lib/cluster-intel-campaign.mjs` comfortably well below `< 430 LOC`.
  */
 
+import { jsonbParam } from '../../src/db/client.mjs';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { batchFinalizeRelatedSeedStatuses } from './cluster-intel-staging-batch.mjs';
 import { isValidPinId, redactSecrets } from '../../src/http/security-and-response.mjs';
@@ -275,12 +276,16 @@ export async function finalizeCrawledSeedStaging(dbSql, {
 /**
  * Stage-2 finalizer invoked after all parallel Job-2 enrichment workers complete:
  * stamps `campaign_pin_graph_seeds.status = 'crawled'` and owning workspace timestamps
- * strictly for seeds verified as crawled in Job 1 (never overwriting `'failed'` or un-crawled seeds).
+ * strictly for seeds verified as crawled in Job 1 (never overwriting `'failed'`), and
+ * transitions uncrawled `'queued'` campaign seeds (without an active foreign lease) to `'failed'`.
  */
 export async function finalizeRelatedSeedStatuses(dbSql, {
   seeds = [],
   workspaceFilterId = null,
+  folderFilterId = null,
   runStartedAt = null,
+  callerLeaseToken = null,
+  checkSeedsFailed = false,
   markCampaignPinGraphSeedStatus
 } = {}) {
   const seedList = Array.isArray(seeds) ? seeds : [];
@@ -288,28 +293,89 @@ export async function finalizeRelatedSeedStatuses(dbSql, {
   const pinIds = Array.from(new Set(seedList.map((s) => String(s?.pin_id || '').trim()).filter((id) => /^\d{10,30}$/.test(id))));
   if (pinIds.length === 0) return;
 
-  const crawledRows = await dbSql`
-    SELECT cs.pin_id FROM cluster_seeds cs
-    WHERE cs.pin_id = ANY(${pinIds}::text[])
-      AND cs.last_crawled_at IS NOT NULL
-      AND (${runStartedAt}::timestamptz IS NULL OR cs.last_crawled_at >= ${runStartedAt}::timestamptz);
-  `;
+  const crawledRows = checkSeedsFailed
+    ? []
+    : await dbSql`
+        SELECT cs.pin_id FROM cluster_seeds cs
+        WHERE cs.pin_id = ANY(${pinIds}::text[])
+          AND cs.last_crawled_at IS NOT NULL
+          AND (${runStartedAt}::timestamptz IS NULL OR cs.last_crawled_at >= ${runStartedAt}::timestamptz);
+      `;
   const crawledPinSet = new Set((Array.isArray(crawledRows) ? crawledRows : []).map((r) => String(r?.pin_id || '').trim()).filter(Boolean));
-  if (crawledPinSet.size === 0) return;
+  if (crawledPinSet.size > 0) {
+    const failedRows = await dbSql`
+      SELECT cpgs.folder_id, cpgs.workspace_id, cpgs.seed_pin_id FROM campaign_pin_graph_seeds cpgs
+      WHERE cpgs.seed_pin_id = ANY(${Array.from(crawledPinSet)}::text[]) AND cpgs.status = 'failed';
+    `;
+    const failedLinkKeys = new Set(
+      (Array.isArray(failedRows) ? failedRows : []).map((r) => `${Number(r.workspace_id)}:${Number(r.folder_id)}:${String(r.seed_pin_id).trim()}`)
+    );
 
-  const failedRows = await dbSql`
-    SELECT cpgs.folder_id, cpgs.workspace_id, cpgs.seed_pin_id FROM campaign_pin_graph_seeds cpgs
-    WHERE cpgs.seed_pin_id = ANY(${Array.from(crawledPinSet)}::text[]) AND cpgs.status = 'failed';
+    await batchFinalizeRelatedSeedStatuses(dbSql, {
+      seedList,
+      crawledPinSet,
+      failedLinkKeys,
+      workspaceFilterId,
+      markCampaignPinGraphSeedStatus
+    });
+  }
+
+  const uncrawledPinIds = pinIds.filter((id) => !crawledPinSet.has(id)).sort((a, b) => a.localeCompare(b));
+  if (uncrawledPinIds.length === 0) return;
+  const cleanWid = parsePositiveWorkspaceId(workspaceFilterId);
+  const cleanFid = parsePositiveWorkspaceId(folderFilterId);
+  const rawTok = typeof callerLeaseToken === 'string' ? callerLeaseToken.trim().toLowerCase() : '';
+  const cleanLeaseTok = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(rawTok) ? rawTok : null;
+
+  if (cleanFid !== null || cleanWid !== null) {
+    await dbSql`
+      UPDATE campaign_pin_graph_seeds cpgs
+      SET status = 'failed'
+      WHERE cpgs.seed_pin_id = ANY(${uncrawledPinIds}::text[])
+        AND cpgs.status = 'queued'
+        AND (${cleanWid}::int IS NULL OR cpgs.workspace_id = ${cleanWid}::int)
+        AND (${cleanFid}::int IS NULL OR cpgs.folder_id = ${cleanFid}::int)
+        AND NOT EXISTS (
+          SELECT 1 FROM cluster_seeds cs_l
+          WHERE cs_l.pin_id = cpgs.seed_pin_id
+            AND cs_l.crawl_lease_until > NOW()
+            AND (${cleanLeaseTok}::uuid IS NULL OR cs_l.crawl_lease_token IS DISTINCT FROM ${cleanLeaseTok}::uuid)
+        );
+    `;
+    return;
+  }
+
+  const scopedPairs = [];
+  const seenPair = new Set();
+  for (const seed of seedList) {
+    const pid = String(seed?.pin_id || '').trim();
+    if (crawledPinSet.has(pid)) continue;
+    for (const link of (Array.isArray(seed?.campaign_links) ? seed.campaign_links : [])) {
+      const lfid = parsePositiveWorkspaceId(link?.folder_id);
+      const lwid = parsePositiveWorkspaceId(link?.workspace_id);
+      if (!lfid || !lwid) continue;
+      const k = `${lwid}:${lfid}:${pid}`;
+      if (!seenPair.has(k)) {
+        seenPair.add(k);
+        scopedPairs.push({ workspace_id: lwid, folder_id: lfid, seed_pin_id: pid });
+      }
+    }
+  }
+  if (scopedPairs.length === 0) return;
+  scopedPairs.sort((a, b) => (a.workspace_id - b.workspace_id) || (a.folder_id - b.folder_id) || a.seed_pin_id.localeCompare(b.seed_pin_id));
+  await dbSql`
+    UPDATE campaign_pin_graph_seeds cpgs
+    SET status = 'failed'
+    FROM jsonb_to_recordset(${jsonbParam(dbSql, scopedPairs)}) AS x(workspace_id int, folder_id int, seed_pin_id text)
+    WHERE cpgs.workspace_id = x.workspace_id
+      AND cpgs.folder_id = x.folder_id
+      AND cpgs.seed_pin_id = x.seed_pin_id
+      AND cpgs.status = 'queued'
+      AND NOT EXISTS (
+        SELECT 1 FROM cluster_seeds cs_l
+        WHERE cs_l.pin_id = cpgs.seed_pin_id
+          AND cs_l.crawl_lease_until > NOW()
+          AND (${cleanLeaseTok}::uuid IS NULL OR cs_l.crawl_lease_token IS DISTINCT FROM ${cleanLeaseTok}::uuid)
+      );
   `;
-  const failedLinkKeys = new Set(
-    (Array.isArray(failedRows) ? failedRows : []).map((r) => `${Number(r.workspace_id)}:${Number(r.folder_id)}:${String(r.seed_pin_id).trim()}`)
-  );
-
-  await batchFinalizeRelatedSeedStatuses(dbSql, {
-    seedList,
-    crawledPinSet,
-    failedLinkKeys,
-    workspaceFilterId,
-    markCampaignPinGraphSeedStatus
-  });
 }

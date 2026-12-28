@@ -187,8 +187,8 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
   try {
     rows = await sql`
       WITH ws_seeds AS (
-        SELECT cpgs.created_at, (cpgs.status = 'crawled') AS is_crawled,
-          CASE WHEN cpgs.status = 'crawled' THEN cpgs.last_crawled_at ELSE NULL END AS last_crawled_at,
+        SELECT cpgs.created_at, (cpgs.status = 'crawled' OR cpgs.last_crawled_at IS NOT NULL) AS is_crawled,
+          cpgs.last_crawled_at,
           cpgs.status, CASE cpgs.status WHEN 'queued' THEN 0 WHEN 'crawled' THEN 1 ELSE 2 END AS status_pri
         FROM campaign_pin_graph_seeds cpgs
         WHERE cpgs.workspace_id = ${wid} AND cpgs.seed_pin_id = ${cleanPinId}
@@ -203,6 +203,8 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
         FROM cluster_seeds cs_u
         JOIN LATERAL (
           SELECT MIN(src_ts) AS created_at FROM (
+            SELECT cpgs_own.created_at AS src_ts FROM campaign_pin_graph_seeds cpgs_own WHERE cpgs_own.workspace_id = ${wid} AND cpgs_own.seed_pin_id = ${cleanPinId} AND (cpgs_own.status = 'crawled' OR cpgs_own.last_crawled_at IS NOT NULL)
+            UNION ALL
             SELECT ksp_g.first_seen_at AS src_ts FROM keyword_serp_positions ksp_g
             WHERE ksp_g.workspace_id = ${wid} AND ksp_g.pin_id = ${cleanPinId}
               AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip_g WHERE kip_g.workspace_id = ${wid} AND kip_g.keyword_id = ksp_g.keyword_id AND kip_g.pin_id = ksp_g.pin_id)
@@ -213,7 +215,7 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
             UNION ALL
             SELECT ctp_g.added_at AS src_ts FROM campaign_tracked_pins ctp_g WHERE ctp_g.workspace_id = ${wid} AND ctp_g.pin_id = ${cleanPinId} AND ctp_g.is_active = TRUE
             UNION ALL
-            SELECT ww_own.created_at AS src_ts FROM workspace_watchlist ww_own WHERE ww_own.workspace_id = ${wid} AND ww_own.entity_type = 'pin' AND ww_own.entity_key = ${cleanPinId.toLowerCase()} AND ww_own.is_paused = FALSE
+            SELECT ww_own.created_at AS src_ts FROM workspace_watchlist ww_own WHERE ww_own.workspace_id = ${wid} AND ww_own.entity_type = 'pin' AND ww_own.entity_key = ${cleanPinId} AND (ww_own.is_paused = FALSE OR ww_own.last_swept_at IS NOT NULL)
             UNION ALL
             SELECT wctp_g.enrolled_at AS src_ts FROM workspace_creator_tracked_pins wctp_g WHERE wctp_g.workspace_id = ${wid} AND wctp_g.pin_id = ${cleanPinId} AND wctp_g.is_active = TRUE
             UNION ALL

@@ -73,12 +73,12 @@ describe('33. Cutover P1-02 — Sole-Owner Destructive Lock Cascade Protection',
 });
 
 describe('33. Cutover P1-03 — Zero-Oracle Seed Admission & Atomic Extract Pre-Flight', () => {
-  it('rejects unowned and mixed-ownership pin batches in launchManualRelatedSeedDeep with 404 before runInTx and admits owned batches', async () => {
+  it('rejects unowned/mixed standalone batches & foreign folders with 404 before runInTx while admitting owned-folder Option B external seeds', async () => {
     const ownedInWs2 = new Set(['900000000801', '900000000802']);
     let txStarted = 0;
     const writeOps = [];
     const sql = createMockSql((q, vals) => {
-      if (/FROM keyword_folders/i.test(q)) return [{ id: 20, workspace_id: 2, name: 'WS2 Camp', metadata: {} }];
+      if (/FROM keyword_folders/i.test(q)) return vals.some((v) => Number(v) === 20) ? [{ id: 20, workspace_id: 2, name: 'WS2 Camp', metadata: {} }] : [];
       if (/WITH visible_links/i.test(q)) {
         const pid = String(vals.find((v) => /^\d{10,30}$/.test(String(v || ''))) || '');
         return [{ owned: ownedInWs2.has(pid), anchor_ts: ownedInWs2.has(pid) ? '2026-12-01T00:00:00.000Z' : null }];
@@ -89,7 +89,8 @@ describe('33. Cutover P1-03 — Zero-Oracle Seed Admission & Atomic Extract Pre-
       }
       if (/INSERT INTO (universal_master_pins|cluster_seeds|campaign_pin_graph_seeds)/i.test(q)) {
         writeOps.push(q);
-        return [{ pin_id: '900000000801', seed_pin_id: '900000000801' }, { pin_id: '900000000802', seed_pin_id: '900000000802' }];
+        const arr = vals.find((v) => Array.isArray(v)) || [];
+        return arr.map((id) => ({ pin_id: String(id), seed_pin_id: String(id) }));
       }
       return [];
     });
@@ -99,13 +100,19 @@ describe('33. Cutover P1-03 — Zero-Oracle Seed Admission & Atomic Extract Pre-
     };
     const ghEnv = { GITHUB_TOKEN: 'ghp_test_token_123456', GITHUB_REPOSITORY: 'owner/repo' };
 
+    // Standalone (folderId: null) strictly rejects unowned and mixed batches with 404 before runInTx
     await assert.rejects(
-      () => launchManualRelatedSeedDeep(sql, { folderId: 20, workspaceId: 2, pinIds: ['999999999901'], env: ghEnv }),
+      () => launchManualRelatedSeedDeep(sql, { folderId: null, workspaceId: 2, pinIds: ['999999999901'], env: ghEnv }),
       (err) => err?.status === 404 && err?.statusCode === 404
     );
     await assert.rejects(
-      () => launchManualRelatedSeedDeep(sql, { folderId: 20, workspaceId: 2, pinIds: ['900000000801', '999999999901'], env: ghEnv }),
+      () => launchManualRelatedSeedDeep(sql, { folderId: null, workspaceId: 2, pinIds: ['900000000801', '999999999901'], env: ghEnv }),
       (err) => err?.status === 404 && err?.code === 'NOT_FOUND'
+    );
+    // Foreign folder_id strictly rejects with 404 before runInTx
+    await assert.rejects(
+      () => launchManualRelatedSeedDeep(sql, { folderId: 999, workspaceId: 2, pinIds: ['999999999901'], env: ghEnv }),
+      (err) => err?.status === 404
     );
     assert.equal(txStarted, 0, 'Rejected seed batches must NEVER open runInTx');
     assert.equal(writeOps.length, 0, 'Rejected seed batches must perform ZERO DB writes');
@@ -118,6 +125,15 @@ describe('33. Cutover P1-03 — Zero-Oracle Seed Admission & Atomic Extract Pre-
     assert.equal(okRes.ok, true);
     assert.equal(okRes.seed_count, 2);
     assert.equal(writeOps.length, 3);
+
+    // Owned folder_id admits external numeric Pin IDs under Option B (UMP ON CONFLICT DO NOTHING + Zero-IDOR)
+    const extRes = await withMockedGlobalFetch(
+      async () => new Response(null, { status: 204 }),
+      () => launchManualRelatedSeedDeep(sql, { folderId: 20, workspaceId: 2, pinIds: ['999999999901'], env: ghEnv })
+    );
+    assert.equal(txStarted, 2);
+    assert.equal(extRes.ok, true);
+    assert.equal(extRes.seed_count, 1);
   });
 
   it('enforces 405 on retired POST /api/folders/:id/pin-graph-seeds and 400/404/503/502/202 on canonical POST /api/related-pins/extract', async () => {
@@ -125,7 +141,7 @@ describe('33. Cutover P1-03 — Zero-Oracle Seed Admission & Atomic Extract Pre-
     const writeOps = [];
     const sql = createMockSql((q, vals) => {
       if (/FROM workspaces w/i.test(q)) return WORKSPACES_FIXTURE;
-      if (/FROM keyword_folders/i.test(q)) return [{ id: 20, workspace_id: 2, name: 'WS2 Camp', metadata: {} }];
+      if (/FROM keyword_folders/i.test(q)) return vals.some((v) => Number(v) === 20) ? [{ id: 20, workspace_id: 2, name: 'WS2 Camp', metadata: {} }] : [];
       if (/WITH visible_links/i.test(q)) {
         const pid = String(vals.find((v) => /^\d{10,30}$/.test(String(v || ''))) || '');
         return [{ owned: ownedInWs2.has(pid), anchor_ts: ownedInWs2.has(pid) ? '2026-12-01T00:00:00.000Z' : null }];
@@ -139,12 +155,13 @@ describe('33. Cutover P1-03 — Zero-Oracle Seed Admission & Atomic Extract Pre-
       }
       if (/INSERT INTO (universal_master_pins|cluster_seeds|campaign_pin_graph_seeds)|UPDATE campaign_pin_graph_seeds/i.test(q)) {
         writeOps.push(q);
-        return [{ pin_id: '900000000811', seed_pin_id: '900000000811', source_type: 'manual', status: 'queued' }];
+        const arr = vals.find((v) => Array.isArray(v)) || ['900000000811'];
+        return arr.map((id) => ({ pin_id: String(id), seed_pin_id: String(id), source_type: 'manual', status: 'queued' }));
       }
       return [];
     });
 
-    // 1. No GITHUB_TOKEN: retired route returns 405; canonical route validates 400 upfront, 404 unowned, and 503 pre-flight with ZERO queued row writes
+    // 1. No GITHUB_TOKEN: retired route returns 405; canonical route validates 400 upfront, 404 standalone/foreign-folder, and 503 pre-flight with ZERO queued row writes
     const noTokApp = await createPooledTestApp({ sql, env: { GITHUB_TOKEN: '', GITHUB_PAT: '' } });
     let ghDials = 0;
     try {
@@ -160,9 +177,16 @@ describe('33. Cutover P1-03 — Zero-Oracle Seed Admission & Atomic Extract Pre-
           assert.equal(r400.statusCode, 400, `Expected 400 for ${JSON.stringify(badPayload)}, got ${r400.statusCode}`);
         }
 
-        const r404 = await noTokApp.inject({ method: 'POST', url: '/api/related-pins/extract', headers: WS_HEADERS(2), payload: JSON.stringify({ folder_id: 20, pin_ids: ['999999999901'] }) });
-        assert.equal(r404.statusCode, 404, 'Unowned pin must fail 404 before token pre-flight');
-        assert.equal(r404.json().error, 'NOT_FOUND');
+        const r404Standalone = await noTokApp.inject({ method: 'POST', url: '/api/related-pins/extract', headers: WS_HEADERS(2), payload: JSON.stringify({ pin_ids: ['999999999901'] }) });
+        assert.equal(r404Standalone.statusCode, 404, 'Standalone unowned pin (folder_id: null) must fail 404 before token pre-flight');
+        assert.equal(r404Standalone.json().error, 'NOT_FOUND');
+
+        const r404ForeignFolder = await noTokApp.inject({ method: 'POST', url: '/api/related-pins/extract', headers: WS_HEADERS(2), payload: JSON.stringify({ folder_id: 999, pin_ids: ['999999999901'] }) });
+        assert.equal(r404ForeignFolder.statusCode, 404, 'Foreign folder_id must fail 404 before token pre-flight');
+        assert.equal(r404ForeignFolder.json().error, 'NOT_FOUND');
+
+        const r503ExtOwned = await noTokApp.inject({ method: 'POST', url: '/api/related-pins/extract', headers: WS_HEADERS(2), payload: JSON.stringify({ folder_id: 20, pin_ids: ['999999999901'] }) });
+        assert.equal(r503ExtOwned.statusCode, 503, 'Owned folder external pin passes Option B admission and hits 503 GITHUB_TOKEN_MISSING');
 
         const r503 = await noTokApp.inject({ method: 'POST', url: '/api/related-pins/extract', headers: WS_HEADERS(2), payload: JSON.stringify({ folder_id: 20, pin_ids: ['900000000811'] }) });
         assert.equal(r503.statusCode, 503, `Expected 503 GITHUB_TOKEN_MISSING, got ${r503.statusCode}: ${r503.body}`);
@@ -172,7 +196,7 @@ describe('33. Cutover P1-03 — Zero-Oracle Seed Admission & Atomic Extract Pre-
       await noTokApp.close();
     }
 
-    // 2. With GITHUB_TOKEN: GitHub 502 propagates non-200 status + rollback; GitHub 204 returns HTTP 202
+    // 2. With GITHUB_TOKEN: GitHub 502 propagates non-200 status + rollback; GitHub 204 returns HTTP 202 for owned & Option B external folder seeds
     const tokApp = await createPooledTestApp({ sql, env: { GITHUB_TOKEN: 'ghp_test_token_123456', GITHUB_REPOSITORY: 'owner/repo' } });
     try {
       await withMockedGlobalFetch(async () => new Response('Bad Gateway', { status: 502 }), async () => {
@@ -198,6 +222,13 @@ describe('33. Cutover P1-03 — Zero-Oracle Seed Admission & Atomic Extract Pre-
         assert.equal(body.seed_count, 1);
         assert.equal(body.max_pages, 15);
         assert.ok(writeOps.some((q) => /INSERT INTO campaign_pin_graph_seeds/i.test(q)));
+
+        const r202Ext = await tokApp.inject({
+          method: 'POST', url: '/api/related-pins/extract',
+          headers: WS_HEADERS(2), payload: JSON.stringify({ folder_id: 20, pin_ids: ['999999999901'] })
+        });
+        assert.equal(r202Ext.statusCode, 202, r202Ext.body);
+        assert.equal(r202Ext.json().seed_count, 1);
       });
     } finally {
       await tokApp.close();

@@ -308,7 +308,7 @@ jobs:
   consolidate:
     name: Stage 2 - Finalize Seeds & Notify VPS Cache Refresh
     needs: [check-seeds, crawl-seeds, plan-enrich, enrich-candidates]
-    if: always() && !cancelled() && needs.check-seeds.result == 'success' && needs.check-seeds.outputs.has_seeds == 'true'
+    if: always() && (needs.check-seeds.result != 'success' || needs.check-seeds.outputs.has_seeds == 'true' || cancelled())
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -342,6 +342,7 @@ jobs:
           FORCE_RECRAWL: ${{ inputs.force_recrawl && 'true' || 'false' }}
           RUN_STARTED_AT: ${{ needs.check-seeds.outputs.run_started_at }}
           MANIFEST_KEY: ${{ needs.check-seeds.outputs.manifest_key }}
+          CHECK_SEEDS_RESULT: ${{ needs.check-seeds.result }}
           TRIGGER_SOURCE: ${{ inputs.trigger_source || 'manual' }}
         run: |
           _mask() { local _m; _m="$(printf '%s' "$1" | tr -d '\r\n')"; if [ -n "$_m" ]; then printf '::add-mask::%s\n' "$_m"; fi; }
@@ -355,6 +356,7 @@ jobs:
           export DISPATCH_LEASE_TOKEN
           node scripts/cluster-intelligence.mjs --job=finalize
       - name: Notify VPS Server Post-Crawl Fan-Out
+        if: success() && !cancelled() && needs.check-seeds.result == 'success' && needs.check-seeds.outputs.has_seeds == 'true'
         uses: ./.github/actions/notify-fanout
         with:
           app-public-url: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}

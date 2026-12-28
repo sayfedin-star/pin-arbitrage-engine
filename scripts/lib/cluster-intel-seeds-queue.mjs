@@ -262,7 +262,8 @@ export async function resolveSeedsQueue({
   );
 
   // Multi-seed lease pickup: when `dispatch_lease_token` is supplied in `seed_deep` mode,
-  // select ALL 1..50 cluster_seeds stamped with that batch token (falling back to `rawIdsAll` if empty/absent).
+  // union ALL 1..50 cluster_seeds stamped with that batch token with any explicit `rawIdsAll`
+  // (fail-closed on DB errors after `sqlWithRetry` so batches never silently collapse to 1 pin).
   const cleanLeaseToken = parseDispatchLeaseToken(dispatchLeaseToken, [], {});
   let effectiveRawIdsAll = Array.isArray(rawIdsAll) ? rawIdsAll : [];
   if (cleanLeaseToken && crawlMode === 'seed_deep' && typeof sql === 'function') {
@@ -272,16 +273,20 @@ export async function resolveSeedsQueue({
       WHERE crawl_lease_token = ${cleanLeaseToken}::uuid
       ORDER BY pin_id ASC
       LIMIT ${effectiveQueueLimit};
-    `).catch((err) => {
-      if (isFatalPgSqlError(err)) throw err;
-      return [];
-    });
+    `);
     const leasedPinIds = Array.from(new Set(
       (Array.isArray(leasedRows) ? leasedRows : [])
         .map((r) => String(r?.pin_id || '').trim())
         .filter((id) => /^\d{10,30}$/.test(id))
     ));
-    if (leasedPinIds.length > 0) effectiveRawIdsAll = leasedPinIds;
+    if (leasedPinIds.length > 0) {
+      const merged = new Set(leasedPinIds);
+      for (const id of effectiveRawIdsAll) {
+        const s = String(id || '').trim();
+        if (/^\d{10,30}$/.test(s)) merged.add(s);
+      }
+      effectiveRawIdsAll = Array.from(merged).sort((a, b) => a.localeCompare(b));
+    }
   }
 
   let rawIds = effectiveRawIdsAll;

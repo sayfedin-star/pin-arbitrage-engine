@@ -136,7 +136,7 @@ describe('174.1 Atomic 90m cluster_seeds Pre-Lease, Partial-Claim Filtering & 40
       assert.deepEqual([db.clusterSeeds.get(p1).crawl_lease_token, db.clusterSeeds.get(p1).ttl_min], [tok, 90]);
       assert.equal(db.clusterSeeds.get(p4Expired).crawl_lease_token, tok);
       assert.equal(db.clusterSeeds.get(p2Foreign).crawl_lease_token, foreignTok, 'Foreign lease must NEVER be overwritten');
-      assert.deepEqual([dispatched[0].dispatch_lease_token, dispatched[0].seed_pin_id, dispatched[0].trigger_source, dispatched[0].mode], [tok, p1, 'manual', 'seed_deep']);
+      assert.deepEqual([dispatched[0].dispatch_lease_token, dispatched[0].seed_pin_id, dispatched[0].trigger_source, dispatched[0].mode], [tok, `${p1},${p4Expired}`, 'manual', 'seed_deep']);
       assert.equal(dispatched[0].chain_scope_all, undefined);
 
       // Concurrent duplicate dispatch while leases are active -> 409 SEED_LEASE_ACTIVE & 0 extra dispatches

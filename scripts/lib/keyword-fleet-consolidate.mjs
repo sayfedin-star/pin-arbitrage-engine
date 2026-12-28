@@ -314,7 +314,7 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
   let phase1aResumeRes = { needs_phase1a_resume: false, phase1a_resume_dispatched: false, remaining_phase1a_due: 0, reason: 'skipped' };
   try {
     phase1aResumeRes = await evaluateAndDispatchPhase1AResume(sql, {
-      env, manifestKey, phase1aSoftWallClockHit: Boolean(manifest?.phase1aSoftWallClockHit),
+      env, manifestKey, phase1aSoftWallClockHit: manifest ? Boolean(manifest.phase1aSoftWallClockHit) : undefined,
       triggerSource: env.TRIGGER_SOURCE || '', todayUtcIso: manifest?.targetUtcDate || undefined,
       workspaceId: effectiveWid, folderId: effectiveFid, targetKeyword: isWildcard ? '' : targetKeyword, intakeBatchId
     });
@@ -337,8 +337,8 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
   } else {
     try {
       resumeRes = await evaluateAndDispatchDailyPulseResume(sql, {
-        env, manifestKey, softWallClockHit: Boolean(manifest?.softWallClockHit),
-        transientDeferredCount: Number(manifest?.transientDeferredCount || 0),
+        env, manifestKey, softWallClockHit: manifest ? Boolean(manifest.softWallClockHit) : undefined,
+        transientDeferredCount: manifest ? Number(manifest.transientDeferredCount || 0) : undefined,
         remainingDueOverride: preMutationRemainingDue,
         triggerSource: env.TRIGGER_SOURCE || '', todayUtcIso: manifest?.targetUtcDate || undefined,
         workspaceId: effectiveWid, folderId: effectiveFid, targetKeyword: isWildcard ? '' : targetKeyword, intakeBatchId, velocityKeywordIds

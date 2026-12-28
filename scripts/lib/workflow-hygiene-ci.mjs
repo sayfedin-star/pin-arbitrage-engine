@@ -236,9 +236,13 @@ export function checkOvernightOrchestratorWorkflow(jobs, fullText, errors) {
       p1b2If.includes("needs.phase1a-pass2.outputs.needs_resume == 'true'") &&
       p1b2If.includes("needs.daily-pulse.outputs.needs_resume == 'true'") &&
       p1b2If.includes("needs.phase1a-pass3.result == 'skipped'") &&
-      p1b2If.includes("needs.phase1a-pass2.result == 'skipped'");
+      p1b2If.includes("needs.phase1a-pass2.result == 'skipped'") &&
+      p1b2If.includes("needs.phase1a-pass3.result == 'failure'") &&
+      p1b2If.includes("needs.phase1a-pass3.outputs.needs_resume == ''") &&
+      p1b2If.includes("needs.phase1a-pass2.result == 'failure'") &&
+      p1b2If.includes("needs.phase1a-pass2.outputs.needs_resume == ''");
     if (!lastExecutedGateOk || !hasYamlKeyInSection(p1b2Lines, 4, 'with', 'enable_serp_harvest', /^['"]?false['"]?$/)) {
-      errors.push("overnight-orchestrator.yml [job:phase1b-pass2]: must gate strictly on the last executed Stage-1 pass's outputs.needs_resume == 'true' (no naive OR) and set enable_serp_harvest: 'false'.");
+      errors.push("overnight-orchestrator.yml [job:phase1b-pass2]: must gate strictly on the last executed Stage-1 pass's outputs.needs_resume == 'true' (with pre-output failure fallback on phase1a-pass2/pass3, no naive OR) and set enable_serp_harvest: 'false'.");
     }
   }
   const p1b3Lines = jobs.get('phase1b-pass3') || [];
@@ -277,8 +281,8 @@ export function checkOvernightOrchestratorWorkflow(jobs, fullText, errors) {
     const { headerLines: tHead } = splitJobSteps(tailLines);
     if (!/^\s*runs-on:\s*ubuntu-slim\s*(?:#.*)?$/m.test(tTxt)) errors.push('overnight-orchestrator.yml [job:kickoff-tail]: must use runs-on: ubuntu-slim.');
     if (SETUP_PAE_NODE_ACTION_RE.test(tTxt)) errors.push('overnight-orchestrator.yml [job:kickoff-tail]: ubuntu-slim kickoff job must not invoke setup-pae-node.');
-    if (!NOTIFY_FANOUT_ACTION_RE.test(tTxt) || !tTxt.includes('/api/overnight/tail-drain/start') || !tTxt.includes('overnight_tail')) {
-      errors.push("overnight-orchestrator.yml [job:kickoff-tail]: must invoke notify-fanout against /api/overnight/tail-drain/start with trigger_source/source 'overnight_tail'.");
+    if (!NOTIFY_FANOUT_ACTION_RE.test(tTxt) || !tTxt.includes('/api/overnight/tail-drain/start') || !tTxt.includes('overnight_tail') || !tTxt.includes('github_run_id=${{ github.run_id }}')) {
+      errors.push("overnight-orchestrator.yml [job:kickoff-tail]: must invoke notify-fanout against /api/overnight/tail-drain/start with trigger_source/source 'overnight_tail' and github_run_id=${{ github.run_id }}.");
     }
     for (const outKey of ['http_status', 'tail_stage', 'error_count']) {
       if (!hasYamlKeyInSection(tHead, 4, 'outputs', outKey, new RegExp(`steps\\.kickoff\\.outputs\\.${outKey}`))) {

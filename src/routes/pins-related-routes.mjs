@@ -122,13 +122,19 @@ function parseExtractRequestBody(body) {
     maxPages = Math.max(1, Math.min(200, Math.round(parsedPages)));
   }
 
-  const rawForce = body?.force_recrawl ?? body?.forceRecrawl ?? body?.force;
-  if (rawForce !== undefined && rawForce !== null && typeof rawForce !== 'boolean' && rawForce !== 'true' && rawForce !== 'false') {
+  const rawForceRecrawl = body?.force_recrawl ?? body?.forceRecrawl ?? body?.force;
+  if (rawForceRecrawl !== undefined && rawForceRecrawl !== null && typeof rawForceRecrawl !== 'boolean' && rawForceRecrawl !== 'true' && rawForceRecrawl !== 'false') {
     return { ok: false, message: 'force_recrawl must be a boolean.' };
   }
-  const forceRecrawl = rawForce === true || rawForce === 'true';
+  const forceRecrawl = rawForceRecrawl === true || rawForceRecrawl === 'true';
 
-  return { ok: true, scope, pinIds, folderId, maxPages, forceRecrawl };
+  const rawForceOvernight = body?.force_overnight ?? body?.forceOvernight ?? body?.force;
+  if (rawForceOvernight !== undefined && rawForceOvernight !== null && typeof rawForceOvernight !== 'boolean' && rawForceOvernight !== 'true' && rawForceOvernight !== 'false') {
+    return { ok: false, message: 'force_overnight must be a boolean.' };
+  }
+  const forceOvernight = rawForceOvernight === true || rawForceOvernight === 'true';
+
+  return { ok: true, scope, pinIds, folderId, maxPages, forceRecrawl, forceOvernight };
 }
 
 export function registerPinRelatedRoutes(app) {
@@ -192,14 +198,14 @@ export function registerPinRelatedRoutes(app) {
     const body = await readRouteBody(request);
     const parsed = parseExtractRequestBody(body);
     if (!parsed.ok) return badReqRes(parsed.message);
-    const { scope, pinIds, folderId, maxPages, forceRecrawl } = parsed;
+    const { scope, pinIds, folderId, maxPages, forceRecrawl, forceOvernight } = parsed;
 
     try {
       let verifiedFolder = null;
       if (folderId !== null) {
         verifiedFolder = await assertFolderInWorkspace(sql, folderId, effectiveWid);
       }
-      if (scope === 'explicit' && typeof sql === 'function') {
+      if (scope === 'explicit' && folderId === null && typeof sql === 'function') {
         if (pinIds.length === 1) {
           await assertPinVisibleWithAnchor(sql, pinIds[0], effectiveWid);
         } else {
@@ -227,7 +233,8 @@ export function registerPinRelatedRoutes(app) {
         workflowFile: 'related-pins-crawler.yml',
         workspaceId: effectiveWid,
         isScoped: scope !== 'watchlist_all',
-        force: forceRecrawl
+        force: forceOvernight,
+        blockAllOvernightStages: scope === 'watchlist_all'
       }, reply);
       if (overnightGuard.blocked) return overnightGuard.response;
 

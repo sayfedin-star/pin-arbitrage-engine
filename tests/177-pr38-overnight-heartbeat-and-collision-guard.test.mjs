@@ -355,9 +355,14 @@ describe('177.6 Stage 0 Heartbeat Refresh & Manual <= 4 Shard Cap (Stages 1, 2, 
     const dmManual = await runDomainEnrichPlan(sql, parseDomainEnrichArgs(['--plan', '--mode=full', '--workspace-id=1', '--trigger-source=manual'], {}));
     assert.deepEqual([dmManual.maxShards, dmManual.shardCount], [4, 4]);
 
+    const callsBeforeS6 = sql.calls.length;
     await runMaintenanceRetention({ sql, argv: ['--dry-run', '--skip-analyze'], env: { TRIGGER_SOURCE: 'overnight', GITHUB_RUN_ID: 'ov-s6' } });
-    const hb6 = await readOvernightStageHeartbeat(sql);
-    assert.deepEqual([hb6?.stage, hb6?.github_run_id], ['maintenance_retention', 'ov-s6']);
+    const s6Calls = sql.calls.slice(callsBeforeS6);
+    assert.ok(
+      s6Calls.some((c) => /INSERT INTO public\.trends_cache/i.test(c.sql) && JSON.stringify(c.values).includes('"maintenance_retention"') && JSON.stringify(c.values).includes('"ov-s6"')),
+      'Stage 6 must write maintenance_retention heartbeat during execution'
+    );
+    assert.equal(await readOvernightStageHeartbeat(sql), null, 'Stage 6 must clear maintenance_retention heartbeat on exit (P0-1)');
   });
 });
 

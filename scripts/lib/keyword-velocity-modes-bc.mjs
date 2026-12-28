@@ -6,12 +6,14 @@
  */
 
 import { withDbRetry } from '../../src/db/client.mjs';
+import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { sleep } from '../../src/core/pinterest/index.mjs';
 import { liveMasterPinPredicateSql } from '../../src/lib/live-pin-sql.mjs';
 import { activeSerpCampaignFilterSql, shardModSql } from '../../src/lib/sql-guards.mjs';
 import { redactFolder } from '../../src/lib/ci-redaction.mjs';
 import { clampInt, isWildcardTarget, splitCsv, toPositiveIntOrNull } from './fleet-matrix.mjs';
 import { appendStepSummary } from './fleet-runner.mjs';
+import { recordDailyPulsePhase1ASoftWallClockHit } from './keyword-fleet-manifest.mjs';
 import {
   fetchCampaignTrackedPinsForWorker, fetchNewbornInboxPinsForWorker,
   runPhase1ASerpBatch, runStage1ExpansionSafe, inspectAndFlushVelocitySlice, shouldFailVelocitySliceExit
@@ -19,6 +21,8 @@ import {
 import { resolvePhase1BForceFlags, resolvePhase1BEmptyAnnotationRetryConfig, phase1bDuePinPredicateSql } from './keyword-velocity-hydrate.mjs';
 
 export { runSingleKeywordPartitionMode } from './keyword-velocity-mode-b.mjs';
+
+const PHASE1A_SOFT_WALL_CLOCK_MS = 50 * 60 * 1000;
 
 async function queryModeCCompactFolderSerpSlice(sql, { folderId, workspaceId = null, terms = [], workerIndex = 0, workerTotal = 1 } = {}) {
   const fid = toPositiveIntOrNull(folderId);
@@ -109,16 +113,43 @@ export async function runFolderPinPartitionMode({ sql, signal = null, cfg, runPh
   const folderRedactCtx = { folders: folderRow?.name ? [folderRow.name] : [] };
 
   let phase1aTotalFailureC = false;
+  let phase1aSoftWallClockHit = false;
+  let phase1aSuccessCount = 0;
+  const rawPhase1aWall = cfg.phase1aSoftWallClockMs ?? process.env.PHASE1A_SOFT_WALL_CLOCK_MS ?? (fleetPhase === 'phase1a' ? process.env.SOFT_WALL_CLOCK_MS : undefined);
+  const phase1aSoftWallMs = rawPhase1aWall !== undefined && rawPhase1aWall !== null && String(rawPhase1aWall).trim() !== ''
+    ? clampInt(rawPhase1aWall, PHASE1A_SOFT_WALL_CLOCK_MS, 0, 120 * 60 * 1000) : PHASE1A_SOFT_WALL_CLOCK_MS;
   if (effectiveSerpHarvest && mySerpKeywordIds.length > 0 && !signal?.aborted) {
-    console.log(`[Phase 1A] Runner ${workerIndex + 1}/${workerTotal}: Ingesting assigned ${mySerpKeywordIds.length} keywords in parallel...`);
-    const batchRes = await runPhase1ASerpBatchFn(sql, mySerpKeywordIds, {
-      concurrency: Math.min(2, Math.max(1, mySerpKeywordIds.length)),
-      cookie, explicitMaxSerpPins, explicitFolderId: fid, explicitWorkspaceId: effectiveFolderWid,
-      redactCtx: folderRedactCtx, signal, logStartPerKeyword: true, workerIndex, workerTotal
-    });
-    if (batchRes.allFailed) {
-      phase1aTotalFailureC = true;
-      console.warn(`[Phase 1A Warning] All ${batchRes.serpErrorCount} assigned keyword SERP harvests failed on runner ${workerIndex + 1}/${workerTotal}.`);
+    console.log(`[Phase 1A] Runner ${workerIndex + 1}/${workerTotal}: Ingesting assigned ${mySerpKeywordIds.length} keywords in parallel (soft wall-clock=${Math.round(phase1aSoftWallMs / 60000)}m)...`);
+    const phase1aCtrl = new AbortController();
+    const onParentAbort = () => phase1aCtrl.abort(signal?.reason);
+    if (signal) signal.addEventListener('abort', onParentAbort, { once: true });
+    let phase1aTimer = null;
+    if (phase1aSoftWallMs > 0) {
+      phase1aTimer = setTimeout(() => {
+        phase1aSoftWallClockHit = true;
+        console.warn(`[Phase 1A] Runner ${workerIndex + 1}/${workerTotal}: Soft wall-clock budget (${Math.round(phase1aSoftWallMs / 60000)}m) reached — stopping new SERP harvests cleanly.`);
+        phase1aCtrl.abort(new Error('Phase 1A soft wall-clock budget reached'));
+      }, phase1aSoftWallMs);
+      if (typeof phase1aTimer.unref === 'function') phase1aTimer.unref();
+    }
+    try {
+      const batchRes = await runPhase1ASerpBatchFn(sql, mySerpKeywordIds, {
+        concurrency: Math.min(2, Math.max(1, mySerpKeywordIds.length)),
+        cookie, explicitMaxSerpPins, explicitFolderId: fid, explicitWorkspaceId: effectiveFolderWid,
+        redactCtx: folderRedactCtx, signal: phase1aCtrl.signal, logStartPerKeyword: true, workerIndex, workerTotal
+      });
+      phase1aSuccessCount = Number(batchRes?.serpSuccessCount || 0);
+      if (batchRes.allFailed && !phase1aSoftWallClockHit) {
+        phase1aTotalFailureC = true;
+        console.warn(`[Phase 1A Warning] All ${batchRes.serpErrorCount} assigned keyword SERP harvests failed on runner ${workerIndex + 1}/${workerTotal}.`);
+      }
+    } finally {
+      if (phase1aTimer) clearTimeout(phase1aTimer);
+      if (signal) signal.removeEventListener('abort', onParentAbort);
+      if (phase1aSoftWallClockHit && manifestKey && typeof sql === 'function') {
+        await recordDailyPulsePhase1ASoftWallClockHit(sql, { manifestKey, workerIndex, completedCount: phase1aSuccessCount, assignedCount: mySerpKeywordIds.length })
+          .catch((err) => { if (isFatalPgSqlError(err)) throw err; console.warn(`[Phase 1A] Soft wall-clock stamp warning: ${err?.message || err}`); });
+      }
     }
   } else if (runPhase1A && !effectiveSerpHarvest) {
     console.log('[Phase 1A] SERP harvest disabled for this folder/run.');
@@ -127,7 +158,7 @@ export async function runFolderPinPartitionMode({ sql, signal = null, cfg, runPh
   const hasExpansionWork = Boolean(
     runPhase1A && runExpansion && effectiveFolderWid && (expansionKeywordIdsInput.length > 0 || (compactMatrix && (!scopedKeywordsEnv || Boolean(intakeBatchId) || targetKeywordsList.length > 0)))
   );
-  if (hasExpansionWork && !signal?.aborted) {
+  if (hasExpansionWork && !signal?.aborted && !phase1aSoftWallClockHit) {
     await runStage1ExpansionSafe(sql, {
       runnerLabel: `Runner ${workerIndex + 1}/${workerTotal}`, redactCtx: folderRedactCtx,
       expansionKeywordIds: expansionKeywordIdsInput, workspaceId: effectiveFolderWid, folderId: fid,
@@ -136,7 +167,7 @@ export async function runFolderPinPartitionMode({ sql, signal = null, cfg, runPh
     });
   }
 
-  if (!runPhase1B) { if (phase1aTotalFailureC && !signal?.aborted) process.exitCode = 1; return; }
+  if (!runPhase1B) { if (phase1aTotalFailureC && !signal?.aborted && !phase1aSoftWallClockHit) process.exitCode = 1; return; }
   if (signal?.aborted) return;
   if (folderRow.velocity_tracking_enabled === false) {
     console.log(`[Phase 1B] Velocity tracking disabled on folder #${fid} (velocity_tracking_enabled=false). Exiting cleanly.`);
@@ -240,6 +271,7 @@ export async function runFolderPinPartitionMode({ sql, signal = null, cfg, runPh
 
   if (stepSummaryPath) {
     let md = `### 📁 Folder Runner Slice ${workerIndex + 1}/${workerTotal} Summary\n\n- **Folder**: \`Folder #${fid}\`\n`;
+    if (phase1aSoftWallClockHit) md += `- **Phase 1A Soft Wall-Clock**: ⏱️ Cleanly exited at ${Math.round(phase1aSoftWallMs / 60000)}m budget (**${phase1aSuccessCount}/${mySerpKeywordIds.length}** completed)\n`;
     if (phase1aTotalFailureC) md += '- **Phase 1A Status**: ⚠️ All assigned SERP harvests failed on this runner\n';
     if (softWallClockHit) md += `- **Phase 1B Soft Wall-Clock**: ⏱️ Cleanly exited at 80m budget (**${remainingCount}** pins deferred)\n`;
     if (transientDeferredCount > 0) md += `- **Phase 1B Transient Deferrals**: ⚠️ **${transientDeferredCount}** Pidgets pin(s) deferred to bounded resume\n`;

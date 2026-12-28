@@ -74,7 +74,8 @@ export function getWatchlistClientPinActionsJs() {
         }
         if (!res.ok || data.success === false) throw new Error(data.message || data.error || 'Selected related extraction failed');
         const count = Number(data.seed_count ?? pinIds.length);
-        this.showToast('Dispatched Related Pins extraction for ' + count + ' selected pin(s).', 'success');
+        const skippedLeased = Number(data.skipped_leased_count || 0);
+        this.showToast('Dispatched Related Pins extraction for ' + count + ' selected pin(s)' + (skippedLeased > 0 ? (' (' + skippedLeased + ' already leased)') : '') + '.', 'success');
         this.clearTabSelection('pin');
       } catch (err) {
         this.showToast(err.message || 'Selected related extraction failed', 'error');
@@ -108,7 +109,8 @@ export function getWatchlistClientPinActionsJs() {
         if (!res.ok || data.success === false) throw new Error(data.message || data.error || 'Bulk related extraction failed');
         const count = Number(data.seed_count || 0);
         if (count === 0) { this.showToast('No active watchlisted pins to extract.', 'info'); return; }
-        this.showToast('Dispatched Related Pins extraction for ' + count + ' watchlisted pin(s).', 'success');
+        const skippedLeased = Number(data.skipped_leased_count || 0);
+        this.showToast('Dispatched Related Pins extraction for ' + count + ' watchlisted pin(s)' + (skippedLeased > 0 ? (' (' + skippedLeased + ' already leased)') : '') + '.', 'success');
       } catch (err) {
         this.showToast(err.message || 'Bulk related extraction failed', 'error');
       } finally {

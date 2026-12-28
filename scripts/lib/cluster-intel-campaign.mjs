@@ -16,23 +16,17 @@ import { activeCampaignFolderFilterSql, shardModSql } from '../../src/lib/sql-gu
 import { ingestPinsBatch } from '../../src/modules/pins/repository.mjs';
 import { enrollCampaignTrackedPinsTx } from '../../src/modules/keywords/campaign-enrollment.mjs';
 import {
-  mergeCampaignPinGraphRules,
-  evaluatePinGraphCandidateRules,
-  planSeedDedupAndReuse,
-  buildMasterRecordFromRelatedCandidate
+  mergeCampaignPinGraphRules, evaluatePinGraphCandidateRules,
+  planSeedDedupAndReuse, buildMasterRecordFromRelatedCandidate
 } from '../../src/modules/related-pins/rule-evaluator.mjs';
 import {
-  WORKSPACE_OPERATIONAL_DEFAULTS,
-  normalizeRelatedPinEngineMode,
-  normalizeWorkspacePinGraphRules
+  WORKSPACE_OPERATIONAL_DEFAULTS, normalizeRelatedPinEngineMode, normalizeWorkspacePinGraphRules
 } from '../../src/modules/workspaces/settings-helpers.mjs';
 import { buildCampaignDismissedPinIdsSelectSql } from '../../src/modules/workspaces/campaign-dismissals-sql.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { clampInt, toIsoOrNull, toPositiveIntOrNull } from './fleet-matrix.mjs';
-import {
-  evaluateStandaloneSeedDedup,
-  stampWatchlistPinLastSwept
-} from './cluster-intel-staging.mjs';
+import { evaluateStandaloneSeedDedup, stampWatchlistPinLastSwept } from './cluster-intel-staging.mjs';
+import { buildSeedOwnerWorkspaceLateralSql } from './cluster-intel-ownership-sql.mjs';
 
 export function parseShardConfig(env = process.env) {
   let shardIdx = null;
@@ -103,57 +97,27 @@ export function parseOptionalWorkspaceIdEnv(raw = process.env.WORKSPACE_ID) {
   return toPositiveIntOrNull(s);
 }
 
-/**
- * Fetches due `cluster_seeds` (`last_crawled_at IS NULL` or older than `seed_dedup_days`) that still
- * have an active owning workspace across all 6 canonical ownership paths.
- */
+function mapOwnedSeedRows(rows) {
+  return (Array.isArray(rows) ? rows : []).map((r) => {
+    const wsRules = r?.workspace_pin_graph_rules && typeof r.workspace_pin_graph_rules === 'object'
+      ? normalizeWorkspacePinGraphRules(r.workspace_pin_graph_rules) : {};
+    return { ...r, workspace_id: parsePositiveWorkspaceId(r?.workspace_id), workspace_pin_graph_rules: wsRules, pin_graph_rules: wsRules };
+  }).filter((r) => r.workspace_id !== null);
+}
+
+/** Fetches due `cluster_seeds` with an active owning workspace across all 8 canonical ownership paths. */
 export async function fetchDueOwnedClusterSeeds(dbSql, { shardIdx = null, shardTotal = 20, limit = 5000 } = {}) {
   if (!dbSql || typeof dbSql !== 'function') return [];
   const effectiveShardTot = Math.max(1, Number(shardTotal) || 20);
   const safeLimit = clampInt(limit, 5000, 1, 10000);
   const dedupDays = WORKSPACE_OPERATIONAL_DEFAULTS.pin_graph_rules.seed_dedup_days;
+  const ownerLateralSql = buildSeedOwnerWorkspaceLateralSql(dbSql, { pinColExpr: 'cs.pin_id', mode: 'due' });
   const rows = await dbSql`
     SELECT cs.pin_id, cs.label, cs.is_competitor, cs.velocity, cs.last_crawled_at,
            owner_ws.workspace_id::int AS workspace_id,
            ws.pin_graph_rules AS workspace_pin_graph_rules
     FROM cluster_seeds cs
-    INNER JOIN LATERAL (
-      SELECT workspace_id
-      FROM (
-        SELECT cpgs.workspace_id, 1 AS pri, cpgs.created_at
-        FROM campaign_pin_graph_seeds cpgs
-        JOIN keyword_folders kf ON kf.id = cpgs.folder_id AND kf.workspace_id = cpgs.workspace_id
-        WHERE cpgs.seed_pin_id = cs.pin_id AND cpgs.status = 'crawled' AND ${activeCampaignFolderFilterSql(dbSql, 'kf')}
-        UNION ALL
-        SELECT ww.workspace_id, 2 AS pri, ww.created_at FROM workspace_watchlist ww
-        WHERE ww.entity_type = 'pin' AND ww.entity_key = cs.pin_id AND ww.last_swept_at IS NOT NULL AND ww.is_paused = FALSE
-        UNION ALL
-        SELECT ctp.workspace_id, 3 AS pri, ctp.added_at AS created_at
-        FROM campaign_tracked_pins ctp
-        JOIN keyword_folders kf_ctp ON kf_ctp.id = ctp.folder_id AND kf_ctp.workspace_id = ctp.workspace_id
-        WHERE ctp.pin_id = cs.pin_id AND ctp.is_active = TRUE AND ${activeCampaignFolderFilterSql(dbSql, 'kf_ctp')}
-        UNION ALL
-        SELECT ksp.workspace_id, 4 AS pri, ksp.first_seen_at AS created_at
-        FROM keyword_serp_positions ksp
-        WHERE ksp.pin_id = cs.pin_id
-          AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ksp.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)
-          AND (EXISTS (SELECT 1 FROM workspace_keywords wk WHERE wk.workspace_id = ksp.workspace_id AND wk.keyword_id = ksp.keyword_id)
-            OR EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.keyword_id = ksp.keyword_id AND kfi.workspace_id = ksp.workspace_id))
-        UNION ALL
-        SELECT wnp.workspace_id, 5 AS pri, wnp.first_seen_at AS created_at FROM workspace_newborn_pins wnp WHERE wnp.pin_id = cs.pin_id AND wnp.stage <> 'discarded'
-        UNION ALL
-        SELECT wctp.workspace_id, 6 AS pri, wctp.enrolled_at AS created_at FROM workspace_creator_tracked_pins wctp WHERE wctp.pin_id = cs.pin_id AND wctp.is_active = TRUE
-        UNION ALL
-        SELECT fci.workspace_id, 7 AS pri, fci.added_at AS created_at FROM competitor_board_pins cbp_f
-        JOIN folder_competitor_items fci ON fci.competitor_id = cbp_f.competitor_id AND fci.tracking_mode = 'full_sweep' AND fci.is_active = TRUE WHERE cbp_f.pin_id = cs.pin_id
-        UNION ALL
-        SELECT ww_c.workspace_id, 8 AS pri, ww_c.created_at FROM competitor_board_pins cbp_w
-        JOIN competitor_profiles cp_w ON cp_w.id = cbp_w.competitor_id
-        JOIN workspace_watchlist ww_c ON ww_c.entity_type = 'creator' AND ww_c.sweep_mode = 'full_sweep' AND ww_c.is_paused = FALSE AND ww_c.entity_key = cp_w.username WHERE cbp_w.pin_id = cs.pin_id
-      ) ws_links
-      ORDER BY pri ASC, created_at ASC, workspace_id ASC
-      LIMIT 1
-    ) owner_ws ON TRUE
+    ${ownerLateralSql}
     LEFT JOIN workspace_settings ws ON ws.workspace_id = owner_ws.workspace_id
     WHERE (cs.last_crawled_at IS NULL OR cs.last_crawled_at < NOW() - MAKE_INTERVAL(days => ${dedupDays}::int))
       AND (cs.crawl_lease_until IS NULL OR cs.crawl_lease_until < NOW())
@@ -161,72 +125,57 @@ export async function fetchDueOwnedClusterSeeds(dbSql, { shardIdx = null, shardT
     ORDER BY cs.last_crawled_at ASC NULLS FIRST, cs.pin_id ASC
     LIMIT ${safeLimit};
   `;
-  return (Array.isArray(rows) ? rows : [])
-    .map((r) => {
-      const wsRules = r?.workspace_pin_graph_rules && typeof r.workspace_pin_graph_rules === 'object'
-        ? normalizeWorkspacePinGraphRules(r.workspace_pin_graph_rules)
-        : {};
-      return {
-        ...r,
-        workspace_id: parsePositiveWorkspaceId(r?.workspace_id),
-        workspace_pin_graph_rules: wsRules,
-        pin_graph_rules: wsRules
-      };
-    })
-    .filter((r) => r.workspace_id !== null);
+  return mapOwnedSeedRows(rows);
 }
 
-/**
- * Fetches owned `cluster_seeds` crawled since `runStartedAt` that already have `candidate_graph_nodes`
- * so Job 2 (`--job=enrich`) and Stage 2 (`--job=finalize`) process all seeds crawled in Job 1.
- */
+/** Fetches owned `cluster_seeds` crawled since `runStartedAt` with `candidate_graph_nodes` (tenant-scoped). */
 export async function fetchRecentlyCrawledOwnedSeeds(dbSql, { runStartedAt, workspaceFilterId = null, limit = 5000 } = {}) {
   if (!dbSql || typeof dbSql !== 'function' || !runStartedAt) return [];
   const safeLimit = clampInt(limit, 5000, 1, 10000);
   const filterWid = toPositiveIntOrNull(workspaceFilterId);
+  const ownerLateralSql = buildSeedOwnerWorkspaceLateralSql(dbSql, { pinColExpr: 'cs.pin_id', filterWid, mode: 'recent' });
   const rows = await dbSql`
     SELECT cs.pin_id, cs.label, cs.is_competitor, cs.velocity, cs.last_crawled_at,
       owner_ws.workspace_id::int AS workspace_id,
       ws.pin_graph_rules AS workspace_pin_graph_rules
     FROM cluster_seeds cs
-    INNER JOIN LATERAL (
-      SELECT COALESCE(
-        ${filterWid}::int,
-        (SELECT cpgs.workspace_id FROM campaign_pin_graph_seeds cpgs WHERE cpgs.seed_pin_id = cs.pin_id ORDER BY cpgs.created_at ASC LIMIT 1),
-        (SELECT ww.workspace_id FROM workspace_watchlist ww WHERE ww.entity_type = 'pin' AND ww.entity_key = cs.pin_id ORDER BY ww.created_at ASC LIMIT 1),
-        (SELECT ctp.workspace_id FROM campaign_tracked_pins ctp WHERE ctp.pin_id = cs.pin_id AND ctp.is_active = TRUE ORDER BY ctp.added_at ASC LIMIT 1),
-        (SELECT ksp.workspace_id FROM keyword_serp_positions ksp WHERE ksp.pin_id = cs.pin_id AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ksp.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id) AND (EXISTS (SELECT 1 FROM workspace_keywords wk WHERE wk.workspace_id = ksp.workspace_id AND wk.keyword_id = ksp.keyword_id) OR EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.keyword_id = ksp.keyword_id AND kfi.workspace_id = ksp.workspace_id)) ORDER BY ksp.first_seen_at ASC LIMIT 1),
-        (SELECT wnp.workspace_id FROM workspace_newborn_pins wnp WHERE wnp.pin_id = cs.pin_id AND wnp.stage <> 'discarded' ORDER BY wnp.first_seen_at ASC LIMIT 1),
-        (SELECT wctp.workspace_id FROM workspace_creator_tracked_pins wctp WHERE wctp.pin_id = cs.pin_id AND wctp.is_active = TRUE ORDER BY wctp.enrolled_at ASC LIMIT 1),
-        (SELECT fci.workspace_id FROM competitor_board_pins cbp_f JOIN folder_competitor_items fci ON fci.competitor_id = cbp_f.competitor_id AND fci.tracking_mode = 'full_sweep' AND fci.is_active = TRUE WHERE cbp_f.pin_id = cs.pin_id ORDER BY fci.added_at ASC LIMIT 1),
-        (SELECT ww_c.workspace_id FROM competitor_board_pins cbp_w JOIN competitor_profiles cp_w ON cp_w.id = cbp_w.competitor_id JOIN workspace_watchlist ww_c ON ww_c.entity_type = 'creator' AND ww_c.sweep_mode = 'full_sweep' AND ww_c.is_paused = FALSE AND ww_c.entity_key = cp_w.username WHERE cbp_w.pin_id = cs.pin_id ORDER BY ww_c.created_at ASC LIMIT 1)
-      ) AS workspace_id
-    ) owner_ws ON owner_ws.workspace_id IS NOT NULL
+    ${ownerLateralSql}
     LEFT JOIN workspace_settings ws ON ws.workspace_id = owner_ws.workspace_id
     WHERE cs.last_crawled_at >= ${runStartedAt}::timestamptz
       AND EXISTS (SELECT 1 FROM candidate_graph_nodes cgn WHERE cgn.seed_pin_id = cs.pin_id)
     ORDER BY cs.pin_id ASC
     LIMIT ${safeLimit};
   `;
-  return (Array.isArray(rows) ? rows : [])
-    .map((r) => {
-      const wsRules = r?.workspace_pin_graph_rules && typeof r.workspace_pin_graph_rules === 'object'
-        ? normalizeWorkspacePinGraphRules(r.workspace_pin_graph_rules)
-        : {};
-      return {
-        ...r,
-        workspace_id: parsePositiveWorkspaceId(r?.workspace_id),
-        workspace_pin_graph_rules: wsRules,
-        pin_graph_rules: wsRules
-      };
-    })
-    .filter((r) => r.workspace_id !== null);
+  return mapOwnedSeedRows(rows);
 }
 
-/**
- * Fetches queued `campaign_pin_graph_seeds` merged with workspace & campaign `pin_graph_rules`,
- * shard-partitioned across the 20-runner matrix.
- */
+/** Fetches tenant-owned `candidate_graph_nodes` seeds with unhydrated `repins`/`saves` for `--job=all`. */
+export async function fetchOwnedSeedsNeedingEnrichment(dbSql, { workspaceFilterId = null, shardIdx = null, shardTotal = 20, limit = 5000 } = {}) {
+  if (!dbSql || typeof dbSql !== 'function') return [];
+  const effectiveShardTot = Math.max(1, Number(shardTotal) || 20);
+  const safeLimit = clampInt(limit, 5000, 1, 10000);
+  const filterWid = toPositiveIntOrNull(workspaceFilterId);
+  const cleanShardIdx = (shardIdx !== null && shardIdx !== undefined && Number.isInteger(Number(shardIdx)) && Number(shardIdx) >= 0) ? Number(shardIdx) : null;
+  const ownerLateralSql = buildSeedOwnerWorkspaceLateralSql(dbSql, { pinColExpr: 'cgn.seed_pin_id', filterWid, mode: 'enrich' });
+  const rows = await dbSql`
+    SELECT cgn.seed_pin_id, owner_ws.workspace_id::int AS workspace_id
+    FROM candidate_graph_nodes cgn
+    INNER JOIN cluster_seeds cs ON cs.pin_id = cgn.seed_pin_id
+    ${ownerLateralSql}
+    LEFT JOIN universal_master_pins ump ON ump.pin_id = cgn.candidate_pin_id
+    WHERE (cgn.repins IS NULL OR cgn.saves IS NULL)
+      AND (ump.pin_id IS NULL OR ${liveMasterPinPredicateSql(dbSql, 'ump')})
+      AND (${cleanShardIdx}::int IS NULL OR ${shardModSql(dbSql, 'cgn.seed_pin_id', cleanShardIdx ?? 0, effectiveShardTot)})
+    GROUP BY cgn.seed_pin_id, owner_ws.workspace_id
+    ORDER BY COUNT(*) DESC, cgn.seed_pin_id ASC
+    LIMIT ${safeLimit};
+  `;
+  return (Array.isArray(rows) ? rows : [])
+    .map((r) => ({ seed_pin_id: String(r?.seed_pin_id || '').trim(), workspace_id: parsePositiveWorkspaceId(r?.workspace_id) }))
+    .filter((r) => r.seed_pin_id !== '' && r.workspace_id !== null);
+}
+
+/** Fetches queued `campaign_pin_graph_seeds` merged with workspace & campaign `pin_graph_rules`. */
 export async function fetchQueuedCampaignPinGraphSeeds(
   dbSql,
   { shardIdx = null, shardTotal = 20, limit = 5000, pinIds = null, workspaceId = null, folderId = null, includeAllStatuses = false } = {}

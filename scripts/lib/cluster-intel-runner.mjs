@@ -12,13 +12,12 @@ import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { CANONICAL_FINGERPRINT } from '../../src/core/pinterest/index.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { liveMasterPinPredicateSql } from '../../src/lib/live-pin-sql.mjs';
-import { shardModSql } from '../../src/lib/sql-guards.mjs';
 import { WORKSPACE_OPERATIONAL_DEFAULTS } from '../../src/modules/workspaces/context.mjs';
 import { clampInt, parseBoolFlag, resolveOptionAShardCount, toPositiveIntOrNull } from './fleet-matrix.mjs';
 import { resolveFleetLaneBudget } from '../../src/lib/fleet-lane-budget.mjs';
 import { syncStage0OvernightHeartbeatOrCap } from '../../src/modules/overnight/overnight-collision-guard.mjs';
 import { parseCliFlags, writeGitHubOutput } from './fleet-runner.mjs';
-import { parseShardConfig, parseTargetPinIdsInput, parseOptionalWorkspaceIdEnv, markCampaignPinGraphSeedStatus, recordCampaignRelatedPins, evaluateSeedDedupBeforeCrawl } from './cluster-intel-campaign.mjs';
+import { parseShardConfig, parseTargetPinIdsInput, parseOptionalWorkspaceIdEnv, fetchOwnedSeedsNeedingEnrichment, markCampaignPinGraphSeedStatus, recordCampaignRelatedPins, evaluateSeedDedupBeforeCrawl } from './cluster-intel-campaign.mjs';
 import { crawlSeed } from './cluster-intel-crawl.mjs';
 import { loadShardedCandidatesForSeed } from './cluster-intel-candidate-merge.mjs';
 import { finalizeCrawledSeedStaging, finalizeRelatedSeedStatuses } from './cluster-intel-staging.mjs';
@@ -137,20 +136,27 @@ export async function runClusterIntelligenceMain({
   const forceRecrawl = parseBoolFlag(process.env.FORCE_RECRAWL, false);
   const runStartedAt = String(process.env.RUN_STARTED_AT || '').trim() || null;
   const manifestKeyInput = String(process.env.MANIFEST_KEY || '').trim();
+  const checkSeedsResult = String(process.env.CHECK_SEEDS_RESULT || '').trim().toLowerCase();
   const callerLeaseToken = parseDispatchLeaseToken(dispatchLeaseToken, process.argv, process.env);
   const { shardIdx, shardTot } = parseShardConfig();
   let rawIdsAll = parseTargetPinIdsInput();
+  const hasFullExplicitSeedList = rawIdsAll.length > 1;
   let manifestWorkspaceByPin = null;
   let loadedFromManifest = false;
   if (manifestKeyInput && jobMode !== 'plan-crawl') {
-    const snap = await loadRelatedSeedManifest(sql, manifestKeyInput).catch((err) => {
-      if (isFatalPgSqlError(err)) throw err;
-      return null;
-    });
+    let snap = null;
+    try {
+      snap = await sqlWithRetry(() => loadRelatedSeedManifest(sql, manifestKeyInput));
+    } catch (err) {
+      if (isFatalPgSqlError(err) || (!hasFullExplicitSeedList && jobMode !== 'finalize')) throw err;
+      console.warn(`[manifest] Transient error loading ${manifestKeyInput}; falling back to ${rawIdsAll.length} explicit seed(s):`, redactSecrets(err?.message || String(err)));
+    }
     if (Array.isArray(snap?.pinIds) && snap.pinIds.length > 0) {
       rawIdsAll = snap.pinIds;
       manifestWorkspaceByPin = snap.workspaceByPin || null;
       loadedFromManifest = true;
+    } else if (!hasFullExplicitSeedList && jobMode !== 'finalize') {
+      throw new Error(`Related Pins manifest "${manifestKeyInput}" could not be loaded (empty or expired); refusing silent fallback to ${rawIdsAll.length} seed(s).`);
     }
   }
   const laneBudget = resolveFleetLaneBudget({ workflow: 'related_pins', crawlMode, triggerSource: process.env.TRIGGER_SOURCE || '', env: process.env });
@@ -211,11 +217,26 @@ export async function runClusterIntelligenceMain({
   }
 
   if (jobMode === 'enrich' || jobMode === 'finalize') {
-    const { seeds } = await resolveQueue();
+    const checkSeedsFailed = Boolean(checkSeedsResult && checkSeedsResult !== 'success');
+    const { seeds } = await resolveQueue({
+      dispatchLeaseToken: (loadedFromManifest && !checkSeedsFailed) ? null : callerLeaseToken
+    });
     if (jobMode === 'finalize') {
       let finErr = null;
-      try { await finalizeRelatedSeedStatuses(sql, { seeds, workspaceFilterId, runStartedAt, markCampaignPinGraphSeedStatus }); } catch (e) { finErr = e; }
-      if (callerLeaseToken && seeds.length > 0) await releaseSeedCrawlLeases(sql, { sqlWithRetry, pinIds: seeds.map((s) => s.pin_id), leaseToken: callerLeaseToken, context: 'Finalize pre-lease cleanup' }).catch((e) => { if (isFatalPgSqlError(e) && !finErr) finErr = e; });
+      try {
+        await finalizeRelatedSeedStatuses(sql, {
+          seeds, workspaceFilterId, folderFilterId, runStartedAt,
+          callerLeaseToken, checkSeedsFailed, markCampaignPinGraphSeedStatus
+        });
+      } catch (e) { finErr = e; }
+      if (callerLeaseToken) {
+        const releaseIds = Array.from(new Set([...seeds.map((s) => s.pin_id), ...rawIdsAll].map((id) => String(id || '').trim()).filter((id) => /^\d{10,30}$/.test(id))));
+        if (releaseIds.length > 0) {
+          await releaseSeedCrawlLeases(sql, { sqlWithRetry, pinIds: releaseIds, leaseToken: callerLeaseToken, context: 'Finalize pre-lease cleanup' }).catch((e) => { if (isFatalPgSqlError(e) && !finErr) finErr = e; });
+        } else {
+          await sqlWithRetry(() => sql`UPDATE cluster_seeds SET crawl_lease_token = NULL, crawl_lease_until = NULL WHERE crawl_lease_token = ${callerLeaseToken}::uuid;`).catch((e) => { if (isFatalPgSqlError(e) && !finErr) finErr = e; });
+        }
+      }
       if (finErr) throw finErr;
       console.log(`[finalize] Finalized status for ${seeds.length} seed(s).`);
       return;
@@ -237,25 +258,9 @@ export async function runClusterIntelligenceMain({
     console.log('[+] All cluster seeds have fresh crawl timestamps.');
     if (jobMode === 'all') {
       try {
-        const seedsNeedingEnrichment = await sqlWithRetry(() => sql`
-          SELECT cgn.seed_pin_id,
-            COALESCE(
-              ${workspaceFilterId}::int,
-              (SELECT cpgs.workspace_id FROM campaign_pin_graph_seeds cpgs WHERE cpgs.seed_pin_id = cgn.seed_pin_id ORDER BY cpgs.created_at ASC LIMIT 1),
-              (SELECT ww.workspace_id FROM workspace_watchlist ww WHERE ww.entity_type = 'pin' AND ww.entity_key = cgn.seed_pin_id ORDER BY ww.created_at ASC LIMIT 1),
-              (SELECT ctp.workspace_id FROM campaign_tracked_pins ctp WHERE ctp.pin_id = cgn.seed_pin_id AND ctp.is_active = TRUE ORDER BY ctp.added_at ASC LIMIT 1),
-              (SELECT ksp.workspace_id FROM keyword_serp_positions ksp WHERE ksp.pin_id = cgn.seed_pin_id AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ksp.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id) AND (EXISTS (SELECT 1 FROM workspace_keywords wk WHERE wk.workspace_id = ksp.workspace_id AND wk.keyword_id = ksp.keyword_id) OR EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.keyword_id = ksp.keyword_id AND kfi.workspace_id = ksp.workspace_id)) ORDER BY ksp.first_seen_at ASC LIMIT 1),
-              (SELECT wnp.workspace_id FROM workspace_newborn_pins wnp WHERE wnp.pin_id = cgn.seed_pin_id AND wnp.stage <> 'discarded' ORDER BY wnp.first_seen_at ASC LIMIT 1),
-              (SELECT wctp.workspace_id FROM workspace_creator_tracked_pins wctp WHERE wctp.pin_id = cgn.seed_pin_id AND wctp.is_active = TRUE ORDER BY wctp.enrolled_at ASC LIMIT 1),
-              (SELECT fci.workspace_id FROM competitor_board_pins cbp_f JOIN folder_competitor_items fci ON fci.competitor_id = cbp_f.competitor_id AND fci.tracking_mode = 'full_sweep' AND fci.is_active = TRUE WHERE cbp_f.pin_id = cgn.seed_pin_id ORDER BY fci.added_at ASC LIMIT 1),
-              (SELECT ww_c.workspace_id FROM competitor_board_pins cbp_w JOIN competitor_profiles cp_w ON cp_w.id = cbp_w.competitor_id JOIN workspace_watchlist ww_c ON ww_c.entity_type = 'creator' AND ww_c.sweep_mode = 'full_sweep' AND ww_c.is_paused = FALSE AND ww_c.entity_key = cp_w.username WHERE cbp_w.pin_id = cgn.seed_pin_id ORDER BY ww_c.created_at ASC LIMIT 1)
-            )::int AS workspace_id
-          FROM candidate_graph_nodes cgn
-          INNER JOIN cluster_seeds cs ON cs.pin_id = cgn.seed_pin_id
-          LEFT JOIN universal_master_pins ump ON ump.pin_id = cgn.candidate_pin_id
-          WHERE (cgn.repins IS NULL OR cgn.saves IS NULL) AND (ump.pin_id IS NULL OR ${liveMasterPinPredicateSql(sql, 'ump')})
-            AND (${shardIdx}::int IS NULL OR ${shardModSql(sql, 'cgn.seed_pin_id', shardIdx ?? 0, effectiveShardTot)})
-          GROUP BY cgn.seed_pin_id ORDER BY COUNT(*) DESC, cgn.seed_pin_id ASC;`);
+        const seedsNeedingEnrichment = await sqlWithRetry(() => fetchOwnedSeedsNeedingEnrichment(sql, {
+          workspaceFilterId, shardIdx, shardTotal: effectiveShardTot
+        }));
         const shardFallbackBudget = { remaining: RELATED_SHARD_PINRESOURCE_CEILING };
         for (const row of (seedsNeedingEnrichment || [])) {
           if (signal?.aborted) break;

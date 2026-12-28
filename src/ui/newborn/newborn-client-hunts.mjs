@@ -71,7 +71,7 @@ export function getNewbornClientHuntsJs() {
           const rawSeed = String(explicitSeed != null ? explicitSeed : this.huntInput || '').trim();
           const pinId = typeof this.extractOmnibarPinId === 'function' ? this.extractOmnibarPinId(rawSeed) : '';
           if (pinId) {
-            await this.scrollRelatedPins([pinId]);
+            if (await this.scrollRelatedPins([pinId]) && String(this.huntInput || '').trim() === rawSeed) this.huntInput = '';
             return;
           }
           if (!this.hasAnyLaunchpadSurface()) {
@@ -152,30 +152,31 @@ export function getNewbornClientHuntsJs() {
         },
 
         async scrollRelatedPins(pinIds = []) {
-          if (this.isSubmittingHunt) return;
+          if (this.isSubmittingHunt) return false;
           const ids = Array.from(new Set((Array.isArray(pinIds) ? pinIds : [pinIds]).map((x) => String(x || '').trim()).filter(Boolean)));
-          if (ids.length === 0) return;
+          if (ids.length === 0) return false;
           const batch = ids.slice(0, 50);
-          if (ids.length > 50) {
-            this.toast('Related Pins extracts up to 50 seed pins per batch (' + ids.length + ' selected; launching first 50).', 'warning');
-          }
+          if (ids.length > 50) this.toast('Related Pins extracts up to 50 seed pins per batch (' + ids.length + ' selected; launching first 50).', 'warning');
           this.isSubmittingHunt = true;
           try {
-            const { data } = await this.apiJson('/api/related-pins/extract', {
-              method: 'POST',
-              body: JSON.stringify({
-                pin_ids: batch,
-                ...(this.scopedFolderId ? { folder_id: Number(this.scopedFolderId) } : {})
-              })
-            });
-            const launched = Number(data?.dispatched_count ?? data?.claimed_count ?? batch.length) || batch.length;
-            if (this.scopedFolderId && typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
-              window.dispatchEvent(new CustomEvent('pae:campaign-counts-updated', { detail: { folder_id: Number(this.scopedFolderId) } }));
+            const { data } = await this.apiJson('/api/related-pins/extract', { method: 'POST', body: JSON.stringify({ pin_ids: batch, ...(this.scopedFolderId ? { folder_id: Number(this.scopedFolderId) } : {}) }) });
+            const launched = Number(data?.seed_count ?? batch.length);
+            const skipped = Number(data?.skipped_leased_count || 0);
+            if (Array.isArray(this.selectedPinIds) && this.selectedPinIds.length > 0) this.selectedPinIds = [];
+            if (this.scopedFolderId && typeof window !== 'undefined') {
+              const detail = { folder_id: Number(this.scopedFolderId) };
+              if (window.PAE?.emitCampaignCountsUpdated) window.PAE.emitCampaignCountsUpdated(detail);
+              else if (typeof window.dispatchEvent === 'function') window.dispatchEvent(new CustomEvent('pae:campaign-counts-updated', { detail }));
             }
             await this.loadOverviewAndRuns();
-            this.toast('Launched Related Pins extraction for ' + launched + ' seed pin(s)', 'success');
+            this.toast('Launched Related Pins extraction for ' + launched + ' seed pin(s)' + (skipped > 0 ? (' (' + skipped + ' already leased)') : ''), 'success');
+            return true;
           } catch (err) {
-            if (!(err?.name === 'AbortError' || err?.aborted)) this.toast('Related Pins launch failed: ' + err.message, 'error');
+            if (!(err?.name === 'AbortError' || err?.aborted)) {
+              const is409 = Number(err?.status) === 409;
+              this.toast(is409 ? (err.message || 'Related Pins crawl is already queued for the selected pin(s).') : ('Related Pins launch failed: ' + err.message), is409 ? 'warning' : 'error');
+            }
+            return false;
           } finally {
             this.isSubmittingHunt = false;
           }

@@ -184,8 +184,8 @@ jobs:
     needs: [preflight-guard, daily-pulse, phase1a-pass2, phase1a-pass3]
     if: >-
       always() && !cancelled() && needs.preflight-guard.outputs.should_run == 'true' && (
-        (needs.phase1a-pass3.result != 'skipped' && needs.phase1a-pass3.outputs.needs_resume == 'true') ||
-        (needs.phase1a-pass3.result == 'skipped' && needs.phase1a-pass2.result != 'skipped' && needs.phase1a-pass2.outputs.needs_resume == 'true') ||
+        (needs.phase1a-pass3.result != 'skipped' && (needs.phase1a-pass3.outputs.needs_resume == 'true' || (needs.phase1a-pass3.result == 'failure' && needs.phase1a-pass3.outputs.needs_resume == ''))) ||
+        (needs.phase1a-pass3.result == 'skipped' && needs.phase1a-pass2.result != 'skipped' && (needs.phase1a-pass2.outputs.needs_resume == 'true' || (needs.phase1a-pass2.result == 'failure' && needs.phase1a-pass2.outputs.needs_resume == ''))) ||
         (needs.phase1a-pass3.result == 'skipped' && needs.phase1a-pass2.result == 'skipped' && needs.daily-pulse.outputs.needs_resume == 'true')
       )
     uses: ./.github/workflows/keyword-intelligence-velocity.yml
@@ -437,7 +437,7 @@ jobs:
         with:
           app-public-url: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
           api-secret-key: ${{ secrets.API_SECRET_KEY }}
-          endpoint: '/api/overnight/tail-drain/start?trigger_source=overnight_tail'
+          endpoint: '/api/overnight/tail-drain/start?trigger_source=overnight_tail&github_run_id=${{ github.run_id }}'
           source: 'overnight_tail'
           workspace-id: ${{ inputs.workspace_id || 'all' }}
           workspace-id-mode: 'raw'

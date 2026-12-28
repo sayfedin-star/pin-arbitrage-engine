@@ -69,7 +69,7 @@ export async function collectPhase1BTelemetry(sql, { utcDate, workspaceId, env, 
   const terminalPass = executedPasses.length > 0 ? executedPasses[executedPasses.length - 1] : null;
   const terminalNeedsResumeExplicit = terminalPass ? terminalPass.needsResume : null;
   const terminalNeedsResume = terminalNeedsResumeExplicit === true;
-  const terminalEnvRemainingDue = terminalPass ? terminalPass.remDue : stagePasses[0].remDue;
+  const terminalEnvRemainingDue = [...executedPasses].reverse().find((p) => p.remDue !== null)?.remDue ?? stagePasses[0].remDue;
   const terminalPassResult = terminalPass ? terminalPass.result : stagePasses[0].result;
   const expectedPassCount = Math.max(1, executedPasses.length);
   const anyResumePassRan = stagePasses.slice(1).some((p) => p.result === 'success' || p.result === 'failure');

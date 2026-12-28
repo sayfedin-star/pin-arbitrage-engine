@@ -96,9 +96,10 @@ function getRawItemBoardRef(item) {
   let slug = toSafePrimitiveString(board?.slug || rawPin?.board_slug || '').replace(/^\/+|\/+$/g, '').trim();
   const rawUrl = toSafePrimitiveString(board?.url || rawPin?.board_url || '').trim();
   if ((!owner || !slug) && rawUrl) {
-    let pathname = rawUrl;
-    if (/^https?:\/\//i.test(rawUrl)) {
-      try { pathname = new URL(rawUrl).pathname; } catch (_) { pathname = ''; }
+    const absUrl = rawUrl.startsWith('//') ? `https:${rawUrl}` : rawUrl;
+    let pathname = rawUrl.split(/[?#]/, 1)[0];
+    if (/^https?:\/\//i.test(absUrl)) {
+      try { pathname = new URL(absUrl).pathname; } catch (_) { pathname = ''; }
     }
     const segs = pathname.split('/').map((s) => {
       try { return decodeURIComponent(s).trim(); } catch (_) { return s.trim(); }
@@ -355,7 +356,7 @@ export async function resolveGuestPinsFourTier(rawEntries = [], options = {}) {
   let tier3aHit429 = false;
   if (byCreator.size > 0) {
     await Promise.all(Array.from(byCreator.entries()).map(([username, entries]) => sem.run(async () => {
-      if (signal?.aborted || pidgetsBreaker?.isOpen?.()) { stats.unresolved_dropped += entries.length; unresolvedPins.push(...entries); return; }
+      if (signal?.aborted || pidgetsBreaker?.isOpen?.() || tier3aHit429) { stats.unresolved_dropped += entries.length; unresolvedPins.push(...entries); return; }
       stats.pidgets_creators_queried++;
       const tier3aRes = await fetchPidgetsJson(buildPidgetsUserPinsUrl(username));
       const hit429 = Number(tier3aRes?.status) === 429 || tier3aRes?.rateLimited === true;
@@ -375,7 +376,8 @@ export async function resolveGuestPinsFourTier(rawEntries = [], options = {}) {
   }
 
   if (pendingTier3b.length > 0) {
-    if (!canQueryPidgets || creatorCap <= 0 || signal?.aborted || pidgetsBreaker?.isOpen?.() || tier3aHit429) {
+    const boardCap = Math.max(0, creatorCap - byCreator.size);
+    if (!canQueryPidgets || boardCap <= 0 || signal?.aborted || pidgetsBreaker?.isOpen?.() || tier3aHit429) {
       stats.unresolved_dropped += pendingTier3b.length;
       unresolvedPins.push(...pendingTier3b);
     } else {
@@ -385,7 +387,7 @@ export async function resolveGuestPinsFourTier(rawEntries = [], options = {}) {
         if (!ref) { stats.unresolved_dropped++; unresolvedPins.push(entry); continue; }
         const existing = byBoard.get(ref.key);
         if (existing) existing.entries.push(entry);
-        else if (byBoard.size < creatorCap) byBoard.set(ref.key, { ...ref, entries: [entry] });
+        else if (byBoard.size < boardCap) byBoard.set(ref.key, { ...ref, entries: [entry] });
         else { stats.unresolved_dropped++; unresolvedPins.push(entry); }
       }
       let tier3bHit429 = false;

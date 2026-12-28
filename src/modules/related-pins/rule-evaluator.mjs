@@ -30,7 +30,16 @@ import { enrollCampaignTrackedPinsTx } from '../keywords/campaign-enrollment.mjs
 import { isValidPinId } from '../../http/security-and-response.mjs';
 
 const MS_PER_DAY = 86_400_000;
-const parseFiniteNonNeg = (raw) => (raw !== null && raw !== undefined && Number.isFinite(Number(raw)) ? Number(raw) : null);
+const parseFiniteNonNeg = (raw) => {
+  if (typeof raw === 'number') return Number.isFinite(raw) && raw >= 0 ? raw : null;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    const n = Number(trimmed);
+    return Number.isFinite(n) && n >= 0 ? n : null;
+  }
+  return null;
+};
 
 export function buildMasterRecordFromRelatedCandidate(c) {
   const pid = String(c?.candidate_pin_id || c?.pin_id || '').trim();
@@ -80,10 +89,8 @@ export function resolvePinVerifiedAgeDays(pin, nowMs = Date.now()) {
     if (Number.isFinite(parsed)) return Math.max(0, (nowMs - parsed) / MS_PER_DAY);
   }
 
-  if (pin.age_days !== null && pin.age_days !== undefined && pin.age_days !== '') {
-    const ageNum = Number(pin.age_days);
-    if (Number.isFinite(ageNum) && ageNum >= 0) return ageNum;
-  }
+  const ageNum = parseFiniteNonNeg(pin.age_days);
+  if (ageNum !== null) return ageNum;
   return null;
 }
 
@@ -118,15 +125,15 @@ export function evaluatePinGraphCandidateRules(candidate, rules = {}, { nowMs = 
   const r = isPlainObject(rules) ? rules : {};
 
   // 1. Age window gate (`max_pin_age_days === 0` = Any Age / Evergreen; never fail-close `ageDays === null` when `0`)
-  const maxAgeDays = r.max_pin_age_days !== undefined && r.max_pin_age_days !== null ? Number(r.max_pin_age_days) : 0;
-  if (Number.isFinite(maxAgeDays) && maxAgeDays > 0) {
+  const maxAgeDays = parseFiniteNonNeg(r.max_pin_age_days) ?? 0;
+  if (maxAgeDays > 0) {
     const ageDays = resolvePinVerifiedAgeDays(candidate, nowMs);
     if (ageDays === null || ageDays > maxAgeDays) return false;
   }
 
   // 2. Engagement threshold gate (`min_saves` & opt-in `min_repins` with `match_mode: 'all' | 'any'`)
-  const minSaves = Math.max(0, Number(r.min_saves ?? 0) || 0);
-  const minRepins = Math.max(0, Number(r.min_repins ?? 0) || 0);
+  const minSaves = parseFiniteNonNeg(r.min_saves) ?? 0;
+  const minRepins = parseFiniteNonNeg(r.min_repins) ?? 0;
   const matchMode = String(r.match_mode || 'all').trim().toLowerCase() === 'any' ? 'any' : 'all';
   const rawSaves = parseFiniteNonNeg(candidate.saves ?? candidate.save_count);
   const rawRepins = parseFiniteNonNeg(candidate.repins ?? candidate.repin_count);

@@ -219,6 +219,7 @@ export function getPinDetailsClientCampaignsMembers() {
               }
               this.showToast('Dispatched Related Pins crawl for Pin #' + this.pinId);
               this.v4CampaignModalOpen = false;
+              if (typeof this.loadDossier === 'function') await this.loadDossier(true, true);
             } else if (res.status === 409) {
               this.showToast(data?.message || 'Related Pins crawl is already queued for this pin.', 'warning');
             } else {

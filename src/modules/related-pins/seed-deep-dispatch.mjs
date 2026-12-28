@@ -61,16 +61,19 @@ function preflightRelatedFleetAuth(env) {
 }
 
 function dispatchRelatedCrawlerWorkflow(env, {
-  leadPinId, maxPages, workspaceId, folderId = null, forceRecrawl = false, dispatchLeaseToken
+  seedPinIds = null, leadPinId = '', maxPages, workspaceId, folderId = null, forceRecrawl = false, dispatchLeaseToken
 }) {
   const cleanLeaseToken = parseOptionalLeaseUuid(dispatchLeaseToken);
+  const seedCsv = Array.isArray(seedPinIds) && seedPinIds.length > 0
+    ? seedPinIds.map((id) => String(id).trim()).filter(Boolean).join(',')
+    : String(leadPinId || '').trim();
   return dispatchGitHubWorkflow(env, {
     workflowFile: RELATED_CRAWLER_WORKFLOW,
     allowPat: true,
     timeoutMs: 10_000,
     inputs: {
       mode: 'seed_deep',
-      seed_pin_id: String(leadPinId),
+      seed_pin_id: seedCsv,
       max_pages: String(maxPages),
       workspace_id: String(workspaceId),
       folder_id: folderId !== null ? String(folderId) : '',
@@ -167,7 +170,7 @@ export async function launchManualRelatedSeedDeep(sql, {
     }
   } else {
     cleanPinIds = normalizeStrictManualSeedPinIds(pinIds);
-    if (!verifiedPinOwnership) await assertExplicitPinsOwnedInWorkspace(sql, cleanPinIds, wid);
+    if (fid === null && !verifiedPinOwnership) await assertExplicitPinsOwnedInWorkspace(sql, cleanPinIds, wid);
   }
 
   const clampedPages = Math.max(1, Math.min(200, Math.round(Number(maxPages) || 20)));
@@ -251,6 +254,7 @@ export async function launchManualRelatedSeedDeep(sql, {
   let ghRes;
   try {
     ghRes = await dispatchRelatedCrawlerWorkflow(env, {
+      seedPinIds: claimedPinIds,
       leadPinId: claimedPinIds[0],
       maxPages: clampedPages,
       workspaceId: wid,

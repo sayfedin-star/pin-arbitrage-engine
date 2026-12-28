@@ -138,8 +138,10 @@ export async function defaultLivePinterestCookieProbe(rawCookie, options = {}) {
         checkLocalSlotReady: () => ({ blocked: false }),
         beforeAuthRequest: async () => ({ blocked: false }),
         onAuthRequestSent: async (info) => {
-          requestSentTracked = true;
-          await effectiveAuthHooks.onAuthRequestSent?.(info);
+          if (typeof effectiveAuthHooks.onAuthRequestSent === 'function') {
+            requestSentTracked = true;
+            await effectiveAuthHooks.onAuthRequestSent(info);
+          }
         },
         onAuthSuccess: async (info) => {
           await effectiveAuthHooks.onAuthSuccess?.(info);
@@ -161,7 +163,6 @@ export async function defaultLivePinterestCookieProbe(rawCookie, options = {}) {
       if (signal?.aborted) return buildAbortedProbeResult(signal.reason);
       requestSentTracked = false;
       let res;
-      const startedAt = Date.now();
       try {
         res = await pinterestFetch(PINTEREST_COOKIE_PROBE_URL, {
           zone: 'AUTH_COOKIE',
@@ -175,7 +176,6 @@ export async function defaultLivePinterestCookieProbe(rawCookie, options = {}) {
           ...(signal ? { signal } : {}),
           ...(typeof options?.fetchImpl === 'function' ? { fetchImpl: options.fetchImpl } : {})
         });
-        const latencyMs = Math.max(0, Date.now() - startedAt);
         if (REDIRECT_STATUSES.has(res.status)) {
           await cancelResponseBody(res);
           if (signal?.aborted) return buildAbortedProbeResult(signal.reason);
@@ -276,8 +276,7 @@ export async function defaultLivePinterestCookieProbe(rawCookie, options = {}) {
         await effectiveAuthHooks?.onAuthSuccess?.({
           status: res.status,
           url: PINTEREST_COOKIE_PROBE_URL,
-          skipTelemetry: requestSentTracked,
-          latencyMs
+          skipTelemetry: requestSentTracked
         });
         return { valid: true, inconclusive: false, status: res.status };
       } catch (err) {

@@ -172,6 +172,7 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
 
   const router = new NewbornCookieRouter({
     ...routerOptions,
+    env: routerOptions?.env ?? effectiveEnv,
     poolSession,
     shardIndex: numericShardIndex,
     shardTotal: numericShardTotal,

@@ -225,7 +225,7 @@ export function getNewbornClientLifecycleJs() {
         async onOmnibarSubmit() {
           const pinId = this.extractOmnibarPinId(this.huntInput);
           if (pinId) {
-            await this.scrollRelatedPins([pinId]);
+            if (await this.scrollRelatedPins([pinId])) this.huntInput = '';
             return;
           }
           await this.runFocusedHunt(this.huntInput);

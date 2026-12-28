@@ -27,7 +27,7 @@ export function workspaceOwnsCrawledGraphSeedSql(sql, workspaceId, seedPinExpr =
   return buildSqlOrFrag(sql, (t, raw) => {
     const c = raw(col);
     return t`(
-      EXISTS (SELECT 1 FROM campaign_pin_graph_seeds cpgs WHERE cpgs.workspace_id = ${wid} AND cpgs.seed_pin_id = ${c} AND cpgs.status = 'crawled')
+      EXISTS (SELECT 1 FROM campaign_pin_graph_seeds cpgs WHERE cpgs.workspace_id = ${wid} AND cpgs.seed_pin_id = ${c} AND (cpgs.status = 'crawled' OR cpgs.last_crawled_at IS NOT NULL))
       OR EXISTS (SELECT 1 FROM workspace_watchlist ww_g WHERE ww_g.workspace_id = ${wid} AND ww_g.entity_type = 'pin' AND ww_g.entity_key = ${c} AND ww_g.last_swept_at IS NOT NULL)
       OR (
         EXISTS (SELECT 1 FROM cluster_seeds cs_g WHERE cs_g.pin_id = ${c} AND cs_g.last_crawled_at IS NOT NULL)
@@ -43,7 +43,7 @@ export function workspaceOwnsCrawledGraphSeedSql(sql, workspaceId, seedPinExpr =
           )
           OR EXISTS (SELECT 1 FROM workspace_newborn_pins wnp_g WHERE wnp_g.workspace_id = ${wid} AND wnp_g.pin_id = ${c} AND wnp_g.stage <> 'discarded')
           OR EXISTS (SELECT 1 FROM campaign_tracked_pins ctp_g WHERE ctp_g.workspace_id = ${wid} AND ctp_g.pin_id = ${c} AND ctp_g.is_active = TRUE)
-          OR EXISTS (SELECT 1 FROM campaign_pin_graph_seeds cpgs_own WHERE cpgs_own.workspace_id = ${wid} AND cpgs_own.seed_pin_id = ${c})
+          OR EXISTS (SELECT 1 FROM campaign_pin_graph_seeds cpgs_own WHERE cpgs_own.workspace_id = ${wid} AND cpgs_own.seed_pin_id = ${c} AND (cpgs_own.status = 'crawled' OR cpgs_own.last_crawled_at IS NOT NULL))
           OR EXISTS (SELECT 1 FROM workspace_watchlist ww_own WHERE ww_own.workspace_id = ${wid} AND ww_own.entity_type = 'pin' AND ww_own.entity_key = ${c} AND ww_own.is_paused = FALSE)
           OR EXISTS (SELECT 1 FROM workspace_creator_tracked_pins wctp_g WHERE wctp_g.workspace_id = ${wid} AND wctp_g.pin_id = ${c} AND wctp_g.is_active = TRUE)
           OR EXISTS (SELECT 1 FROM competitor_board_pins cbp_wg JOIN competitor_profiles cp_wg ON cp_wg.id = cbp_wg.competitor_id JOIN workspace_watchlist ww_cg ON ww_cg.workspace_id = ${wid} AND ww_cg.entity_type = 'creator' AND ww_cg.sweep_mode = 'full_sweep' AND ww_cg.is_paused = FALSE AND ww_cg.entity_key = cp_wg.username WHERE cbp_wg.pin_id = ${c})
@@ -75,6 +75,7 @@ export function workspaceCrawledGraphCandidateLinksSql(sql, workspaceId, cleanPi
           FROM campaign_pin_graph_seeds cpgs_ts
           WHERE cpgs_ts.workspace_id = ${wid}
             AND cpgs_ts.seed_pin_id = cgn.seed_pin_id
+            AND (cpgs_ts.status = 'crawled' OR cpgs_ts.last_crawled_at IS NOT NULL)
           UNION ALL
           SELECT GREATEST(ww_ts.created_at, COALESCE(ww_ts.last_swept_at, ww_ts.created_at)) AS seed_ts
           FROM workspace_watchlist ww_ts
@@ -139,7 +140,8 @@ export function otherWorkspaceCrawledGraphCandidateLinksSql(sql, excludeWorkspac
   return sql`
     SELECT cpgs.workspace_id FROM candidate_graph_nodes cgn
     JOIN campaign_pin_graph_seeds cpgs ON cpgs.seed_pin_id = cgn.seed_pin_id
-    WHERE cgn.candidate_pin_id = ${cleanPinId} AND cpgs.workspace_id <> ${wid} AND cpgs.status = 'crawled'
+    WHERE cgn.candidate_pin_id = ${cleanPinId} AND cpgs.workspace_id <> ${wid}
+      AND (cpgs.status = 'crawled' OR cpgs.last_crawled_at IS NOT NULL)
     UNION
     SELECT ww_g.workspace_id FROM candidate_graph_nodes cgn_w
     JOIN workspace_watchlist ww_g ON ww_g.entity_key = cgn_w.seed_pin_id
@@ -149,6 +151,7 @@ export function otherWorkspaceCrawledGraphCandidateLinksSql(sql, excludeWorkspac
     JOIN cluster_seeds cs_1 ON cs_1.pin_id = cgn_cs1.seed_pin_id AND cs_1.last_crawled_at IS NOT NULL
     JOIN campaign_pin_graph_seeds cpgs_cs ON cpgs_cs.seed_pin_id = cgn_cs1.seed_pin_id
     WHERE cgn_cs1.candidate_pin_id = ${cleanPinId} AND cpgs_cs.workspace_id <> ${wid}
+      AND (cpgs_cs.status = 'crawled' OR cpgs_cs.last_crawled_at IS NOT NULL)
     UNION
     SELECT ww_cs.workspace_id FROM candidate_graph_nodes cgn_cs3
     JOIN cluster_seeds cs_3 ON cs_3.pin_id = cgn_cs3.seed_pin_id AND cs_3.last_crawled_at IS NOT NULL
@@ -245,22 +248,6 @@ export function buildCampaignUnifiedSeedsCteSql(
         FROM cluster_seeds cs
         WHERE cs.last_crawled_at IS NOT NULL
       ),
-      _manual_seeds AS (
-        SELECT
-          s.folder_id,
-          s.seed_pin_id,
-          TRUE AS is_manual,
-          'manual'::text AS seed_origin,
-          s.source_type,
-          CASE WHEN s.status = 'crawled' OR ccs.last_crawled_at IS NOT NULL THEN 'crawled' ELSE s.status END AS status,
-          COALESCE(GREATEST(s.last_crawled_at, ccs.last_crawled_at), s.last_crawled_at, ccs.last_crawled_at) AS last_crawled_at,
-          s.created_at
-        FROM campaign_pin_graph_seeds s
-        JOIN ${fCteRef} sf ON sf.id = s.folder_id
-        LEFT JOIN _crawled_cs ccs
-          ON ccs.norm_pin_id = s.seed_pin_id
-        WHERE s.workspace_id = ${wid}
-      ),
       _auto_seeds AS (
         SELECT
           linked.folder_id,
@@ -295,6 +282,22 @@ export function buildCampaignUnifiedSeedsCteSql(
           SELECT nb.folder_id, nb.pin_id
           FROM (${scopedNewbornSql}) nb
         ) linked ON linked.pin_id = ccs.norm_pin_id
+      ),
+      _manual_seeds AS (
+        SELECT
+          s.folder_id,
+          s.seed_pin_id,
+          TRUE AS is_manual,
+          'manual'::text AS seed_origin,
+          s.source_type,
+          CASE WHEN s.status = 'crawled' OR (s.status = 'queued' AND s.last_crawled_at IS NULL AND a.last_crawled_at IS NOT NULL) THEN 'crawled' ELSE s.status END AS status,
+          COALESCE(GREATEST(s.last_crawled_at, ccs.last_crawled_at, a.last_crawled_at), s.last_crawled_at, ccs.last_crawled_at, a.last_crawled_at) AS last_crawled_at,
+          s.created_at
+        FROM campaign_pin_graph_seeds s
+        JOIN ${fCteRef} sf ON sf.id = s.folder_id
+        LEFT JOIN _auto_seeds a ON a.folder_id = s.folder_id AND a.seed_pin_id = s.seed_pin_id
+        LEFT JOIN _crawled_cs ccs ON ccs.norm_pin_id = s.seed_pin_id AND (s.status = 'crawled' OR s.last_crawled_at IS NOT NULL)
+        WHERE s.workspace_id = ${wid}
       )
       SELECT DISTINCT ON (u.folder_id, u.seed_pin_id)
         u.folder_id, u.seed_pin_id, u.is_manual, u.seed_origin, u.source_type, u.status, u.last_crawled_at, u.created_at

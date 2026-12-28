@@ -201,9 +201,9 @@ describe('26. Stage 1 — Pin Dossier Trajectory Math (States 1/2/3), Pre-Anchor
     const cte = queries.find((q) => /WITH ws_seeds AS/i.test(q));
     assert.ok(cte, 'Expected related-pins CTE SQL');
     const wsSeedsBlock = cte.slice(cte.indexOf('WITH ws_seeds AS'), cte.indexOf('seed_summary AS'));
-    assert.match(wsSeedsBlock, /\(cpgs\.status = 'crawled'\)\s+AS is_crawled/i);
-    assert.doesNotMatch(wsSeedsBlock, /cpgs\.status = 'crawled'\s+OR\s+cpgs\.last_crawled_at/i);
-    assert.match(wsSeedsBlock, /CASE WHEN cpgs\.status = 'crawled' THEN cpgs\.last_crawled_at ELSE NULL END AS last_crawled_at/i);
+    assert.match(wsSeedsBlock, /\(cpgs\.status = 'crawled' OR cpgs\.last_crawled_at IS NOT NULL\)\s+AS is_crawled/i);
+    assert.match(wsSeedsBlock, /cpgs\.last_crawled_at,/i);
+    assert.match(wsSeedsBlock, /cpgs_own\.status = 'crawled' OR cpgs_own\.last_crawled_at IS NOT NULL/i);
     assert.match(wsSeedsBlock, /\(cs_u\.last_crawled_at IS NOT NULL\)\s+AS is_crawled/i);
     assert.match(wsSeedsBlock, /cs_u\.crawl_lease_until > NOW\(\)/i);
     assert.match(wsSeedsBlock, /FROM workspace_watchlist ww[\s\S]*ww\.entity_type = 'pin'[\s\S]*ww\.last_swept_at IS NOT NULL/i);

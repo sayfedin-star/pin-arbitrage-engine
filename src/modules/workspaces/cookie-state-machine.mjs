@@ -272,18 +272,27 @@ export function reconcileCookieAimdSnapshot(state, row, { nowMs = Date.now(), fo
   const hasStrikes = row.backoff_strike_count !== undefined && row.backoff_strike_count !== null && Number.isFinite(Number(row.backoff_strike_count));
   const dbGen = hasGen ? toPositiveGen(row.aimd_generation, 1) : null;
   const localGen = toPositiveGen(state.aimdGeneration, 1);
+  const prevRps = clampAimdRps(state.aimdTargetRps, AIMD_RPS_POLICY.defaultRps);
+  const prevStrikes = toNonNegInt(state.backoffStrikeCount, 0);
+  const nextRps = hasRps ? clampAimdRps(row.aimd_target_rps, prevRps) : prevRps;
+  const nextStrikes = hasStrikes ? toNonNegInt(row.backoff_strike_count, prevStrikes) : prevStrikes;
+  const dbCooldownActive = row.auth_cooldown_until !== undefined && toAuthTsMs(row.auth_cooldown_until) > now;
   let changed = false;
   if (dbGen !== null && (forceAdopt || dbGen > localGen || (!state.aimdSyncedFromDb && dbGen >= localGen))) {
     state.aimdGeneration = dbGen;
     state.aimdSyncedFromDb = true;
-    if (hasRps) { state.aimdTargetRps = clampAimdRps(row.aimd_target_rps, state.aimdTargetRps ?? AIMD_RPS_POLICY.defaultRps); state.safeRps = state.aimdTargetRps; }
-    if (hasStrikes) state.backoffStrikeCount = toNonNegInt(row.backoff_strike_count, state.backoffStrikeCount ?? 0);
-    if (dbGen > localGen && !preserveHealthyWindow) { state.consecutiveHealthyCount = 0; state.recentLatenciesMs = []; }
+    if (hasRps) { state.aimdTargetRps = nextRps; state.safeRps = nextRps; }
+    if (hasStrikes) state.backoffStrikeCount = nextStrikes;
+    if (dbGen > localGen && !preserveHealthyWindow) {
+      const isRegression = (hasRps && nextRps < prevRps) || (hasStrikes && nextStrikes > prevStrikes) || dbCooldownActive;
+      if (isRegression) { state.consecutiveHealthyCount = 0; state.recentLatenciesMs = []; }
+      else if (prevStrikes > 0 && hasStrikes && nextStrikes < prevStrikes) state.consecutiveHealthyCount = 0;
+    }
     changed = true;
   } else if (forceAdopt && (hasRps || hasStrikes)) {
     state.aimdSyncedFromDb = true;
-    if (hasRps) { state.aimdTargetRps = clampAimdRps(row.aimd_target_rps, state.aimdTargetRps ?? AIMD_RPS_POLICY.defaultRps); state.safeRps = state.aimdTargetRps; }
-    if (hasStrikes) state.backoffStrikeCount = toNonNegInt(row.backoff_strike_count, state.backoffStrikeCount ?? 0);
+    if (hasRps) { state.aimdTargetRps = nextRps; state.safeRps = nextRps; }
+    if (hasStrikes) state.backoffStrikeCount = nextStrikes;
     changed = true;
   }
   if (row.auth_cooldown_until !== undefined) {

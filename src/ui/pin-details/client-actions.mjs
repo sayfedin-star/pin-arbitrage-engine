@@ -8,7 +8,6 @@ export function getPinDetailsClientActionsMembers() {
         isRecheckingAnnotations: false,
 
         _applyDossierData(data) {
-          this._relatedHydrateSeq = (this._relatedHydrateSeq || 0) + 1;
           const prevPinKey = this._lastAppliedPinId || String(this.pinId || '');
           const nextPinKey = String(data?.pin_id || this.pinId || '');
           if (prevPinKey && nextPinKey && prevPinKey !== nextPinKey) {
