@@ -298,11 +298,11 @@ async function provePinterestInterestTaxonomy(sql) {
     assert.equal(rawMapped.ideas_pivots.length, 30, 'ideas_pivots must be 100% uncapped');
     assert.equal(rawMapped.breadcrumbs[0].url, undefined, 'Standard breadcrumb URL must be stripped in DB');
     assert.equal(rawMapped.breadcrumbs[2].url, 'https://www.pinterest.com/ideas/special-path-override/9003/');
-    assert.equal(rawMapped.related_interests[0].key, undefined, 'Redundant related_interests.key must be stripped in DB');
-    assert.equal(rawMapped.related_interests[0].url, undefined, 'Standard related_interests.url must be stripped in DB');
-    assert.equal(rawMapped.related_interests[29].url, '/custom/non-standard-rel/');
-    assert.equal(rawMapped.ideas_pivots[0].full_name, undefined, 'Equal full_name must be stripped in DB');
-    assert.equal(rawMapped.ideas_pivots[1].full_name, 'Full Pivot &amp; More 2');
+    assert.deepEqual(rawMapped.related_interests[0], ['Craft &amp; Idea 1', '700001'], 'Standard related_interests must pack as positional [name, id] tuple');
+    assert.deepEqual(rawMapped.related_interests[29], ['Craft &amp; Idea 30', '700030', '/custom/non-standard-rel/']);
+    assert.deepEqual(rawMapped.ideas_pivots[0], ['Pivot 1', '800001'], 'Equal full_name & standard URL must pack as positional [label, id] tuple');
+    assert.deepEqual(rawMapped.ideas_pivots[1], ['Pivot 2', '800002', 'Full Pivot &amp; More 2']);
+    assert.deepEqual(rawMapped.ideas_pivots[29], ['Pivot 30', '800030', 'Full Pivot &amp; More 30', '/custom/non-standard-pivot/']);
 
     const hydrated = await getInterestTaxonomyCacheEntry(tx, 'w1-diet-mapped');
     assert.equal(hydrated.hit, true);

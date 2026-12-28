@@ -93,8 +93,8 @@ async function readAttnums(sql, tableName) {
 }
 
 async function proveMigrationIdempotencyAndPromotion(sql) {
-  assert.equal(CANONICAL_V6_MIGRATIONS.length, 15);
-  assert.deepEqual(CANONICAL_V6_MIGRATIONS.at(-1), { version: '015', name: 'adaptive_cookie_pool_and_lease_index' });
+  assert.ok(CANONICAL_V6_MIGRATIONS.length >= 15);
+  assert.deepEqual(CANONICAL_V6_MIGRATIONS.find((m) => m.version === '015'), { version: '015', name: 'adaptive_cookie_pool_and_lease_index' });
 
   const sfx = Date.now().toString(36);
   const wsIds = [];
@@ -112,7 +112,7 @@ async function proveMigrationIdempotencyAndPromotion(sql) {
     const force1 = await runMigrations({ sqlClient: sql, force: true });
     const force2 = await runMigrations({ sqlClient: sql, force: true });
     const idlePass = await runMigrations({ sqlClient: sql });
-    assert.deepEqual([force1.applied, force2.applied, idlePass.applied], [15, 15, 0]);
+    assert.deepEqual([force1.applied, force2.applied, idlePass.applied], [CANONICAL_V6_MIGRATIONS.length, CANONICAL_V6_MIGRATIONS.length, 0]);
     assert.deepEqual(await readAttnums(sql, 'workspace_settings'), wsAttBefore, '0 attnum churn on workspace_settings');
     assert.deepEqual(await readAttnums(sql, 'workspace_cookie_pool'), wcpAttBefore, '0 attnum churn on workspace_cookie_pool');
 

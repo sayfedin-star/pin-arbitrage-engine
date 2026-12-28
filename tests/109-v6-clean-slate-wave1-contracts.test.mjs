@@ -240,7 +240,7 @@ describe('109B. Lossless Taxonomy JSONB Diet & trends-cache Separation', () => {
     }));
     const packedRel = packCompactRelatedInterests(rawRel);
     assert.equal(packedRel.length, 230);
-    assert.equal('url' in packedRel[0], false);
+    assert.deepEqual(packedRel[0], ['Related &amp; Item 0', '20000']);
     const unpackedRel = unpackCompactRelatedInterests(packedRel, { decode: true });
     assert.equal(unpackedRel.length, 230);
     assert.deepEqual(unpackedRel[0], { name: 'Related & Item 0', key: 'Related & Item 0', id: '20000', url: '/ideas/related-item-0/20000/' });
@@ -254,15 +254,15 @@ describe('109B. Lossless Taxonomy JSONB Diet & trends-cache Separation', () => {
     rawPivots[0].pivot_url = `/ideas/${`pivot-0`}/30000/`;
     const packedPiv = packCompactIdeasPivots(rawPivots);
     assert.equal(packedPiv.length, 225);
-    assert.equal('full_name' in packedPiv[0], false, 'Redundant identical full_name must be omitted');
-    assert.equal(packedPiv[1].full_name, 'Full Pivot &amp; 1');
+    assert.deepEqual(packedPiv[0], ['Pivot &amp; 0', '30000'], 'Redundant identical full_name & derivable URL must be omitted');
+    assert.deepEqual(packedPiv[1], ['Pivot &amp; 1', '30001', 'Full Pivot &amp; 1']);
     const unpackedPiv = unpackCompactIdeasPivots(packedPiv, { decode: true });
     assert.equal(unpackedPiv.length, 225);
     assert.deepEqual(unpackedPiv[0], { label: 'Pivot & 0', full_name: 'Pivot & 0', url: '/ideas/pivot-0/30000/', id: '30000' });
     assert.deepEqual(unpackedPiv[1], { label: 'Pivot & 1', full_name: 'Full Pivot & 1', url: '/ideas/full-pivot-1/30001/', id: '30001' });
 
     const queryPivotInput = [{ label: 'Piv Query', full_name: 'Piv Query', url: '/ideas/piv-query/55555/?foo=bar#sec' }];
-    assert.equal(packCompactIdeasPivots(queryPivotInput)[0].id, '55555');
+    assert.deepEqual(packCompactIdeasPivots(queryPivotInput)[0], ['Piv Query', '55555', null, '/ideas/piv-query/55555/?foo=bar#sec']);
     assert.equal(unpackCompactIdeasPivots(queryPivotInput, { decode: true })[0].id, '55555');
 
     await assert.rejects(() => getTrendsCacheEntry(async () => [], { cacheKind: 'interest_taxonomy', filterKey: 'fall' }), RangeError);

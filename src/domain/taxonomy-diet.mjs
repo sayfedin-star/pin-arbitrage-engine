@@ -18,6 +18,8 @@ export const MAX_TAXONOMY_BREADCRUMB_DEPTH = 16;
 
 const MAX_BREADCRUMB_DIET_ITEMS = 512;
 const IDEAS_URL_RE = /^https:\/\/(?:[a-z0-9-]+\.)?pinterest\.(?:com|co\.[a-z]{2}|com\.[a-z]{2}|[a-z]{2,3})\/ideas\//i;
+const PINTEREST_ORIGIN_PREFIX_RE = /^https:\/\/(?:[a-z0-9-]+\.)*pinterest\.(?:com|co\.[a-z]{2}|com\.[a-z]{2}|[a-z]{2,3})(?=\/)/i;
+const IDEAS_PATH_ID_RE = /^\/ideas\/[^/]+\/([1-9]\d{0,29})\/?$/i;
 const NUMERIC_ID_RE = /^[1-9]\d{0,29}$/;
 
 function parseRawArray(raw) {
@@ -80,10 +82,10 @@ function extractNonStandardRelativeUrl(rawUrl, stdRelUrl) {
 }
 
 function extractIdeaIdFromUrl(cleanedUrl) {
-  if (!cleanedUrl) return null;
-  const pathOnly = cleanedUrl.replace(/[?#].*$/, '');
-  const tail = pathOnly.split('/').filter(Boolean).pop() || '';
-  return cleanNumericId(tail);
+  if (!cleanedUrl || typeof cleanedUrl !== 'string') return null;
+  const pathOnly = cleanedUrl.replace(PINTEREST_ORIGIN_PREFIX_RE, '').replace(/[?#].*$/, '');
+  const match = IDEAS_PATH_ID_RE.exec(pathOnly);
+  return match ? cleanNumericId(match[1]) : null;
 }
 
 /**
@@ -178,45 +180,73 @@ export function unpackCompactBreadcrumbs(rawLinks = [], rawBreadcrumbs = [], { d
 }
 
 /**
- * Packs ALL `related_interests` items (0 truncation) into minimal `{ name, id }`
- * (+ `url` ONLY when non-standard), keeping `name` raw-encoded.
+ * Packs ALL `related_interests` items (0 truncation) into canonical positional tuples:
+ * `[name]` | `[name, id]` | `[name, id || null, nonStdUrl]` (keeping `name` raw-encoded).
+ * Accepts strings, raw/legacy objects, or already-packed tuples idempotently.
  */
 export function packCompactRelatedInterests(rawItems = []) {
   const out = [];
   for (const item of parseRawArray(rawItems)) {
-    const rawName = typeof item === 'string'
-      ? item
-      : (item && typeof item === 'object' ? toSafePrimitiveString(item.name || item.key || '') : '');
+    let rawName = '';
+    let id = null;
+    let rawUrl = '';
+    if (typeof item === 'string') {
+      rawName = item;
+    } else if (Array.isArray(item)) {
+      rawName = toSafePrimitiveString(item[0]);
+      id = cleanNumericId(item[1]);
+      rawUrl = item.length >= 3 ? toSafePrimitiveString(item[2]) : '';
+    } else if (item && typeof item === 'object') {
+      rawName = toSafePrimitiveString(item.name || item.key || '');
+      id = cleanNumericId(item.id) || cleanNumericId(item.origin_interest_id);
+      rawUrl = toSafePrimitiveString(item.url || '');
+    } else {
+      continue;
+    }
     const name = rawName.trim();
     if (!name) continue;
-    const rawId = (item && typeof item === 'object') ? (item.id || item.origin_interest_id || '') : '';
-    const id = cleanNumericId(rawId);
     const stdRelUrl = buildStandardRelativeIdeaUrl(name, id);
-    const rawUrl = (item && typeof item === 'object') ? (item.url || '') : '';
     const nonStdUrl = extractNonStandardRelativeUrl(rawUrl, stdRelUrl);
-    out.push({ name, id, ...(nonStdUrl ? { url: nonStdUrl } : {}) });
+    if (nonStdUrl) {
+      out.push([name, id, nonStdUrl]);
+    } else if (id) {
+      out.push([name, id]);
+    } else {
+      out.push([name]);
+    }
   }
   return out;
 }
 
 /**
- * Unpacks ALL `related_interests` items (0 truncation) into `{ name, key, id, url }`.
+ * Unpacks ALL `related_interests` items (0 truncation) from positional tuples,
+ * strings, or legacy objects into `{ name, key, id, url }` idempotently.
  */
 export function unpackCompactRelatedInterests(rawItems = [], { decode = false } = {}) {
   const out = [];
   for (const item of parseRawArray(rawItems)) {
-    const rawName = typeof item === 'string'
-      ? item
-      : (item && typeof item === 'object' ? toSafePrimitiveString(item.name || item.key || '') : '');
+    let rawName = '';
+    let id = null;
+    let rawUrl = '';
+    if (typeof item === 'string') {
+      rawName = item;
+    } else if (Array.isArray(item)) {
+      rawName = toSafePrimitiveString(item[0]);
+      id = cleanNumericId(item[1]);
+      rawUrl = item.length >= 3 ? toSafePrimitiveString(item[2]) : '';
+    } else if (item && typeof item === 'object') {
+      rawName = toSafePrimitiveString(item.name || item.key || '');
+      id = cleanNumericId(item.id) || cleanNumericId(item.origin_interest_id);
+      rawUrl = toSafePrimitiveString(item.url || '');
+    } else {
+      continue;
+    }
     const trimmed = rawName.trim();
     if (!trimmed) continue;
     const name = decode ? decodeHtmlEntities(trimmed).trim() : trimmed;
-    const rawId = (item && typeof item === 'object') ? (item.id || item.origin_interest_id || '') : '';
-    const id = cleanNumericId(rawId);
+    if (!name) continue;
     const stdRelUrl = buildStandardRelativeIdeaUrl(trimmed, id);
-    const customUrl = (item && typeof item === 'object' && item.url)
-      ? sanitizeHttpUrl(toSafePrimitiveString(item.url), { allowRelative: true })
-      : '';
+    const customUrl = rawUrl.trim() ? sanitizeHttpUrl(rawUrl, { allowRelative: true }) : '';
     out.push({
       name,
       key: name,
@@ -228,65 +258,101 @@ export function unpackCompactRelatedInterests(rawItems = [], { decode = false } 
 }
 
 /**
- * Packs ALL `ideas_pivots` items (0 truncation) into minimal `{ label, id }`
- * (+ `full_name` ONLY when `!== label`, + `url` ONLY when non-standard), raw-encoded.
+ * Packs ALL `ideas_pivots` items (0 truncation) into canonical positional tuples:
+ * `[label]` | `[label, id]` | `[label, id || null, fullName]` |
+ * `[label, id || null, fullNameOrNull, nonStdUrl]` (keeping text raw-encoded).
+ * Accepts strings, raw/legacy objects, or already-packed tuples idempotently.
  */
 export function packCompactIdeasPivots(rawItems = []) {
   const out = [];
   for (const item of parseRawArray(rawItems)) {
     if (typeof item === 'string') {
       const label = item.trim();
-      if (label) out.push({ label, id: null });
+      if (label) out.push([label]);
       continue;
     }
-    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
-    const rawLabel = toSafePrimitiveString(item.label ?? item.pivot_display_text ?? '').trim();
-    const rawFull = toSafePrimitiveString(item.full_name ?? item.pivot_full_name ?? '').trim();
+    let rawLabel = '';
+    let rawFull = '';
+    let rawUrl = '';
+    let explicitId = null;
+    if (Array.isArray(item)) {
+      rawLabel = toSafePrimitiveString(item[0]).trim();
+      explicitId = cleanNumericId(item[1]);
+      rawFull = item.length >= 3 ? toSafePrimitiveString(item[2]).trim() : '';
+      rawUrl = item.length >= 4 ? toSafePrimitiveString(item[3]).trim() : '';
+    } else if (item && typeof item === 'object') {
+      rawLabel = toSafePrimitiveString(item.label ?? item.pivot_display_text ?? '').trim();
+      rawFull = toSafePrimitiveString(item.full_name ?? item.pivot_full_name ?? '').trim();
+      rawUrl = toSafePrimitiveString(item.url ?? item.pivot_url ?? '').trim();
+      explicitId = cleanNumericId(item.id);
+    } else {
+      continue;
+    }
     const label = rawLabel || rawFull;
     if (!label) continue;
-    const rawUrl = toSafePrimitiveString(item.url ?? item.pivot_url ?? '').trim();
+    const distinctFull = (rawFull && rawFull !== label) ? rawFull : null;
     const cleanedUrl = rawUrl ? sanitizeHttpUrl(rawUrl, { allowRelative: true }) : '';
-    const id = cleanNumericId(item.id) || extractIdeaIdFromUrl(cleanedUrl);
-    const termForSlug = rawFull || label;
+    const id = explicitId || extractIdeaIdFromUrl(cleanedUrl);
+    const termForSlug = distinctFull || label;
     const stdRelUrl = buildStandardRelativeIdeaUrl(termForSlug, id);
     const nonStdUrl = extractNonStandardRelativeUrl(cleanedUrl, stdRelUrl);
-    out.push({
-      label,
-      id,
-      ...(rawFull && rawFull !== label ? { full_name: rawFull } : {}),
-      ...(nonStdUrl ? { url: nonStdUrl } : {})
-    });
+    if (nonStdUrl) {
+      out.push([label, id, distinctFull, nonStdUrl]);
+    } else if (distinctFull) {
+      out.push([label, id, distinctFull]);
+    } else if (id) {
+      out.push([label, id]);
+    } else {
+      out.push([label]);
+    }
   }
   return out;
 }
 
 /**
- * Unpacks ALL `ideas_pivots` items (0 truncation) into `{ label, full_name, url, id }`.
+ * Unpacks ALL `ideas_pivots` items (0 truncation) from positional tuples,
+ * strings, or legacy objects into `{ label, full_name, url, id }` idempotently.
  */
 export function unpackCompactIdeasPivots(rawItems = [], { decode = false } = {}) {
   const out = [];
   for (const item of parseRawArray(rawItems)) {
     if (typeof item === 'string') {
-      const val = decode ? decodeHtmlEntities(item).trim() : item.trim();
+      const trimmed = item.trim();
+      if (!trimmed) continue;
+      const val = decode ? decodeHtmlEntities(trimmed).trim() : trimmed;
       if (!val) continue;
-      out.push({ label: val, full_name: val, url: buildStandardRelativeIdeaUrl(item, null), id: '' });
+      out.push({ label: val, full_name: val, url: buildStandardRelativeIdeaUrl(trimmed, null), id: '' });
       continue;
     }
-    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
-    const rawLabel = toSafePrimitiveString(item.label ?? item.pivot_display_text ?? '').trim();
-    const rawFull = toSafePrimitiveString(item.full_name ?? item.pivot_full_name ?? '').trim();
+    let rawLabel = '';
+    let rawFull = '';
+    let rawUrl = '';
+    let explicitId = null;
+    if (Array.isArray(item)) {
+      rawLabel = toSafePrimitiveString(item[0]).trim();
+      explicitId = cleanNumericId(item[1]);
+      rawFull = item.length >= 3 ? toSafePrimitiveString(item[2]).trim() : '';
+      rawUrl = item.length >= 4 ? toSafePrimitiveString(item[3]).trim() : '';
+    } else if (item && typeof item === 'object') {
+      rawLabel = toSafePrimitiveString(item.label ?? item.pivot_display_text ?? '').trim();
+      rawFull = toSafePrimitiveString(item.full_name ?? item.pivot_full_name ?? '').trim();
+      rawUrl = toSafePrimitiveString(item.url ?? item.pivot_url ?? '').trim();
+      explicitId = cleanNumericId(item.id);
+    } else {
+      continue;
+    }
     const effFullRaw = rawFull || rawLabel;
     const effLabelRaw = rawLabel || effFullRaw;
     if (!effLabelRaw) continue;
     const label = decode ? decodeHtmlEntities(effLabelRaw).trim() : effLabelRaw;
     const fullName = decode ? decodeHtmlEntities(effFullRaw).trim() : effFullRaw;
-    const rawUrl = toSafePrimitiveString(item.url ?? item.pivot_url ?? '').trim();
+    if (!label) continue;
     const cleanedUrl = rawUrl ? sanitizeHttpUrl(rawUrl, { allowRelative: true }) : '';
-    const id = cleanNumericId(item.id) || extractIdeaIdFromUrl(cleanedUrl);
+    const id = explicitId || extractIdeaIdFromUrl(cleanedUrl);
     const stdRelUrl = buildStandardRelativeIdeaUrl(effFullRaw, id);
     out.push({
       label,
-      full_name: fullName,
+      full_name: fullName || label,
       url: cleanedUrl || stdRelUrl,
       id: id || ''
     });

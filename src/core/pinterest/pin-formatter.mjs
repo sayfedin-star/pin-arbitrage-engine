@@ -329,8 +329,6 @@ export function formatPin(pin) {
       ? `https://www.pinterest.com/pin/${resolvedCanonicalPinId}/`
       : (sanitizeHttpUrl(pin.seo_canonical_url || '', { pinterestBase: true }) || null),
     visual_objects: Array.isArray(pin.visualObjects) ? pin.visualObjects : (Array.isArray(pin.visual_objects) ? pin.visual_objects : []),
-    board_cover_url: sanitizeHttpUrl(pin.board?.image_cover_url || pin.board?.imageCoverUrl || pin.board_cover_url || '') || null,
-    board_thumbnail_url: sanitizeHttpUrl(pin.board?.image_thumbnail_url || pin.board?.imageThumbnailUrl || pin.board_thumbnail_url || '') || null,
     top_interest_id: pin.topInterest ?? pin.top_interest ?? null,
     unauth_on_page_title: cleanDecodedText(pin.unauthOnPageTitle || pin.unauth_on_page_title || ''),
     unauth_on_page_description: cleanDecodedText(pin.unauthOnPageDescription || pin.unauth_on_page_description || ''),

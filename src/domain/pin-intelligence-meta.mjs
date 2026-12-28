@@ -38,10 +38,11 @@ export function stripForbiddenPinMetadataKeys(meta) {
   return meta;
 }
 
-const BLOATED_METADATA_BLOB_KEYS = [
+export const BLOATED_UMP_METADATA_KEYS = Object.freeze([
   'rich_metadata', 'story_pin_data', 'carousel_data', 'embed_data', 'native_pin_stats',
-  'pin_join_annotations', 'shopping_data', 'videos', 'images', 'raw_pin'
-];
+  'pin_join_annotations', 'shopping_data', 'videos', 'images', 'raw_pin',
+  'board_cover_url', 'board_thumbnail_url', 'board_name'
+]);
 
 const TREASURE_META_KEYS = [
   'native_creator', 'origin_pinner', 'via_pinner', 'domain_official_user',
@@ -193,7 +194,7 @@ export function buildRichPinMetadataPayload(pin = {}, existingMeta = {}) {
     }
   }
 
-  for (const blobKey of BLOATED_METADATA_BLOB_KEYS) {
+  for (const blobKey of BLOATED_UMP_METADATA_KEYS) {
     delete merged[blobKey];
   }
   stripForbiddenPinMetadataKeys(merged);

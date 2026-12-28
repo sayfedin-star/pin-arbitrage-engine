@@ -9,27 +9,26 @@
  */
 
 import { jsonbParam } from '../../db/client.mjs';
+import { makeRawSqlFragment } from '../../lib/sql-guards.mjs';
 import { fetchPinFromPinResource } from '../../core/pinterest/index.mjs';
 import {
   MAX_VISUAL_ANNOTATION_TAGS,
   sanitizeVisualAnnotations
 } from '../../domain/pin-intelligence-titles.mjs';
+import {
+  slimAnnotationsWithLinks,
+  expandAnnotationsWithLinks
+} from '../../domain/pin-intelligence-slim.mjs';
 import { buildStage1DeepDnaMetaPatch } from '../workspaces/settings-helpers.mjs';
 import { invalidatePinBatchMutation } from '../workspaces/workspace-invalidation.mjs';
+import { TOAST_BLOAT_ARRAY_LITERAL } from './repository-insert-missing-sql.mjs';
 import { tombstoneMasterPins } from './tombstone.mjs';
 
 function extractCleanLinkedAnnotations(pin) {
   const rawLinked = Array.isArray(pin?.annotations_with_links) && pin.annotations_with_links.length > 0
     ? pin.annotations_with_links
     : (Array.isArray(pin?.annotations) ? pin.annotations.filter((a) => a && typeof a === 'object' && (a.url || a.idea_id)) : []);
-  return rawLinked
-    .map((a) => ({
-      name: typeof a?.name === 'string' ? a.name.trim() : '',
-      idea_id: a?.idea_id ? String(a.idea_id).trim() : null,
-      url: typeof a?.url === 'string' && a.url.trim() ? a.url.trim() : null
-    }))
-    .filter((a) => a.name.length >= 2 && !/^\[object\s+object\]$/i.test(a.name))
-    .slice(0, MAX_VISUAL_ANNOTATION_TAGS);
+  return slimAnnotationsWithLinks(rawLinked) || [];
 }
 
 function extractCleanVisualAnnotations(pin) {
@@ -131,7 +130,7 @@ export async function recheckPinAnnotationsZeroCookie({
 
   const livePin = envRes.pin;
   const freshAnnotations = extractCleanVisualAnnotations(livePin);
-  const freshLinked = extractCleanLinkedAnnotations(livePin);
+  const slimmedLinked = extractCleanLinkedAnnotations(livePin);
   const nowIso = new Date().toISOString();
 
   const existingRows = await sql`
@@ -156,12 +155,13 @@ export async function recheckPinAnnotationsZeroCookie({
 
   const metaPatch = {
     ...stage1Patch,
-    ...(freshLinked.length > 0 ? { annotations_with_links: freshLinked } : {})
+    ...(slimmedLinked.length > 0 ? { annotations_with_links: slimmedLinked } : {})
   };
 
   // Targeted UPDATE on `universal_master_pins` ONLY — strictly 0 writes to `pins_daily_metrics`
   // Never duplicate flat `visual_annotations` inside `metadata` JSONB (dedicated column is SSOT).
   if (existing) {
+    const stripBloatFrag = makeRawSqlFragment(sql, TOAST_BLOAT_ARRAY_LITERAL);
     await sql`
       UPDATE universal_master_pins
       SET
@@ -174,7 +174,7 @@ export async function recheckPinAnnotationsZeroCookie({
           (CASE WHEN jsonb_typeof(universal_master_pins.metadata) = 'object'
             THEN universal_master_pins.metadata
             ELSE '{}'::jsonb
-          END) - 'visual_annotations'
+          END) - 'visual_annotations' - ${stripBloatFrag}
         ) || ${jsonbParam(sql, metaPatch)},
         updated_at = NOW()
       WHERE pin_id = ${cleanPinId};
@@ -192,7 +192,7 @@ export async function recheckPinAnnotationsZeroCookie({
     checked_at: stage1Patch.deep_dna_checked_at || nowIso,
     empty_annotation_retried_at: stage1Patch.empty_annotation_retried_at || null,
     visual_annotations: finalAnnotations,
-    annotations_with_links: freshLinked,
+    annotations_with_links: expandAnnotationsWithLinks(slimmedLinked, { absolute: false }),
     annotations_count: finalAnnotations.length,
     found_new_annotations: freshAnnotations.length > 0
   };

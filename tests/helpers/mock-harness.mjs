@@ -47,7 +47,8 @@ export const EXPECTED_CANONICAL_MIGRATIONS = Object.freeze([
   Object.freeze({ version: '012', name: 'auth_shard_cap_safe_bounds' }),
   Object.freeze({ version: '013', name: 'pg16_storage_toast_and_hot_indexes' }),
   Object.freeze({ version: '014', name: 'schema_clean_slate_mirror' }),
-  Object.freeze({ version: '015', name: 'adaptive_cookie_pool_and_lease_index' })
+  Object.freeze({ version: '015', name: 'adaptive_cookie_pool_and_lease_index' }),
+  Object.freeze({ version: '016', name: 'pg16_jsonb_compaction_and_safe_indexes' })
 ]);
 
 export function okJson(body, status = 200) {

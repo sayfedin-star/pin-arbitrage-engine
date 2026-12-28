@@ -23,7 +23,7 @@ import {
 
 const DEEP_DNA_METADATA_KEYS = [
   'seo_title', 'seo_description', 'canonical_pin_id', 'canonical_pin_url', 'seo_canonical_url',
-  'aggregated_pin_data_id', 'board_order_modified_at', 'board_cover_url', 'board_thumbnail_url',
+  'aggregated_pin_data_id', 'board_order_modified_at',
   'image_dimensions', 'rich_metadata', 'article_published_at', 'golden_set_interest'
 ];
 

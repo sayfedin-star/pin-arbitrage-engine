@@ -96,6 +96,7 @@ async function proveMigration005IdempotencyAndLockTimeout(sql, dbUrl) {
       to_regclass('public.idx_kip_pin_id') AS kip_pin,
       to_regclass('public.idx_kspp_pin_ws') AS kspp_pin_ws,
       to_regclass('public.idx_ksdh_pin_id') AS ksdh_pin,
+      to_regclass('public.idx_ksdh_ws_pin_date') AS ksdh_ws_pin_date,
       to_regclass('public.idx_cdp_pin_id') AS cdp_pin,
       to_regclass('public.idx_wnp_ws_last_run') AS wnp_last_run,
       to_regclass('public.idx_ksp_displaced_retention') AS ksp_disp,
@@ -111,8 +112,9 @@ async function proveMigration005IdempotencyAndLockTimeout(sql, dbUrl) {
   `;
   assert.deepEqual([counts.tables, counts.matviews, counts.funcs, counts.triggers, counts.migrations], [EXPECTED_V6_BASE_TABLE_COUNT, 0, 4, 4, CANONICAL_V6_MIGRATIONS.length]);
   assert.match(String(counts.cp_idx_def || ''), /"?left"?\([\s\S]*,\s*255\)/i, 'idx_cp_verified_website_domain must be LEFT(..., 255) bounded');
+  assert.equal(counts.ksdh_pin, null, 'Retired idx_ksdh_pin_id must be absent after Migration 016');
   for (const col of [
-    'kpph_keyset', 'kip_ws_pin', 'kip_pin', 'kspp_pin_ws', 'ksdh_pin', 'cdp_pin',
+    'kpph_keyset', 'kip_ws_pin', 'kip_pin', 'kspp_pin_ws', 'ksdh_ws_pin_date', 'cdp_pin',
     'wnp_last_run', 'ksp_disp', 'ksgu_disp', 'kspp_inact', 'ke_stale', 'wk_intake', 'tk_intake',
     'tk_slug', 'tk_amp', 'ke_slug_ws', 'nrwi_ws'
   ]) {
@@ -170,13 +172,13 @@ async function proveBtreeHygieneAndPinDeletePlans(sql) {
     await tx`INSERT INTO public.keyword_serp_daily_history (workspace_id, keyword_id, recorded_date, entity_key, pin_id, auth_rank) VALUES (${wid1}, ${kw.id}, CURRENT_DATE, ${targetPin}, ${targetPin}, 1), (${wid2}, ${kw.id}, CURRENT_DATE - 30, ${targetPin}, ${targetPin}, 5);`;
     await tx`
       INSERT INTO public.keyword_serp_daily_history (workspace_id, keyword_id, recorded_date, entity_key, pin_id, auth_rank)
-      SELECT ${wid1}::int, ${kw.id}::int, (CURRENT_DATE - (g % 90))::date, '9998348888000' || lpad(g::text, 5, '0'), '9998348888000' || lpad(g::text, 5, '0'), 10::smallint FROM generate_series(1, 200) AS g
+      SELECT ${wid1}::int, ${kw.id}::int, (CURRENT_DATE - (g % 90))::date, '9998348888000' || lpad(g::text, 5, '0'), '9998348888000' || lpad(g::text, 5, '0'), 10::smallint FROM generate_series(1, 1500) AS g
       UNION ALL
-      SELECT ${wid2}::int, ${kw.id}::int, (CURRENT_DATE - (g % 90))::date, '1000008888000' || lpad(g::text, 5, '0'), '1000008888000' || lpad(g::text, 5, '0'), 10::smallint FROM generate_series(1, 200) AS g;
+      SELECT ${wid2}::int, ${kw.id}::int, (CURRENT_DATE - (g % 90))::date, '1000008888000' || lpad(g::text, 5, '0'), '1000008888000' || lpad(g::text, 5, '0'), 10::smallint FROM generate_series(1, 1500) AS g;
     `;
     await tx`INSERT INTO public.campaign_dismissed_pins (workspace_id, folder_id, pin_id) VALUES (${wid1}, ${f1.id}, ${targetPin}), (${wid2}, ${f2.id}, ${targetPin});`;
 
-    await tx`ANALYZE public.competitor_profiles, public.keyword_ignored_pins, public.keyword_serp_promoted_pins, public.keyword_serp_daily_history, public.campaign_dismissed_pins;`;
+    await tx`ANALYZE public.workspaces, public.competitor_profiles, public.keyword_ignored_pins, public.keyword_serp_promoted_pins, public.keyword_serp_daily_history, public.campaign_dismissed_pins;`;
     await tx`SET LOCAL enable_seqscan = off;`;
 
     // Verified website domain EXPLAIN proof
@@ -204,8 +206,8 @@ async function proveBtreeHygieneAndPinDeletePlans(sql) {
       { label: 'P1-06 kip ws order', requiredIndexes: ['idx_kip_ws_pin'], forbidSeqScanTables: ['keyword_ignored_pins'] }
     );
     assertPlanUsesIndexes(
-      await tx`EXPLAIN (FORMAT JSON) DELETE FROM public.keyword_serp_daily_history WHERE pin_id = ${targetPin};`,
-      { label: 'P1-06 ksdh sole-owner delete', requiredIndexes: ['idx_ksdh_pin_id'], forbidSeqScanTables: ['keyword_serp_daily_history'] }
+      await tx`EXPLAIN (FORMAT JSON) DELETE FROM public.keyword_serp_daily_history WHERE workspace_id = ANY(ARRAY(SELECT id FROM public.workspaces)) AND pin_id = ${targetPin};`,
+      { label: 'P1-06 ksdh sole-owner delete', requiredIndexes: ['idx_ksdh_ws_pin_date'], forbidSeqScanTables: ['keyword_serp_daily_history'] }
     );
     assertPlanUsesIndexes(
       await tx`EXPLAIN (FORMAT JSON) DELETE FROM public.keyword_ignored_pins WHERE pin_id = ${targetPin};`,
