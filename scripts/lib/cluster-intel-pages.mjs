@@ -109,7 +109,6 @@ export async function crawlSeedRelatedPages({
   const guidedSearchCapsulesMap = new Map();
   const enginesUsed = [];
   let totalPagesFetched = 0;
-  let forceGuestFallback = !hasValidAuth;
   let circuitBreakerOpen = breakerOpenOnStart;
   let authCookieUnavailable = Boolean(!breakerOpenOnStart && usedAuthCookie && !hasValidAuth);
   let seoAuthFailed = false;
@@ -197,26 +196,21 @@ export async function crawlSeedRelatedPages({
         : buildRelatedModulesUrl(cleanPinId, { bookmark, pageSize: 24 });
 
       let responseData;
-      const useAuthHeaders = isSeoPure;
       try {
         responseData = await fetchPageGuarded(targetUrl, isSeoPure);
       } catch (err) {
         if (isCircuitBreakerOpenError(err)) {
           circuitBreakerOpen = true;
-          if (useAuthHeaders) forceGuestFallback = true;
           if (isSeoPure) seoAuthFailed = true;
         } else if (isAuthCookieUnavailableErr(err)) {
           authCookieUnavailable = true;
-          forceGuestFallback = true;
           if (isSeoPure) seoAuthFailed = true;
         } else if (err?.rateLimited || err?.httpStatus === 429 || (isSeoPure && err?.httpStatus === 403 && !err?.breakerExempt) || isSlotCooling()) {
-          forceGuestFallback = true;
           if (isSeoPure) seoAuthFailed = true;
         } else if (isSeoPure && (err?.authRequired || isSlotDegraded())) {
           seoAuthFailed = true;
-        } else if (useAuthHeaders && (err?.authRequired || isSlotDegraded())) {
+        } else if (err?.authRequired || isSlotDegraded()) {
           authRequiredFailed = true;
-          forceGuestFallback = true;
         }
         console.error(`[-] Failed to fetch ${engineLabel} page ${page} for seed ${cleanPinId}: ${redactSecrets(err?.message || String(err))}`);
         break;
@@ -271,7 +265,6 @@ export async function crawlSeedRelatedPages({
       !engineSequence.includes(RELATED_ENGINE_KEYS.PERSONALIZED)
     ) {
       console.log(`[*] RelatedPinFeedResource returned auth error for seed ${pinId}; falling back cleanly to RelatedModulesResource (Guest Mode).`);
-      forceGuestFallback = true;
       engineSequence.push(RELATED_ENGINE_KEYS.PERSONALIZED);
       pageBudgets[RELATED_ENGINE_KEYS.PERSONALIZED] = Math.max(1, Number(maxPages) || 1);
     }
