@@ -45,8 +45,7 @@ export function resolveOutboundCircuitBreakerHost(pathname) {
   }
   if (
     /^\/api\/creators\/[^/]+\/latest-pins$/.test(pathname) ||
-    /^\/api\/creators\/[^/]+\/boards\/[^/]+\/latest-pins$/.test(pathname) ||
-    /^\/api\/pins\/[^/]+\/related-pins\/hydrate$/.test(pathname)
+    /^\/api\/creators\/[^/]+\/boards\/[^/]+\/latest-pins$/.test(pathname)
   ) {
     return 'pidgets';
   }

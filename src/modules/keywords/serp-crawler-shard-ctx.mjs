@@ -75,6 +75,7 @@ function getOrCreateStandaloneSerpSession(sql, {
   rawCookie = '',
   shardIndex = null,
   fleetPacing = null,
+  authLane = null,
   guardTtlMs = DEFAULT_GUARD_TTL_MS
 } = {}) {
   const wid = parsePositiveWorkspaceId(workspaceId) || 0;
@@ -101,6 +102,7 @@ function getOrCreateStandaloneSerpSession(sql, {
       shardIndex: resolveShardIndex(shardIndex),
       guardTtlMs,
       checkSharedGuard: Boolean(typeof sql === 'function' && wid && cid),
+      ...(authLane ? { authLane } : {}),
       ...(fleetPacing ? { fleetPacing } : {})
     });
     byCookie.set(cacheKey, created);
@@ -114,6 +116,7 @@ function getOrCreateStandaloneSerpSession(sql, {
     shardIndex: resolveShardIndex(shardIndex),
     guardTtlMs,
     checkSharedGuard: false,
+    ...(authLane ? { authLane } : {}),
     ...(fleetPacing ? { fleetPacing } : {})
   });
 }
@@ -136,7 +139,8 @@ export function createShardWorkspaceContextCache(sql, {
   env = null,
   guardTtlMs = DEFAULT_GUARD_TTL_MS,
   shardIndex = null,
-  fleetPacing = null
+  fleetPacing = null,
+  authLane = 'stage1a_serp'
 } = {}) {
   const entries = new Map();
   const inflight = new Map();
@@ -160,6 +164,7 @@ export function createShardWorkspaceContextCache(sql, {
         cookies: pool.cookies,
         shardIndex: effectiveShardIndex,
         guardTtlMs: safeTtlMs,
+        ...(authLane ? { authLane } : {}),
         ...(fleetPacing ? { fleetPacing } : {})
       });
       const primarySel = poolSession.size > 0
@@ -263,6 +268,7 @@ export async function executeZoneASerpAuthBurst(sql, {
   env = null,
   shardIndex = null,
   fleetPacing = null,
+  authLane = null,
   signal = null,
   runBurstFn
 }) {
@@ -360,6 +366,7 @@ export async function executeZoneASerpAuthBurst(sql, {
           cookies: pool.cookies,
           shardIndex: resolveShardIndex(shardIndex),
           guardTtlMs: DEFAULT_GUARD_TTL_MS,
+          ...(authLane ? { authLane } : {}),
           ...(fleetPacing ? { fleetPacing } : {})
         });
         try {
@@ -378,6 +385,7 @@ export async function executeZoneASerpAuthBurst(sql, {
     rawCookie,
     shardIndex,
     fleetPacing,
+    authLane,
     guardTtlMs: DEFAULT_GUARD_TTL_MS
   });
   try {

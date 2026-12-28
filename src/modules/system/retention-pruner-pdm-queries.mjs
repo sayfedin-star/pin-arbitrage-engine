@@ -28,8 +28,6 @@ function buildPinOwnershipRowsSql(sql, workspaceId = null) {
       UNION ALL
       SELECT cpgs.seed_pin_id AS pin_id FROM campaign_pin_graph_seeds cpgs WHERE cpgs.workspace_id = ${workspaceId}
       UNION ALL
-      SELECT csp.pin_id FROM competitor_seed_pins csp WHERE csp.workspace_id = ${workspaceId}
-      UNION ALL
       SELECT cbp_f.pin_id
       FROM competitor_board_pins cbp_f JOIN folder_competitor_items fci ON fci.competitor_id = cbp_f.competitor_id
       WHERE fci.workspace_id = ${workspaceId} AND fci.is_active = TRUE AND fci.tracking_mode = 'full_sweep'
@@ -52,8 +50,6 @@ function buildPinOwnershipRowsSql(sql, workspaceId = null) {
     SELECT wctp.workspace_id, wctp.enrolled_at AS adm_ts, wctp.pin_id FROM workspace_creator_tracked_pins wctp WHERE wctp.pin_id IN (SELECT pin_id FROM candidate_pins)
     UNION ALL
     SELECT cpgs.workspace_id, cpgs.created_at AS adm_ts, cpgs.seed_pin_id AS pin_id FROM campaign_pin_graph_seeds cpgs WHERE cpgs.seed_pin_id IN (SELECT pin_id FROM candidate_pins)
-    UNION ALL
-    SELECT csp.workspace_id, csp.created_at AS adm_ts, csp.pin_id FROM competitor_seed_pins csp WHERE csp.pin_id IN (SELECT pin_id FROM candidate_pins)
     UNION ALL
     SELECT fci.workspace_id, GREATEST(fci.added_at, COALESCE(cbp_f.discovered_at, fci.added_at)) AS adm_ts, cbp_f.pin_id
     FROM competitor_board_pins cbp_f JOIN folder_competitor_items fci ON fci.competitor_id = cbp_f.competitor_id

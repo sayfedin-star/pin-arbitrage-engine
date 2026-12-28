@@ -36,7 +36,6 @@ import {
   createMockSql,
   makeTestApp,
   makeWsHeaders,
-  okJson,
   withMockedGlobalFetch
 } from './helpers/mock-harness.mjs';
 
@@ -395,13 +394,14 @@ describe('147.4 [P3-01 / P3-03 / P2-16] Related Pins ILIKE Wildcard Escaping, Di
     assert.equal((q.match(/ILIKE\s+\$\d+\s+ESCAPE\s+'\\'/gi) || []).length, 5);
   });
 
-  it('rejects invalid/foreign folder_id in direct crawl mode (400/404) and overflowing page/offset on GET related-pins', async () => {
+  it('rejects invalid/foreign folder_id on POST /api/related-pins/extract (400/404), retires /related-pins/crawl (404), and bounds GET related-pins pagination', async () => {
     resetAllPinterestCircuitBreakers();
     let outboundFetches = 0;
     const sql = createMockSql((q, vals = []) => {
       if (q.includes('FROM workspaces w')) return TWO_WORKSPACES_FIXTURE;
       if (/WITH visible_links/i.test(q)) return [{ owned: true, anchor_ts: '2026-12-01T00:00:00Z' }];
-      if (/FROM workspace_settings/i.test(q)) return [{ workspace_id: 1, execution_mode: 'direct', pin_graph_rules: { engine_mode: 'seo_pure', max_pages: 5 } }];
+      if (/FROM workspace_settings/i.test(q)) return [{ workspace_id: 1, execution_mode: 'fleet', pin_graph_rules: { engine_mode: 'seo_pure', max_pages: 5 } }];
+      if (/INSERT INTO cluster_seeds/i.test(q)) return [{ pin_id: '900000001234' }];
       if (/FROM keyword_folders/i.test(q)) {
         const fid = Number(vals[0]);
         const wid = Number(vals[1]);
@@ -410,32 +410,38 @@ describe('147.4 [P3-01 / P3-03 / P2-16] Related Pins ILIKE Wildcard Escaping, Di
       return [];
     });
 
-    const app = makeTestApp({ sql });
+    const app = makeTestApp({ sql, env: { GITHUB_TOKEN: 'ghp_pr32_related_test', GITHUB_REPOSITORY: 'owner/repo' } });
     try {
       await withMockedGlobalFetch(async () => {
         outboundFetches += 1;
-        return okJson({ resource_response: { data: [] } });
+        return new Response(null, { status: 204 });
       }, async () => {
+        const retiredRes = await app.inject({
+          method: 'POST', url: '/api/pins/900000001234/related-pins/crawl', headers: H(1),
+          payload: { execution_mode: 'direct', folder_id: 10 }
+        });
+        assert.equal(retiredRes.statusCode, 404, 'Retired /related-pins/crawl endpoint must return 404');
+
         for (const badFolder of ['abc', -5, 0, '1.5']) {
           const r400 = await app.inject({
-            method: 'POST', url: '/api/pins/900000001234/related-pins/crawl', headers: H(1),
-            payload: { execution_mode: 'direct', folder_id: badFolder }
+            method: 'POST', url: '/api/related-pins/extract', headers: H(1),
+            payload: { pin_ids: ['900000001234'], folder_id: badFolder }
           });
           assert.equal(r400.statusCode, 400, `folder_id=${badFolder} must return 400`);
         }
 
         const r404 = await app.inject({
-          method: 'POST', url: '/api/pins/900000001234/related-pins/crawl', headers: H(1),
-          payload: { execution_mode: 'direct', folder_id: 999 }
+          method: 'POST', url: '/api/related-pins/extract', headers: H(1),
+          payload: { pin_ids: ['900000001234'], folder_id: 999 }
         });
         assert.equal(r404.statusCode, 404, 'Foreign workspace folder_id must return 404');
-        assert.equal(outboundFetches, 0, 'Invalid/foreign folder_id must fail before outbound preview fetch');
+        assert.equal(outboundFetches, 0, 'Invalid/foreign folder_id must fail before outbound workflow dispatch');
 
-        const r200 = await app.inject({
-          method: 'POST', url: '/api/pins/900000001234/related-pins/crawl', headers: H(1),
-          payload: { execution_mode: 'direct', folder_id: 10 }
+        const r202 = await app.inject({
+          method: 'POST', url: '/api/related-pins/extract', headers: H(1),
+          payload: { pin_ids: ['900000001234'], folder_id: 10 }
         });
-        assert.equal(r200.statusCode, 200, r200.body);
+        assert.equal(r202.statusCode, 202, r202.body);
 
         for (const badUrl of [
           '/api/pins/900000001234/related-pins?offset=1e309', '/api/pins/900000001234/related-pins?offset=50001',

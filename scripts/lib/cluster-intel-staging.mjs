@@ -7,14 +7,11 @@
  * and `scripts/lib/cluster-intel-campaign.mjs` comfortably well below `< 430 LOC`.
  */
 
+import { jsonbParam } from '../../src/db/client.mjs';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
-import {
-  insertWatchlistClusterSeedsBatch,
-  batchFinalizeRelatedSeedStatuses
-} from './cluster-intel-staging-batch.mjs';
+import { batchFinalizeRelatedSeedStatuses } from './cluster-intel-staging-batch.mjs';
 import { isValidPinId, redactSecrets } from '../../src/http/security-and-response.mjs';
-import { shardModSql } from '../../src/lib/sql-guards.mjs';
-import { WORKSPACE_OPERATIONAL_DEFAULTS, getWorkspaceSettings, parsePositiveWorkspaceId } from '../../src/modules/workspaces/context.mjs';
+import { getWorkspaceSettings, parsePositiveWorkspaceId } from '../../src/modules/workspaces/context.mjs';
 import { ingestPinsBatch } from '../../src/modules/pins/repository.mjs';
 import {
   mergeCampaignPinGraphRules,
@@ -54,66 +51,11 @@ async function stampCompletedSeedOwnership(dbSql, workspaceId, pinId, label = ''
       ON CONFLICT (pin_id) DO UPDATE SET
         last_crawled_at = NOW();
     `;
-    await dbSql`
-      UPDATE competitor_seed_pins
-      SET last_crawled_at = NOW()
-      WHERE workspace_id = ${wid}
-        AND pin_id = ${cleanPinId};
-    `;
     await stampWatchlistPinLastSwept(dbSql, wid, cleanPinId);
   } catch (err) {
     if (isFatalPgSqlError(err)) throw err;
     console.warn(`[cluster-intel-staging] Failed stamping completed seed ownership (ws=${wid}, pin=${cleanPinId}): ${redactSecrets(err?.message || String(err))}`);
   }
-}
-
-export async function fetchDueWatchlistPinSeeds(dbSql, {
-  workspaceId = null, shardIdx = null, shardTotal = 20, limit = 5000
-} = {}) {
-  const wid = parsePositiveWorkspaceId(workspaceId);
-  const effShardTot = Number.isInteger(Number(shardTotal)) && Number(shardTotal) > 0 ? Number(shardTotal) : 20;
-  const lim = Math.max(1, Math.min(10000, Number(limit) || 5000));
-  const pinLimitPerWs = WORKSPACE_OPERATIONAL_DEFAULTS.watchlist_pins_related_limit;
-  const dedupDays = WORKSPACE_OPERATIONAL_DEFAULTS.pin_graph_rules.seed_dedup_days;
-  const rows = await dbSql`
-    WITH ranked_due AS (
-      SELECT
-        w.workspace_id, w.entity_key AS pin_id,
-        COALESCE(NULLIF(BTRIM(ump.title), ''), 'Watchlist Pin ' || w.entity_key) AS label,
-        cs.last_crawled_at, ws.pin_graph_rules, w.last_swept_at, w.created_at,
-        ROW_NUMBER() OVER (
-          PARTITION BY w.workspace_id
-          ORDER BY w.last_swept_at ASC NULLS FIRST, w.created_at ASC, w.entity_key ASC
-        ) AS ws_rn
-      FROM workspace_watchlist w
-      LEFT JOIN workspace_settings ws ON ws.workspace_id = w.workspace_id
-      LEFT JOIN universal_master_pins ump ON ump.pin_id = w.entity_key
-      LEFT JOIN cluster_seeds cs ON cs.pin_id = w.entity_key
-      WHERE w.entity_type = 'pin' AND w.is_paused = FALSE
-        AND ((${wid}::int IS NOT NULL AND w.workspace_id = ${wid}::int)
-          OR (${wid}::int IS NULL AND COALESCE(ws.watchlist_pins_auto_related_enabled, FALSE) = TRUE))
-        AND (w.last_swept_at IS NULL OR w.last_swept_at < NOW() - MAKE_INTERVAL(days => ${dedupDays}::int))
-        AND (cs.crawl_lease_until IS NULL OR cs.crawl_lease_until < NOW())
-    )
-    SELECT r.workspace_id, r.pin_id, r.label, r.last_crawled_at, r.pin_graph_rules
-    FROM ranked_due r
-    WHERE r.ws_rn <= ${pinLimitPerWs}
-      AND (${shardIdx}::int IS NULL OR ${shardModSql(dbSql, 'r.pin_id', shardIdx ?? 0, effShardTot)})
-    ORDER BY r.last_swept_at ASC NULLS FIRST, r.created_at ASC, r.pin_id ASC
-    LIMIT ${lim};
-  `;
-  const list = Array.isArray(rows) ? rows : [];
-  await insertWatchlistClusterSeedsBatch(dbSql, list);
-  return list.map((r) => ({
-    pin_id: String(r.pin_id),
-    label: String(r.label || `Watchlist Pin ${r.pin_id}`).slice(0, 250),
-    is_competitor: false,
-    velocity: 0,
-    last_crawled_at: r.last_crawled_at || null,
-    workspace_id: Number(r.workspace_id),
-    workspace_pin_graph_rules: r.pin_graph_rules && typeof r.pin_graph_rules === 'object' ? r.pin_graph_rules : {},
-    is_watchlist_pin: true
-  }));
 }
 
 async function resolveWorkspacePinGraphRules(dbSql, workspaceId, preloadedRules = null) {
@@ -334,12 +276,16 @@ export async function finalizeCrawledSeedStaging(dbSql, {
 /**
  * Stage-2 finalizer invoked after all parallel Job-2 enrichment workers complete:
  * stamps `campaign_pin_graph_seeds.status = 'crawled'` and owning workspace timestamps
- * strictly for seeds verified as crawled in Job 1 (never overwriting `'failed'` or un-crawled seeds).
+ * strictly for seeds verified as crawled in Job 1 (never overwriting `'failed'`), and
+ * transitions uncrawled `'queued'` campaign seeds (without an active foreign lease) to `'failed'`.
  */
 export async function finalizeRelatedSeedStatuses(dbSql, {
   seeds = [],
   workspaceFilterId = null,
+  folderFilterId = null,
   runStartedAt = null,
+  callerLeaseToken = null,
+  checkSeedsFailed = false,
   markCampaignPinGraphSeedStatus
 } = {}) {
   const seedList = Array.isArray(seeds) ? seeds : [];
@@ -347,28 +293,89 @@ export async function finalizeRelatedSeedStatuses(dbSql, {
   const pinIds = Array.from(new Set(seedList.map((s) => String(s?.pin_id || '').trim()).filter((id) => /^\d{10,30}$/.test(id))));
   if (pinIds.length === 0) return;
 
-  const crawledRows = await dbSql`
-    SELECT cs.pin_id FROM cluster_seeds cs
-    WHERE cs.pin_id = ANY(${pinIds}::text[])
-      AND cs.last_crawled_at IS NOT NULL
-      AND (${runStartedAt}::timestamptz IS NULL OR cs.last_crawled_at >= ${runStartedAt}::timestamptz);
-  `;
+  const crawledRows = checkSeedsFailed
+    ? []
+    : await dbSql`
+        SELECT cs.pin_id FROM cluster_seeds cs
+        WHERE cs.pin_id = ANY(${pinIds}::text[])
+          AND cs.last_crawled_at IS NOT NULL
+          AND (${runStartedAt}::timestamptz IS NULL OR cs.last_crawled_at >= ${runStartedAt}::timestamptz);
+      `;
   const crawledPinSet = new Set((Array.isArray(crawledRows) ? crawledRows : []).map((r) => String(r?.pin_id || '').trim()).filter(Boolean));
-  if (crawledPinSet.size === 0) return;
+  if (crawledPinSet.size > 0) {
+    const failedRows = await dbSql`
+      SELECT cpgs.folder_id, cpgs.workspace_id, cpgs.seed_pin_id FROM campaign_pin_graph_seeds cpgs
+      WHERE cpgs.seed_pin_id = ANY(${Array.from(crawledPinSet)}::text[]) AND cpgs.status = 'failed';
+    `;
+    const failedLinkKeys = new Set(
+      (Array.isArray(failedRows) ? failedRows : []).map((r) => `${Number(r.workspace_id)}:${Number(r.folder_id)}:${String(r.seed_pin_id).trim()}`)
+    );
 
-  const failedRows = await dbSql`
-    SELECT cpgs.folder_id, cpgs.workspace_id, cpgs.seed_pin_id FROM campaign_pin_graph_seeds cpgs
-    WHERE cpgs.seed_pin_id = ANY(${Array.from(crawledPinSet)}::text[]) AND cpgs.status = 'failed';
+    await batchFinalizeRelatedSeedStatuses(dbSql, {
+      seedList,
+      crawledPinSet,
+      failedLinkKeys,
+      workspaceFilterId,
+      markCampaignPinGraphSeedStatus
+    });
+  }
+
+  const uncrawledPinIds = pinIds.filter((id) => !crawledPinSet.has(id)).sort((a, b) => a.localeCompare(b));
+  if (uncrawledPinIds.length === 0) return;
+  const cleanWid = parsePositiveWorkspaceId(workspaceFilterId);
+  const cleanFid = parsePositiveWorkspaceId(folderFilterId);
+  const rawTok = typeof callerLeaseToken === 'string' ? callerLeaseToken.trim().toLowerCase() : '';
+  const cleanLeaseTok = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(rawTok) ? rawTok : null;
+
+  if (cleanFid !== null || cleanWid !== null) {
+    await dbSql`
+      UPDATE campaign_pin_graph_seeds cpgs
+      SET status = 'failed'
+      WHERE cpgs.seed_pin_id = ANY(${uncrawledPinIds}::text[])
+        AND cpgs.status = 'queued'
+        AND (${cleanWid}::int IS NULL OR cpgs.workspace_id = ${cleanWid}::int)
+        AND (${cleanFid}::int IS NULL OR cpgs.folder_id = ${cleanFid}::int)
+        AND NOT EXISTS (
+          SELECT 1 FROM cluster_seeds cs_l
+          WHERE cs_l.pin_id = cpgs.seed_pin_id
+            AND cs_l.crawl_lease_until > NOW()
+            AND (${cleanLeaseTok}::uuid IS NULL OR cs_l.crawl_lease_token IS DISTINCT FROM ${cleanLeaseTok}::uuid)
+        );
+    `;
+    return;
+  }
+
+  const scopedPairs = [];
+  const seenPair = new Set();
+  for (const seed of seedList) {
+    const pid = String(seed?.pin_id || '').trim();
+    if (crawledPinSet.has(pid)) continue;
+    for (const link of (Array.isArray(seed?.campaign_links) ? seed.campaign_links : [])) {
+      const lfid = parsePositiveWorkspaceId(link?.folder_id);
+      const lwid = parsePositiveWorkspaceId(link?.workspace_id);
+      if (!lfid || !lwid) continue;
+      const k = `${lwid}:${lfid}:${pid}`;
+      if (!seenPair.has(k)) {
+        seenPair.add(k);
+        scopedPairs.push({ workspace_id: lwid, folder_id: lfid, seed_pin_id: pid });
+      }
+    }
+  }
+  if (scopedPairs.length === 0) return;
+  scopedPairs.sort((a, b) => (a.workspace_id - b.workspace_id) || (a.folder_id - b.folder_id) || a.seed_pin_id.localeCompare(b.seed_pin_id));
+  await dbSql`
+    UPDATE campaign_pin_graph_seeds cpgs
+    SET status = 'failed'
+    FROM jsonb_to_recordset(${jsonbParam(dbSql, scopedPairs)}) AS x(workspace_id int, folder_id int, seed_pin_id text)
+    WHERE cpgs.workspace_id = x.workspace_id
+      AND cpgs.folder_id = x.folder_id
+      AND cpgs.seed_pin_id = x.seed_pin_id
+      AND cpgs.status = 'queued'
+      AND NOT EXISTS (
+        SELECT 1 FROM cluster_seeds cs_l
+        WHERE cs_l.pin_id = cpgs.seed_pin_id
+          AND cs_l.crawl_lease_until > NOW()
+          AND (${cleanLeaseTok}::uuid IS NULL OR cs_l.crawl_lease_token IS DISTINCT FROM ${cleanLeaseTok}::uuid)
+      );
   `;
-  const failedLinkKeys = new Set(
-    (Array.isArray(failedRows) ? failedRows : []).map((r) => `${Number(r.workspace_id)}:${Number(r.folder_id)}:${String(r.seed_pin_id).trim()}`)
-  );
-
-  await batchFinalizeRelatedSeedStatuses(dbSql, {
-    seedList,
-    crawledPinSet,
-    failedLinkKeys,
-    workspaceFilterId,
-    markCampaignPinGraphSeedStatus
-  });
 }

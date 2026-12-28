@@ -169,38 +169,44 @@ export function getFoldersClientHelperMembers() {
         },
 
         async queueSelectedForRelatedPins(pinIdsOverride = null) {
-          if (!this.activeFolderId || this.queueingPinGraphSeeds) return;
-          const pinIds = Array.isArray(pinIdsOverride) && pinIdsOverride.length ? pinIdsOverride : this.selectedStudioPinIds;
+          if (!this.activeFolderId || this.queueingPinGraphSeeds) return false;
+          const rawList = Array.isArray(pinIdsOverride) && pinIdsOverride.length ? pinIdsOverride : this.selectedStudioPinIds;
+          const pinIds = Array.from(new Set((rawList || []).map((id) => String(id || '').trim()).filter((id) => /^\\d{10,30}$/.test(id))));
           if (!pinIds.length) {
             this.showToast('Select at least one pin first', 'warning');
-            return;
+            return false;
+          }
+          if (pinIds.length > 50) {
+            this.showToast('Select up to 50 pins per Related Pins extraction batch', 'warning');
+            return false;
           }
           this.queueingPinGraphSeeds = true;
           try {
-            const res = await (window.PAE?.apiFetch || window.apiFetch)('/api/folders/' + this.activeFolderId + '/pin-graph-seeds', {
+            const res = await (window.PAE?.apiFetch || window.apiFetch)('/api/related-pins/extract', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ pin_ids: pinIds, depth: 1, dispatch_now: true })
+              body: JSON.stringify({ pin_ids: pinIds, folder_id: Number(this.activeFolderId) })
             });
             const data = await res.json().catch(() => ({}));
-            if (res.ok && data.success) {
-              const count = data.added || pinIds.length;
-              const skipped = Number(data.dispatch?.skipped_fresh_count || 0);
-              const dispatched = Number(data.dispatch?.dispatched_count ?? (data.dispatch?.dispatched ? count : 0));
-              const msg = skipped > 0 && dispatched === 0
-                ? (data.dispatch?.message || ('All ' + skipped + ' seed pin(s) were already crawled within 14 days'))
-                : (data.dispatch?.dispatched
-                  ? ('Dispatched Related Pins crawl for ' + dispatched + ' seed pin(s)' + (skipped > 0 ? (' (' + skipped + ' fresh skipped)') : ''))
-                  : ('Queued ' + count + ' seed pin(s) for Related Pins'));
-              this.showToast(msg, skipped > 0 && dispatched === 0 ? 'info' : 'success');
+            if ((res.status === 202 || res.ok) && data.success !== false) {
+              const count = Number(data.seed_count ?? pinIds.length);
+              const skippedLeased = Number(data.skipped_leased_count || 0);
+              const msg = 'Dispatched Related Pins crawl for ' + count + ' seed pin(s)' + (skippedLeased > 0 ? (' (' + skippedLeased + ' already leased)') : '');
+              this.showToast(msg, 'success');
               this.selectedStudioPinIds = [];
               this.invalidateBootstrap('folders');
               await this.loadPinGraphSeeds();
+              this._emitCampaignPinMutationCounts('pin_graph_seeds_extract');
+              return true;
+            } else if (res.status === 409) {
+              this.showToast(data.message || 'Related Pins crawl is already queued for the selected pin(s)', 'warning');
             } else {
               this.showToast(data.message || data.error || 'Failed to launch Related Pins crawl', 'error');
             }
+            return false;
           } catch (err) {
             this.showToast('Network error: ' + err.message, 'error');
+            return false;
           } finally {
             this.queueingPinGraphSeeds = false;
           }
@@ -217,8 +223,8 @@ export function getFoldersClientHelperMembers() {
             this.showToast('No valid Pin IDs found', 'warning');
             return;
           }
-          await this.queueSelectedForRelatedPins(ids);
-          this.manualPinGraphSeedInput = '';
+          const ok = await this.queueSelectedForRelatedPins(ids);
+          if (ok) this.manualPinGraphSeedInput = '';
         },
 
         async removePinGraphSeed(pinId) {
@@ -229,6 +235,7 @@ export function getFoldersClientHelperMembers() {
               this.showToast('Removed seed Pin #' + pinId, 'info');
               this.invalidateBootstrap('folders');
               await this.loadPinGraphSeeds();
+              this._emitCampaignPinMutationCounts('pin_graph_seed_removed');
             }
           } catch (err) {
             this.showToast('Network error: ' + err.message, 'error');

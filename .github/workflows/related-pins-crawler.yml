@@ -5,15 +5,14 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 'Execution mode: seed_deep (2-job dynamic cluster deep crawl) | watchlist_pins (Watchlist Pins related extraction)'
+        description: 'Execution mode: seed_deep (2-job dynamic cluster deep crawl)'
         required: true
         type: choice
         default: seed_deep
         options:
           - seed_deep
-          - watchlist_pins
       seed_pin_id:
-        description: '[seed_deep|watchlist_pins] Target Seed Pin ID(s), comma-separated (leave empty to sweep due seeds)'
+        description: '[seed_deep] Target Seed Pin ID(s), comma-separated (leave empty to sweep due seeds)'
         required: false
         type: string
         default: ''
@@ -38,29 +37,22 @@ on:
         type: boolean
         default: false
       trigger_source:
-        description: 'Dispatch origin: manual (user burst), related_drain (background queue drain), fanout, or overnight_tail'
+        description: 'Dispatch origin: manual (user burst)'
         required: false
         type: choice
         options:
           - manual
-          - related_drain
-          - fanout
-          - overnight_tail
         default: 'manual'
       dispatch_lease_token:
         description: '[optional] Dispatcher pre-stamped cluster_seeds UUID lease token allowing this run to claim its own pre-leased seeds'
         required: false
         type: string
         default: ''
-      chain_scope_all:
-        description: '[optional] When true, Stage 2 Chain-Drain advances across all workspaces (round-robin) rather than pinning to inputs.workspace_id'
-        required: false
-        type: boolean
-        default: false
 
 concurrency:
   group: related-pins-${{ github.ref }}
   cancel-in-progress: false
+  queue: max
 
 permissions:
   contents: read
@@ -123,6 +115,9 @@ jobs:
           IFS=',' read -ra _RP_IDS <<< "${TARGET_PIN_ID}"
           for _pid in "${_RP_IDS[@]}"; do _p="${_pid//[[:space:]]/}"; if [ -n "$_p" ]; then _mask "$_p"; fi; done
           export TARGET_PIN_ID
+          DISPATCH_LEASE_TOKEN="$(jq -r '.inputs.dispatch_lease_token // ""' "$GITHUB_EVENT_PATH" 2>/dev/null | tr -d '\r\n' || true)"
+          if [ -n "$DISPATCH_LEASE_TOKEN" ]; then _mask "$DISPATCH_LEASE_TOKEN"; fi
+          export DISPATCH_LEASE_TOKEN
           node scripts/cluster-intelligence.mjs --job=plan-crawl
 
   # ============================================================================
@@ -313,7 +308,7 @@ jobs:
   consolidate:
     name: Stage 2 - Finalize Seeds & Notify VPS Cache Refresh
     needs: [check-seeds, crawl-seeds, plan-enrich, enrich-candidates]
-    if: always() && !cancelled() && needs.check-seeds.result == 'success' && needs.check-seeds.outputs.has_seeds == 'true'
+    if: always() && (needs.check-seeds.result != 'success' || needs.check-seeds.outputs.has_seeds == 'true' || cancelled())
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -347,6 +342,7 @@ jobs:
           FORCE_RECRAWL: ${{ inputs.force_recrawl && 'true' || 'false' }}
           RUN_STARTED_AT: ${{ needs.check-seeds.outputs.run_started_at }}
           MANIFEST_KEY: ${{ needs.check-seeds.outputs.manifest_key }}
+          CHECK_SEEDS_RESULT: ${{ needs.check-seeds.result }}
           TRIGGER_SOURCE: ${{ inputs.trigger_source || 'manual' }}
         run: |
           _mask() { local _m; _m="$(printf '%s' "$1" | tr -d '\r\n')"; if [ -n "$_m" ]; then printf '::add-mask::%s\n' "$_m"; fi; }
@@ -359,20 +355,8 @@ jobs:
           if [ -n "$DISPATCH_LEASE_TOKEN" ]; then _mask "$DISPATCH_LEASE_TOKEN"; fi
           export DISPATCH_LEASE_TOKEN
           node scripts/cluster-intelligence.mjs --job=finalize
-      - name: Chain-Drain Remaining Queued Campaign Pin Graph Seeds
-        if: success() && needs.crawl-seeds.result == 'success'
-        uses: ./.github/actions/notify-fanout
-        with:
-          app-public-url: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
-          api-secret-key: ${{ secrets.API_SECRET_KEY }}
-          endpoint: ${{ inputs.trigger_source == 'overnight_tail' && '/api/watchlist/pins/scheduled-related/trigger?source=overnight_tail&trigger_source=overnight_tail' || '/api/watchlist/pins/scheduled-related/trigger?source=related_drain&trigger_source=related_drain' }}
-          source: ${{ inputs.trigger_source == 'overnight_tail' && 'overnight_tail' || 'related_drain' }}
-          workspace-id: ${{ (inputs.chain_scope_all == true || inputs.chain_scope_all == 'true') && 'all' || inputs.workspace_id || 'all' }}
-          workspace-id-mode: 'raw'
-          timeout-seconds: '25'
-          max-attempts: '3'
-          label: 'Related Pins queued campaign seeds chain-drain'
       - name: Notify VPS Server Post-Crawl Fan-Out
+        if: success() && !cancelled() && needs.check-seeds.result == 'success' && needs.check-seeds.outputs.has_seeds == 'true'
         uses: ./.github/actions/notify-fanout
         with:
           app-public-url: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}

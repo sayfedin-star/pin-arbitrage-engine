@@ -126,7 +126,7 @@ const WORKSPACE_SETTING_OBJECT_PROPS = {
   ...propsOf(NULLABLE_BOOL, [
     'auto_track_serp_creators', 'guest_only_discovery', 'taxonomy_scope_include_related',
     'watchlist_daily_metrics_enabled', 'watchlist_full_sweep_enabled',
-    'watchlist_pins_auto_related_enabled', 'retention_enabled', 'capture_promoted_ads'
+    'retention_enabled', 'capture_promoted_ads'
   ]),
   pin_graph_rules: PIN_GRAPH_RULES_SCHEMA,
   updated_at: NULLABLE_STR

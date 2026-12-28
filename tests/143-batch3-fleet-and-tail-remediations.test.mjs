@@ -202,14 +202,14 @@ describe('143.2 [P2-1] Stage 7 Overnight Tail Skip-Chain Advance & Single-Worksp
     assert.deepEqual(postedChain[0].body, { workspace_id: 2, source: 'rehunt_chain', global_handoff: false });
 
     // HTTP POST /api/newborn/scheduled-rehunt/trigger?source=rehunt_chain honors global_handoff: false (never drains WS1!)
-    const ws1OnlySeedSql = createMockSql((q, params) => {
+    const ws1OnlyDueSql = createMockSql((q, params) => {
       if (/FROM workspaces/i.test(q)) return [{ id: 1, name: 'WS1', slug: 'ws1', is_default: true }, { id: 2, name: 'WS2', slug: 'ws2', is_default: false }];
-      if (/FROM campaign_pin_graph_seeds cpgs/i.test(q)) {
-        return params.includes(2) ? [] : [{ workspace_id: 1, pin_id: '777777777777', workspace_pin_graph_rules: { max_pages: 10 } }];
+      if (/due_keywords[\s\S]*FROM keyword_folders kf/i.test(q)) {
+        return params.includes(2) ? [] : [{ folder_id: 11, workspace_id: 1, folder_name: 'WS1 Camp', newborn_crawl_enabled: true, newborn_cadence_days: 10, ws_default_cadence_days: 10, metadata: {}, due_keywords: ['oak lamp'] }];
       }
       return [];
     });
-    const app = await createPooledTestApp({ sql: ws1OnlySeedSql, env: { OVERNIGHT_TAIL_CUTOFF_UTC: '08:00', GITHUB_PAT: 'pat_test', GITHUB_REPOSITORY: 'owner/repo' } });
+    const app = await createPooledTestApp({ sql: ws1OnlyDueSql, env: { GITHUB_PAT: 'pat_test', GITHUB_REPOSITORY: 'owner/repo' } });
     const origNow = Date.now;
     try {
       Date.now = () => Date.parse('2026-12-21T03:45:00Z');
@@ -221,7 +221,7 @@ describe('143.2 [P2-1] Stage 7 Overnight Tail Skip-Chain Advance & Single-Worksp
       });
       assert.equal(scopedRes.statusCode, 200, scopedRes.body);
       const body = scopedRes.json();
-      assert.deepEqual([body.stage, body.handoff_to_related_pins, body.related_pins?.dispatched_count], ['idle', true, 0]);
+      assert.deepEqual([body.stage, body.dispatched_count, 'related_pins' in body], ['idle', 0, false]);
     } finally {
       Date.now = origNow;
       await app.close();

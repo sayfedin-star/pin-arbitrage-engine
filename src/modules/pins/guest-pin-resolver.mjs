@@ -5,7 +5,8 @@
  *   - Tier 0: Auth SERP in-memory `image_signature` dictionary match
  *   - Tier 1: `extractTier1NestedPinId` (strictly rejecting `videos.id`, `board.id`, `pinner.id`)
  *   - Tier 2: Batched PG16 `image_signature` lookup across Guest SERP, Newborn, and Popular Pins (`/736x/`)
- *   - Tier 3: Deduplicated per-`creator_username` Pidgets (`maxPidgetsCreators = 50`, `Semaphore(4)`, `_repin_source: 'pidgets'`)
+ *   - Tier 3a: Deduplicated per-`creator_username` Pidgets (`maxPidgetsCreators = 50`, clamp `200`, `Semaphore(2)`, `_repin_source: 'pidgets'`)
+ *   - Tier 3b: Deduplicated per-`(boardOwner, boardSlug)` Pidgets board feed fallback for Tier 3a misses (gated on breaker + non-429)
  *   - Tier 4: Returns unresolved items (`unresolvedPins`) for atomic persistence via `persistGuestSerpAndUnresolvedTx`
  */
 
@@ -19,13 +20,15 @@ import { IMAGE_SIG_RE } from '../../domain/pin-intelligence-domain.mjs';
 import { extractImageSignature, RESERVED_PINTEREST_PATHS, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { extractCanonicalNumericPinId, globalPidgetsCircuitBreaker, pinterestRequestJson } from '../../core/pinterest/index.mjs';
-import { buildPidgetsUserPinsUrl } from '../../core/pinterest/urls.mjs';
+import { buildPidgetsBoardPinsUrl, buildPidgetsUserPinsUrl } from '../../core/pinterest/urls.mjs';
 
 const MAX_GUEST_PIDGETS_CREATORS = 50;
+const MAX_GUEST_PIDGETS_CAP = 200;
 const SQL_BATCH_CHUNK_SIZE = 500;
 const SNOWFLAKE_PIN_ID_RE = /^\d{10,30}$/;
 const SEO_URL_PIN_RE = /\/pin\/(\d{10,30})(?:\/|\?|#|$)/;
 const SAFE_CREATOR_RE = /^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$/i;
+const SAFE_BOARD_SLUG_RE = /^[a-z0-9][a-z0-9._-]{0,127}$/i;
 const MS_PER_DAY = 86_400_000;
 
 function extractTier1NestedPinId(rawPin) {
@@ -47,7 +50,7 @@ function extractTier1NestedPinId(rawPin) {
   return null;
 }
 
-function isGuestE1ItemWithinAgeWindow(rawPin, maxAgeDays = 30, nowMs = Date.now()) {
+function isGuestE1ItemWithinAgeWindow(rawPin, maxAgeDays = 0, nowMs = Date.now()) {
   const cap = Number(maxAgeDays);
   if (!Number.isFinite(cap) || cap <= 0) return true;
   const rawDate = rawPin?.created_at || rawPin?.story_pin_data?.metadata?.pin_created_at || null;
@@ -69,6 +72,70 @@ function getRawItemCreatorUsername(item) {
   const rawPin = item?.rawPin || item?.raw_item || item;
   const raw = toSafePrimitiveString(item?.creator_username || rawPin?.pinner?.username || rawPin?.creator?.username || rawPin?.native_creator?.username || '').replace(/^@+/, '').trim().toLowerCase();
   return (!raw || raw.includes('..') || RESERVED_PINTEREST_PATHS.has(raw) || !SAFE_CREATOR_RE.test(raw)) ? null : raw;
+}
+
+function getRawItemSaves(item) {
+  const rawPin = item?.rawPin || item?.raw_item || item;
+  const raw = rawPin?.aggregated_pin_data?.aggregated_stats?.saves ?? rawPin?.aggregated_stats?.saves ?? rawPin?.save_count ?? rawPin?.saves ?? item?.save_count ?? item?.saves;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : -1;
+}
+
+function getRawItemCreatedMs(item) {
+  const rawPin = item?.rawPin || item?.raw_item || item;
+  const rawDate = rawPin?.created_at || rawPin?.story_pin_data?.metadata?.pin_created_at || item?.pin_created_at || null;
+  if (!rawDate) return -1;
+  const ts = Date.parse(String(rawDate));
+  return Number.isFinite(ts) ? ts : -1;
+}
+
+function getRawItemBoardRef(item) {
+  const rawPin = item?.rawPin || item?.raw_item || item;
+  const board = rawPin?.board && typeof rawPin.board === 'object' ? rawPin.board : null;
+  let owner = toSafePrimitiveString(board?.owner?.username || rawPin?.board_owner || '').replace(/^@+/, '').trim().toLowerCase();
+  let slug = toSafePrimitiveString(board?.slug || rawPin?.board_slug || '').replace(/^\/+|\/+$/g, '').trim();
+  const rawUrl = toSafePrimitiveString(board?.url || rawPin?.board_url || '').trim();
+  if ((!owner || !slug) && rawUrl) {
+    const absUrl = rawUrl.startsWith('//') ? `https:${rawUrl}` : rawUrl;
+    let pathname = rawUrl.split(/[?#]/, 1)[0];
+    if (/^https?:\/\//i.test(absUrl)) {
+      try { pathname = new URL(absUrl).pathname; } catch (_) { pathname = ''; }
+    }
+    const segs = pathname.split('/').map((s) => {
+      try { return decodeURIComponent(s).trim(); } catch (_) { return s.trim(); }
+    }).filter(Boolean);
+    if (segs.length >= 2) {
+      if (!owner) owner = segs[0].replace(/^@+/, '').toLowerCase();
+      if (!slug) slug = segs[1];
+    }
+  }
+  if (!owner) owner = item?.creatorUsername || getRawItemCreatorUsername(item) || '';
+  if (!owner || owner.includes('..') || RESERVED_PINTEREST_PATHS.has(owner) || !SAFE_CREATOR_RE.test(owner)) return null;
+  if (!slug || slug.includes('..') || !SAFE_BOARD_SLUG_RE.test(slug)) return null;
+  return { boardOwner: owner, boardSlug: slug, key: `${owner}/${slug.toLowerCase()}` };
+}
+
+function buildPidgetsSigMap(res) {
+  const sigMap = new Map();
+  for (const cp of (Array.isArray(res?.data?.data?.pins) ? res.data.data.pins : [])) {
+    const cpid = toSafePrimitiveString(cp?.id ?? '').trim();
+    const cpSig = SNOWFLAKE_PIN_ID_RE.test(cpid) ? getRawItemImageSignature(cp) : null;
+    if (cpSig && !sigMap.has(cpSig)) sigMap.set(cpSig, { pinId: cpid, rawPidgetPin: cp });
+  }
+  return sigMap;
+}
+
+function buildPidgetsExtra(entry, rawPidgetPin) {
+  const extra = {};
+  const rawRepins = entry.rawPin?.repin_count;
+  if (rawPidgetPin?.repin_count != null && (rawRepins == null || Number(rawRepins) === 0)) {
+    extra.repin_count = rawPidgetPin.repin_count;
+    extra._repin_source = 'pidgets';
+  }
+  if (rawPidgetPin?.pinner && typeof rawPidgetPin.pinner === 'object') {
+    extra.pinner = { ...(entry.rawPin?.pinner || {}), ...rawPidgetPin.pinner };
+  }
+  return extra;
 }
 
 function buildAuthSigDictFromResults(rawAuthResults = []) {
@@ -164,15 +231,16 @@ async function lookupTier2Signatures(sql, pendingEntries, { workspaceId = null, 
 
 export async function resolveGuestPinsFourTier(rawEntries = [], options = {}) {
   const {
-    sql = null, router = null, fetchImpl = undefined, workspaceId = null, keywordId = null,
+    sql = null, router = null, fetchImpl = undefined, dispatcher = undefined, workspaceId = null, keywordId = null,
     authSignatureDict = null, rawAuthResults = null, ignoredPinSet = new Set(), excludeIgnoredPins = true,
-    maxAgeDays = 30, maxPidgetsCreators = MAX_GUEST_PIDGETS_CREATORS, nowMs = Date.now(), signal = null,
+    maxAgeDays = 0, maxPidgetsCreators = MAX_GUEST_PIDGETS_CREATORS, nowMs = Date.now(), signal = null,
     normalizeItemFn = null, allowPidgetsWithoutRouter = false
   } = options;
   const stats = {
     input_count: Array.isArray(rawEntries) ? rawEntries.length : 0, stale_skipped: 0,
     tier0_auth_dict_resolved: 0, tier1_nested_resolved: 0, tier2_ump_sig_resolved: 0,
-    tier3_pidgets_resolved: 0, pidgets_creators_queried: 0, unresolved_dropped: 0
+    tier3_pidgets_resolved: 0, tier3b_pidgets_board_resolved: 0, pidgets_creators_queried: 0,
+    pidgets_boards_queried: 0, unresolved_dropped: 0
   };
   if (!Array.isArray(rawEntries) || rawEntries.length === 0) return { resolvedPins: [], unresolvedPins: [], signatureToPinId: new Map(), stats };
 
@@ -249,45 +317,100 @@ export async function resolveGuestPinsFourTier(rawEntries = [], options = {}) {
 
   const canQueryPidgets = Boolean(!signal?.aborted && ((router && typeof router.requestJson === 'function') || allowPidgetsWithoutRouter));
   const parsedCap = Number(maxPidgetsCreators);
-  const creatorCap = (maxPidgetsCreators !== undefined && maxPidgetsCreators !== null && Number.isFinite(parsedCap)) ? Math.max(0, Math.min(50, Math.trunc(parsedCap))) : MAX_GUEST_PIDGETS_CREATORS;
+  const creatorCap = (maxPidgetsCreators !== undefined && maxPidgetsCreators !== null && Number.isFinite(parsedCap)) ? Math.max(0, Math.min(MAX_GUEST_PIDGETS_CAP, Math.trunc(parsedCap))) : MAX_GUEST_PIDGETS_CREATORS;
+  const freshCutoffMs = nowMs - (30 * MS_PER_DAY);
+  const sortedPendingTier3 = [...pendingTier3].sort((a, b) => {
+    const aMs = getRawItemCreatedMs(a);
+    const bMs = getRawItemCreatedMs(b);
+    const freshDiff = (bMs >= freshCutoffMs ? 1 : 0) - (aMs >= freshCutoffMs ? 1 : 0);
+    if (freshDiff !== 0) return freshDiff;
+    const savesDiff = getRawItemSaves(b) - getRawItemSaves(a);
+    if (savesDiff !== 0) return savesDiff;
+    if (bMs !== aMs) return bMs - aMs;
+    return String(a.imageSignature || '').localeCompare(String(b.imageSignature || ''));
+  });
   const byCreator = new Map();
-  for (const entry of pendingTier3) {
-    if (!canQueryPidgets || creatorCap <= 0 || !entry.creatorUsername) { stats.unresolved_dropped++; unresolvedPins.push(entry); continue; }
+  const pendingTier3b = [];
+  for (const entry of sortedPendingTier3) {
+    if (!canQueryPidgets || creatorCap <= 0) { stats.unresolved_dropped++; unresolvedPins.push(entry); continue; }
+    if (!entry.creatorUsername) {
+      if (getRawItemBoardRef(entry)) pendingTier3b.push(entry);
+      else { stats.unresolved_dropped++; unresolvedPins.push(entry); }
+      continue;
+    }
     const list = byCreator.get(entry.creatorUsername);
-    if (list) list.push(entry); else if (byCreator.size < creatorCap) byCreator.set(entry.creatorUsername, [entry]);
+    if (list) list.push(entry);
+    else if (byCreator.size < creatorCap) byCreator.set(entry.creatorUsername, [entry]);
     else { stats.unresolved_dropped++; unresolvedPins.push(entry); }
   }
 
+  const pidgetsBreaker = router?.pidgetsBreaker || globalPidgetsCircuitBreaker;
+  const sem = new Semaphore(2);
+  const referer = `${PINTEREST_ORIGINS.WWW}/`;
+  const fetchPidgetsJson = (url) => (
+    router && typeof router.requestJson === 'function'
+      ? router.requestJson(url, { endpointKey: 'pidgets', referer, signal }).catch(() => ({ ok: false, data: null }))
+      : pinterestRequestJson(url, { endpointKey: 'pidgets', zone: 'ZERO_COOKIE', referer, signal, fetchImpl, dispatcher, circuitBreaker: pidgetsBreaker }).catch(() => ({ ok: false, data: null }))
+  );
+
+  let tier3aHit429 = false;
   if (byCreator.size > 0) {
-    const pidgetsBreaker = router?.pidgetsBreaker || globalPidgetsCircuitBreaker;
-    const sem = new Semaphore(4);
     await Promise.all(Array.from(byCreator.entries()).map(([username, entries]) => sem.run(async () => {
-      if (signal?.aborted || pidgetsBreaker?.isOpen?.()) { stats.unresolved_dropped += entries.length; unresolvedPins.push(...entries); return; }
+      if (signal?.aborted || pidgetsBreaker?.isOpen?.() || tier3aHit429) { stats.unresolved_dropped += entries.length; unresolvedPins.push(...entries); return; }
       stats.pidgets_creators_queried++;
-      const url = buildPidgetsUserPinsUrl(username);
-      const referer = `${PINTEREST_ORIGINS.WWW}/`;
-      const res = router && typeof router.requestJson === 'function'
-        ? await router.requestJson(url, { endpointKey: 'pidgets', referer, signal }).catch(() => ({ ok: false, data: null }))
-        : await pinterestRequestJson(url, { endpointKey: 'pidgets', zone: 'ZERO_COOKIE', referer, signal, fetchImpl, circuitBreaker: pidgetsBreaker }).catch(() => ({ ok: false, data: null }));
-      const creatorSigMap = new Map();
-      for (const cp of (Array.isArray(res?.data?.data?.pins) ? res.data.data.pins : [])) {
-        const cpid = toSafePrimitiveString(cp?.id ?? '').trim();
-        const cpSig = SNOWFLAKE_PIN_ID_RE.test(cpid) ? getRawItemImageSignature(cp) : null;
-        if (cpSig && !creatorSigMap.has(cpSig)) creatorSigMap.set(cpSig, { pinId: cpid, rawPidgetPin: cp });
-      }
+      const tier3aRes = await fetchPidgetsJson(buildPidgetsUserPinsUrl(username));
+      const hit429 = Number(tier3aRes?.status) === 429 || tier3aRes?.rateLimited === true;
+      if (hit429) tier3aHit429 = true;
+      const creatorSigMap = buildPidgetsSigMap(tier3aRes);
       for (const entry of entries) {
         const hit = creatorSigMap.get(entry.imageSignature);
         if (hit) {
-          const extra = {};
-          const rawRepins = entry.rawPin?.repin_count;
-          if (hit.rawPidgetPin?.repin_count != null && (rawRepins == null || Number(rawRepins) === 0)) { extra.repin_count = hit.rawPidgetPin.repin_count; extra._repin_source = 'pidgets'; }
-          if (hit.rawPidgetPin?.pinner && typeof hit.rawPidgetPin.pinner === 'object') extra.pinner = { ...(entry.rawPin?.pinner || {}), ...hit.rawPidgetPin.pinner };
-          const outcome3 = pushResolved(entry, hit.pinId, 'tier3_pidgets', extra);
+          const outcome3 = pushResolved(entry, hit.pinId, 'tier3_pidgets', buildPidgetsExtra(entry, hit.rawPidgetPin));
           if (outcome3 === 'resolved') stats.tier3_pidgets_resolved++;
           else if (outcome3 !== 'ignored' && outcome3 !== 'duplicate') { stats.unresolved_dropped++; unresolvedPins.push(entry); }
+        } else if (!hit429 && !signal?.aborted && !pidgetsBreaker?.isOpen?.() && getRawItemBoardRef(entry)) {
+          pendingTier3b.push(entry);
         } else { stats.unresolved_dropped++; unresolvedPins.push(entry); }
       }
     })));
+  }
+
+  if (pendingTier3b.length > 0) {
+    const boardCap = Math.max(0, creatorCap - byCreator.size);
+    if (!canQueryPidgets || boardCap <= 0 || signal?.aborted || pidgetsBreaker?.isOpen?.() || tier3aHit429) {
+      stats.unresolved_dropped += pendingTier3b.length;
+      unresolvedPins.push(...pendingTier3b);
+    } else {
+      const byBoard = new Map();
+      for (const entry of pendingTier3b) {
+        const ref = getRawItemBoardRef(entry);
+        if (!ref) { stats.unresolved_dropped++; unresolvedPins.push(entry); continue; }
+        const existing = byBoard.get(ref.key);
+        if (existing) existing.entries.push(entry);
+        else if (byBoard.size < boardCap) byBoard.set(ref.key, { ...ref, entries: [entry] });
+        else { stats.unresolved_dropped++; unresolvedPins.push(entry); }
+      }
+      let tier3bHit429 = false;
+      await Promise.all(Array.from(byBoard.values()).map(({ boardOwner, boardSlug, entries }) => sem.run(async () => {
+        if (signal?.aborted || pidgetsBreaker?.isOpen?.() || tier3aHit429 || tier3bHit429) {
+          stats.unresolved_dropped += entries.length;
+          unresolvedPins.push(...entries);
+          return;
+        }
+        stats.pidgets_boards_queried++;
+        const tier3bRes = await fetchPidgetsJson(buildPidgetsBoardPinsUrl(boardOwner, boardSlug));
+        if (Number(tier3bRes?.status) === 429 || tier3bRes?.rateLimited === true) tier3bHit429 = true;
+        const boardSigMap = buildPidgetsSigMap(tier3bRes);
+        for (const entry of entries) {
+          const hit = boardSigMap.get(entry.imageSignature);
+          if (hit) {
+            const outcome3b = pushResolved(entry, hit.pinId, 'tier3b_pidgets_board', buildPidgetsExtra(entry, hit.rawPidgetPin));
+            if (outcome3b === 'resolved') { stats.tier3_pidgets_resolved++; stats.tier3b_pidgets_board_resolved++; }
+            else if (outcome3b !== 'ignored' && outcome3b !== 'duplicate') { stats.unresolved_dropped++; unresolvedPins.push(entry); }
+          } else { stats.unresolved_dropped++; unresolvedPins.push(entry); }
+        }
+      })));
+    }
   }
 
   return { resolvedPins: Array.from(resolvedMap.values()), unresolvedPins, signatureToPinId, stats };

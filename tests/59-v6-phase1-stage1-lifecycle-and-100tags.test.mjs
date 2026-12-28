@@ -329,7 +329,7 @@ describe('59. V6 Phase 1C (Stage-1 Lifecycle, 404/Null Guards, 7d Cooldowns, 100
       auto_track_serp_creators: true, guest_only_discovery: false, default_newborn_cadence_days: 10,
       taxonomy_refresh_days: 14, taxonomy_scope_include_related: true,
       watchlist_daily_metrics_enabled: true, watchlist_full_sweep_enabled: true, watchlist_sweep_interval_days: 7,
-      watchlist_pins_auto_related_enabled: false, auth_max_concurrent_shards_per_cookie: 4,
+      auth_max_concurrent_shards_per_cookie: 4,
       retention_enabled: false, retention_days: 95, capture_promoted_ads: false,
       pin_graph_rules: {
         min_saves: 500, min_repins: 2500, max_pin_age_days: 45,
@@ -357,7 +357,7 @@ describe('59. V6 Phase 1C (Stage-1 Lifecycle, 404/Null Guards, 7d Cooldowns, 100
         dbRow.default_serp_top_n = Number(vals[3]);
         dbRow.taxonomy_refresh_days = Number(vals[7]);
         dbRow.taxonomy_scope_include_related = Boolean(vals[8]);
-        const pgObj = unwrapJsonArg(vals[17]);
+        const pgObj = unwrapJsonArg(vals[16]);
         if (pgObj) dbRow.pin_graph_rules = pgObj;
         return [{ ...dbRow, has_cookie: true }];
       }
@@ -380,10 +380,12 @@ describe('59. V6 Phase 1C (Stage-1 Lifecycle, 404/Null Guards, 7d Cooldowns, 100
         { min_repin_count: 12_000_000 },
         { min_save_count: 0 },
         { default_serp_top_n: 51 },
+        { watchlist_pins_auto_related_enabled: true },
         { watchlist_pins_related_limit: 30 },
         { default_newborn_cadence_days: 99 },
         { watchlist_sweep_interval_days: 15 },
         { extraction_targets: { search: { enabled: true, target_pins: 500 } } },
+        { pin_graph_rules: { engine_mode: 'both' } },
         { pin_graph_rules: { max_pages: 20 } },
         { pin_graph_rules: { match_mode: 'all' } },
         { pin_graph_rules: { seed_dedup_days: 14 } },
@@ -407,11 +409,11 @@ describe('59. V6 Phase 1C (Stage-1 Lifecycle, 404/Null Guards, 7d Cooldowns, 100
       // 2) Partial PATCH /api/workspaces/settings with canonical keys -> updates without clobbering sibling nested objects
       const rAlias = await app.inject({
         method: 'PATCH', url: '/api/workspaces/settings', headers: AUTH_HDR,
-        payload: { max_pin_age_days: 180, pin_graph_rules: { engine_mode: 'both' } }
+        payload: { max_pin_age_days: 180, pin_graph_rules: { engine_mode: 'personalized' } }
       });
       assert.equal(rAlias.statusCode, 200, rAlias.body);
       assertNoSecretLeak(rAlias.body);
-      assert.deepEqual([dbRow.max_pin_age_days, dbRow.pin_graph_rules.engine_mode, dbRow.taxonomy_refresh_days], [180, 'both', 14]);
+      assert.deepEqual([dbRow.max_pin_age_days, dbRow.pin_graph_rules.engine_mode, dbRow.taxonomy_refresh_days], [180, 'personalized', 14]);
       assert.deepEqual([dbRow.pin_graph_rules.min_saves, dbRow.pin_graph_rules.min_repins, dbRow.pin_graph_rules.linkless_only, 'auto_trigger_enabled' in dbRow.pin_graph_rules], [500, 2500, true, false]);
 
       // 3) Canonical lean GET /api/workspaces/settings returns strictly 5 envelope keys, kept settings, cookie_status & zero secrets
@@ -420,7 +422,7 @@ describe('59. V6 Phase 1C (Stage-1 Lifecycle, 404/Null Guards, 7d Cooldowns, 100
       assertNoSecretLeak(rGet.body);
       const body = rGet.json();
       assert.deepEqual(Object.keys(body).sort(), ['cookie_status', 'settings', 'success', 'workspace_id', 'zone_a_guard']);
-      assert.deepEqual([body.settings.max_pin_age_days, body.settings.pin_graph_rules.engine_mode, body.settings.pin_graph_rules.min_saves], [180, 'both', 500]);
+      assert.deepEqual([body.settings.max_pin_age_days, body.settings.pin_graph_rules.engine_mode, body.settings.pin_graph_rules.min_saves], [180, 'personalized', 500]);
       assert.equal('min_save_count' in body.settings, false);
       assert.equal('extraction_targets' in body.settings, false);
       assert.equal('schedule' in body, false);

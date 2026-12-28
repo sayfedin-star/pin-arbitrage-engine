@@ -302,7 +302,6 @@ export async function deletePinAtomicallyInWorkspace(sql, pinId, effectiveWid) {
     await tx`DELETE FROM keyword_serp_positions WHERE workspace_id = ${effectiveWid} AND pin_id = ${pinId};`;
     await tx`DELETE FROM keyword_serp_daily_history WHERE workspace_id = ${effectiveWid} AND pin_id = ${pinId};`;
     await tx`DELETE FROM keyword_serp_promoted_pins WHERE workspace_id = ${effectiveWid} AND pin_id = ${pinId};`;
-    await tx`DELETE FROM competitor_seed_pins WHERE workspace_id = ${effectiveWid} AND pin_id = ${pinId};`;
 
     if (isSoleOwner) {
       await tx`DELETE FROM universal_master_pins WHERE pin_id = ${pinId};`;

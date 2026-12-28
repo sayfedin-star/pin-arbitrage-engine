@@ -32,6 +32,7 @@ import { buildModularFilterAndSortSql, formatDomainsLeaderboardResponse } from '
 import { planSeedDedupAndReuse } from '../src/modules/related-pins/rule-evaluator.mjs';
 import { crossoverCache, pulseMemoryCache, buildFolderCacheKey } from '../src/lib/cache-registry.mjs';
 import { getCachedOrFetch } from '../src/http/security-and-response.mjs';
+import { encryptSecret, buildWorkspaceCookieAad } from '../src/lib/secret-crypto.mjs';
 import { TEST_API_KEY, createMockSql } from './helpers/mock-harness.mjs';
 import { createPooledTestApp } from './helpers/test-app-lifecycle.mjs';
 
@@ -65,9 +66,16 @@ describe('24. Stage 1 — P0-1.1a Standalone seed_deep & Scripts WS1 Fallback Sw
     assert.equal(fetchAttempted, false, 'crawlSeed must perform 0 HTTP requests when workspace_id is missing');
     assert.equal(failClosedSql.calls.length, 0, 'crawlSeed must perform 0 DB queries when workspace_id is missing');
 
+    const testEncKey = 'a'.repeat(64);
+    const ws2CookieEnc = encryptSecret('_pinterest_sess=ws2_capsule_tok; _auth=1', {
+      aad: buildWorkspaceCookieAad(2),
+      env: { COOKIE_ENCRYPTION_KEY: testEncKey }
+    });
     const ws2Sql = createMockSql((q) => {
-      if (/FROM workspace_cookie_pool/i.test(q)) return [];
-      if (/FROM workspace_settings/i.test(q)) return [{ workspace_id: 2 }];
+      if (/FROM workspace_cookie_pool/i.test(q)) {
+        return [{ id: 7, workspace_id: 2, label: 'WS2', cookie_enc: ws2CookieEnc, cookie_health: 'valid', is_enabled: true }];
+      }
+      if (/FROM workspace_settings/i.test(q)) return [{ workspace_id: 2, pin_graph_rules: { engine_mode: 'personalized' } }];
       if (/INSERT INTO keyword_expansions/i.test(q)) return [{ id: 1 }];
       return [];
     });
@@ -81,6 +89,7 @@ describe('24. Stage 1 — P0-1.1a Standalone seed_deep & Scripts WS1 Fallback Sw
           bookmark: '-end-'
         }
       }), { status: 200, headers: { 'content-type': 'application/json' } }),
+      env: { COOKIE_ENCRYPTION_KEY: testEncKey },
       skipDelay: true
     });
     assert.equal(crawlRes.totalCandidates, 1);
@@ -123,7 +132,8 @@ describe('24. Stage 1 — P0-1.1a Standalone seed_deep & Scripts WS1 Fallback Sw
     assert.deepEqual(dueSeeds.map((s) => [s.pin_id, s.workspace_id]), [['900000000101', 2]]);
     assert.match(dueSql.calls[0].sql, /MAKE_INTERVAL\(days\s*=>\s*\$\d+::int\)/i);
     assert.equal(dueSql.calls[0].values[0], 14);
-    assert.match(dueSql.calls[0].sql, /cpgs\.status = 'crawled'[\s\S]*competitor_seed_pins/i);
+    assert.match(dueSql.calls[0].sql, /cpgs\.status = 'crawled'[\s\S]*workspace_creator_tracked_pins/i);
+    assert.doesNotMatch(dueSql.calls[0].sql, /competitor_seed_pins/i);
   });
 });
 

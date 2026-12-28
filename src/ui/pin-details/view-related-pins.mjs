@@ -16,7 +16,7 @@ export function getPinDetailsRelatedPinsHtml() {
   return `
         <!-- TAB 4: RELATED PINS V6 WORKBENCH -->
         <div id="pin-panel-related" role="tabpanel" aria-labelledby="pin-tab-related" x-show="activeTab === 'related'" class="space-y-4">
-          <!-- Header: Seed Status, Metric Hydrate & Launch Related Fleet -->
+          <!-- Header: Seed Status & Launch Related Fleet -->
           <div class="p-4 pd-card flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
             <div class="flex items-center gap-2.5 flex-wrap">
               <span class="pd-m font-medium">Seed Status:</span>
@@ -30,12 +30,6 @@ export function getPinDetailsRelatedPinsHtml() {
               </template>
             </div>
             <div class="flex items-center gap-2 flex-wrap shrink-0">
-              <template x-if="getRelatedSummary().total_extracted > 0">
-                <button type="button" @click="hydrateRelatedPinsPidgets()" :disabled="relatedHydratingPidgets || isLaunchingRelatedFleet" data-testid="related-hydrate-metrics-btn" class="pae-btn h-9 px-3 font-semibold disabled:opacity-50" title="Hydrate visible related pins">
-                  ${renderPdIcon('refresh', 'w-3.5 h-3.5 shrink-0', ':class="relatedHydratingPidgets ? \'animate-spin\' : \'\'"')}
-                  <span x-text="relatedHydratingPidgets ? 'Hydrating...' : 'Hydrate Metrics'"></span>
-                </button>
-              </template>
               <button type="button" @click="launchRelatedFleet()" :disabled="isLaunchingRelatedFleet" class="pae-btn-pri h-9 px-3 disabled:opacity-50 shrink-0">
                 ${renderIcon('git-branch', 'w-3.5 h-3.5')}
                 <span x-text="isLaunchingRelatedFleet ? 'Dispatching...' : 'Launch Related Fleet'"></span>

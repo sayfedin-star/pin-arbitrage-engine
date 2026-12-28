@@ -389,32 +389,47 @@ describe('88. Phase 4 Pillar 4-2 — Pin Dossier Backend Intelligence, Dual Attr
       await transientApp.close();
     }
 
-    // (b) pins-related-routes.mjs: getWorkspaceSettingsBundle (initial fleet & direct includeCookieEnc) in POST /api/pins/:pin_id/related-pins/crawl
+    // (b) Retired POST /api/pins/:pin_id/related-pins/crawl returns 404; live pins-related-routes propagate fatal SQLSTATEs
+    const retiredApp = await createPooledTestApp({ sql: createMockSql((q) => (/FROM workspaces w/i.test(q) ? WORKSPACES_FIXTURE : [])) });
+    try {
+      const retiredRes = await retiredApp.inject({ method: 'POST', url: '/api/pins/880000000401/related-pins/crawl', headers: WS_HDR(1), payload: {} });
+      assert.equal(retiredRes.statusCode, 404, 'Retired /related-pins/crawl must return 404');
+    } finally {
+      await retiredApp.close();
+    }
+
     for (const code of FATAL_CODES) {
-      for (const failOnCall of [1, 2]) {
-        let wsReadCount = 0;
-        const sql = createMockSql((q) => {
-          if (/FROM workspaces w/i.test(q)) return WORKSPACES_FIXTURE;
-          if (/WITH visible_links/i.test(q)) return [{ owned: true, anchor_ts: '2026-12-01T00:00:00.000Z' }];
-          if (/FROM workspace_settings/i.test(q)) {
-            wsReadCount += 1;
-            if (wsReadCount === failOnCall) throw makePgErr(code);
-            return [{ workspace_id: 1, execution_mode: 'direct', pin_graph_rules: { engine_mode: 'seo_pure', max_pages: 5 } }];
-          }
-          return [];
+      const getSql = createMockSql((q) => {
+        if (/FROM workspaces w/i.test(q)) return WORKSPACES_FIXTURE;
+        if (/WITH visible_links/i.test(q)) return [{ owned: true, anchor_ts: '2026-12-01T00:00:00.000Z' }];
+        if (/FROM workspace_settings/i.test(q)) throw makePgErr(code);
+        return [];
+      });
+      const getApp = await createPooledTestApp({ sql: getSql });
+      try {
+        const res = await getApp.inject({ method: 'GET', url: '/api/pins/880000000401/related-pins', headers: WS_HDR(1) });
+        assert.equal(res.statusCode, 500, `GET related-pins must propagate fatal SQLSTATE ${code}`);
+      } finally {
+        await getApp.close();
+      }
+
+      const extSql = createMockSql((q) => {
+        if (/FROM workspaces w/i.test(q)) return WORKSPACES_FIXTURE;
+        if (/WITH visible_links/i.test(q)) return [{ owned: true, anchor_ts: '2026-12-01T00:00:00.000Z' }];
+        if (/INSERT INTO cluster_seeds/i.test(q)) throw makePgErr(code);
+        return [];
+      });
+      const extApp = await createPooledTestApp({ sql: extSql, env: { GITHUB_TOKEN: 'ghp_tok', GITHUB_REPOSITORY: 'owner/repo' } });
+      try {
+        const res = await extApp.inject({
+          method: 'POST',
+          url: '/api/related-pins/extract',
+          headers: WS_HDR(1),
+          payload: { pin_ids: ['880000000401'] }
         });
-        const app = await createPooledTestApp({ sql });
-        try {
-          const res = await app.inject({
-            method: 'POST',
-            url: '/api/pins/880000000401/related-pins/crawl',
-            headers: WS_HDR(1),
-            payload: failOnCall === 2 ? { execution_mode: 'direct' } : {}
-          });
-          assert.equal(res.statusCode, 500, `related-pins/crawl call #${failOnCall} must propagate fatal SQLSTATE ${code}`);
-        } finally {
-          await app.close();
-        }
+        assert.equal(res.statusCode, 500, `POST /api/related-pins/extract must propagate fatal SQLSTATE ${code}`);
+      } finally {
+        await extApp.close();
       }
     }
   });

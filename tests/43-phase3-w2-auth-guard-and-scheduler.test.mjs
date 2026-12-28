@@ -55,15 +55,15 @@ describe('43. Phase 3 W2 — Zero-Cookie URL Parity & www_auth AIMD Isolation', 
       'https://www.pinterest.com/ideas/boho-kitchen/918530398158/',
       'https://www.pinterest.com/search/pins/?q=pasta',
       'https://www.pinterest.com/resource/BestPinsFeedAltResource/get/?data=%7B%7D',
-      'https://www.pinterest.com//resource/RelatedModulesResource/get/?data=%7B%7D'
+      'https://www.pinterest.com//resource/RelatedPinFeedResource/get/?data=%7B%7D'
     ]) {
       assert.equal(resolveEffectiveZoneForUrl(url, 'AUTH_COOKIE'), 'ZERO_COOKIE', url);
-      assert.equal(resolveUrlCookieZone(url, 'related_modules').zone, COOKIE_ZONES.ZERO_COOKIE, url);
+      assert.equal(resolveUrlCookieZone(url, 'related_pin_feed').zone, COOKIE_ZONES.ZERO_COOKIE, url);
     }
     for (const url of [
       'https://www.pinterest.com/resource/BoardContentRecommendationResource/get/?data=%7B%7D',
       'https://www.pinterest.com/resource/SearchTabResource/get/?data=%7B%7D',
-      'https://www.pinterest.com/resource/RelatedPinFeedResource/get/?data=%7B%7D'
+      'https://www.pinterest.com/resource/RelatedModulesResource/get/?data=%7B%7D'
     ]) {
       assert.equal(resolveEffectiveZoneForUrl(url, 'AUTH_COOKIE'), 'AUTH_COOKIE', url);
       assert.equal(resolveUrlCookieZone(url).zone, COOKIE_ZONES.AUTH_SESSION, url);
@@ -183,9 +183,13 @@ describe('43. Phase 3 W2 — PG16 Auth Session Guard & 2-Shard Auth / 20-Worker 
           : /COUNT\(/i.test(q) ? [{ total: 0 }] : []
     ));
     const modeA = await runKeywordFleetDispatch({ sql: sweepSql, env: { WORKSPACE_ID: '1', DYNAMIC_SHARD_SIZING: 'true' } });
-    const serpTasksA = modeA.phase1aMatrixTasks.filter((t) => String(t.serp_keyword_ids || '').length > 0);
-    assert.deepEqual([modeA.taskCount, serpTasksA.length, 'all_serp_keyword_ids' in modeA.phase1aMatrixTasks[0], modeA.matrixTasks.length], [5, 1, false, 5]);
-    assert.deepEqual(serpTasksA.flatMap((t) => t.serp_keyword_ids.split(',').map(Number)).sort((a, b) => a - b), twentyKeywords.map((k) => k.id));
+    // PR-12 L4: Phase 1A work-stealing activates for workerTotal >= 1; serp_keyword_ids is stored in daily_pulse_manifest
+    assert.deepEqual([modeA.taskCount, modeA.phase1aMatrixTasks.length, modeA.phase1aMatrixTasks[0].keywords_count, modeA.phase1aMatrixTasks[0].serp_keyword_ids, 'all_serp_keyword_ids' in modeA.phase1aMatrixTasks[0], modeA.matrixTasks.length], [5, 1, 20, '', false, 5]);
+    const manifestA = sweepSql.calls.find((c) => /INSERT INTO trends_cache/i.test(c.sql) && c.values.includes('daily_pulse_manifest'));
+    assert.ok(manifestA, 'Mode A must persist daily_pulse_manifest');
+    const rawManA = manifestA.values[2]?.value ?? manifestA.values[2];
+    const parsedManA = typeof rawManA === 'string' ? JSON.parse(rawManA) : rawManA;
+    assert.deepEqual(parsedManA.serp_keyword_ids, twentyKeywords.map((k) => k.id));
 
     const folderSql = createMockSql((q) => (
       /FROM workspace_settings/i.test(q) ? [{ workspace_id: 2, default_serp_top_n: 25 }]
@@ -196,7 +200,7 @@ describe('43. Phase 3 W2 — PG16 Auth Session Guard & 2-Shard Auth / 20-Worker 
                 : []
     ));
     const modeC = await runKeywordFleetDispatch({ sql: folderSql, env: { FOLDER_ID: '19', WORKSPACE_ID: '2', DYNAMIC_SHARD_SIZING: 'true', RUN_KEYWORD_EXPANSION: 'false' } });
-    assert.deepEqual([modeC.taskCount, modeC.phase1aMatrixTasks.filter((t) => t.serp_keyword_ids).length, modeC.phase1aMatrixTasks[0].serp_keyword_ids.split(',').length, 'all_serp_keyword_ids' in modeC.phase1aMatrixTasks[0]], [10, 1, 20, false]);
+    assert.deepEqual([modeC.taskCount, modeC.phase1aMatrixTasks.filter((t) => t.serp_keyword_ids).length, modeC.phase1aMatrixTasks[0].serp_keyword_ids.split(',').length, 'all_serp_keyword_ids' in modeC.phase1aMatrixTasks[0]], [20, 1, 20, false]);
   });
 
   it('refreshes resolveSerpCookieForKeyword on 15s TTL, coordinates lease in runPhase1ASerpHarvestForKeyword, and guards cluster-intel-http', async () => {
@@ -360,7 +364,7 @@ describe('43. Phase 3 W2 — Honest cookie_health State Machine & pae_workspace_
     const cdRouterSql = createMockSql((q) => (/auth_cooldown_until/i.test(q) ? [{ id: 1, is_enabled: true, cookie_health: 'valid', auth_cooldown_until: new Date(Date.now() + 120_000).toISOString() }] : []));
     let netCalls = 0;
     const cdRouter = new NewbornCookieRouter({ rawCookie: RAW_AUTH_COOKIE, sql: cdRouterSql, workspaceId: 2, cookieId: 1, cookieSource: 'workspace:2:pool:1', aimdController: null, fetchImpl: async () => { netCalls++; return okJson({}); } });
-    const skipped = await cdRouter.requestJson('https://www.pinterest.com/resource/RelatedPinFeedResource/get/', { endpointKey: 'related_pin_feed', allowSleepWhenAllCooling: false });
+    const skipped = await cdRouter.requestJson('https://www.pinterest.com/resource/RelatedModulesResource/get/', { endpointKey: 'related_modules', allowSleepWhenAllCooling: false });
     assert.deepEqual([skipped.skippedAuthOnly, skipped.error, netCalls], [true, 'cooldown_active', 0]);
 
     const serpSql = createMockSql(() => []);

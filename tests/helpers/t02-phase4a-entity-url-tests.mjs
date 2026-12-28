@@ -190,7 +190,8 @@ export async function runPhase4A1UrlRemnantHeadersTests() {
   const zeroCookieUrls = [
     'https://www.pinterest.com/resource/InterestResource/get/?data=%7B%7D',
     'https://trends.pinterest.com/api/v1/trends?term=pasta',
-    'https://www.pinterest.com/pin/123456789012/'
+    'https://www.pinterest.com/pin/123456789012/',
+    'https://www.pinterest.com/resource/RelatedPinFeedResource/get/?source_url=/pin/123456789012/'
   ];
   const p21Mock = createMockFetchRouter(zeroCookieUrls.map(() => ({
     match: () => true,
@@ -208,8 +209,8 @@ export async function runPhase4A1UrlRemnantHeadersTests() {
         });
         assert.equal(res.status, 200);
       }
-      // RelatedPinFeedResource with /pin/{id}/ in query param must STILL allow AUTH_COOKIE
-      await pinterestFetch('https://www.pinterest.com/resource/RelatedPinFeedResource/get/?source_url=/pin/123456789012/', {
+      // RelatedModulesResource with /pin/{id}/ in query param must STILL allow AUTH_COOKIE (Option A swap)
+      await pinterestFetch('https://www.pinterest.com/resource/RelatedModulesResource/get/?source_url=/pin/123456789012/', {
         zone: 'AUTH_COOKIE',
         cookie: '_pinterest_sess=validZoneA; _auth=1',
         headers: new Headers({ 'X-Keep': 'zoneA' }),
@@ -219,15 +220,15 @@ export async function runPhase4A1UrlRemnantHeadersTests() {
   } finally {
     globalPinterestCircuitBreaker.reset();
   }
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < zeroCookieUrls.length; i++) {
     const h = p21Mock.requests[i].headers || {};
     assert.equal(h['x-keep'] || h['X-Keep'], 'yes', `Non-cookie header must survive Headers normalization for ${zeroCookieUrls[i]}`);
     assert.equal(Object.keys(h).some((k) => k.toLowerCase() === 'cookie'), false, `${zeroCookieUrls[i]} must strip Cookie`);
     assert.equal(Object.keys(h).some((k) => k.toLowerCase() === 'x-csrftoken'), false, `${zeroCookieUrls[i]} must strip X-CSRFToken`);
   }
-  const relatedHdrs = p21Mock.requests[3].headers || {};
+  const relatedHdrs = p21Mock.requests[zeroCookieUrls.length].headers || {};
   const relatedCookieKey = Object.keys(relatedHdrs).find((k) => k.toLowerCase() === 'cookie');
-  assert.ok(relatedCookieKey && String(relatedHdrs[relatedCookieKey] || '').includes('_auth=1'), 'RelatedPinFeedResource with /pin/ in query must remain AUTH_COOKIE');
+  assert.ok(relatedCookieKey && String(relatedHdrs[relatedCookieKey] || '').includes('_auth=1'), 'RelatedModulesResource with /pin/ in query must remain AUTH_COOKIE');
 
   // P1-5: 5 old Showcase pins at top of Page 1 followed by fresh <7d pins must NOT stop early
   const cutoffIso = '2026-11-25T00:00:00.000Z';

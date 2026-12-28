@@ -11,7 +11,6 @@ import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { normalizePinterestUsername } from '../../domain/normalizers.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { redactCreator, redactText } from '../../lib/ci-redaction.mjs';
-import { pruneOrphanCandidateGraphNodes } from '../related-pins/graph-writer.mjs';
 import { reapOrphanedCreatorsAfterUnlink } from '../workspaces/entity-lifecycle.mjs';
 import { workspaceOwnsCreatorSql } from '../workspaces/ownership-sql.mjs';
 import { creatorNotRemoved404Sql } from '../workspaces/creator-metrics-due-sql.mjs';
@@ -237,16 +236,6 @@ export async function pruneDeadZeroOneCreators(sql, {
     const idsToDelete = eligibleRows.map((r) => Number(r.id)).filter((id) => Number.isInteger(id) && id > 0);
     if (idsToDelete.length > 0) {
       if (scopedWid !== null) {
-        const deletedSeeds = await tx`
-          DELETE FROM competitor_seed_pins
-          WHERE workspace_id = ${scopedWid}
-            AND competitor_id = ANY(${idsToDelete}::int[])
-          RETURNING pin_id;
-        `;
-        if (Array.isArray(deletedSeeds) && deletedSeeds.length > 0) {
-          await pruneOrphanCandidateGraphNodes(tx, deletedSeeds.map((r) => r.pin_id));
-        }
-
         await tx`
           DELETE FROM workspace_creator_tracked_pins
           WHERE workspace_id = ${scopedWid}
@@ -266,22 +255,6 @@ export async function pruneDeadZeroOneCreators(sql, {
         deletedRows = eligibleRows.filter((r) => reapedSet.has(Number(r.id)));
         unlinkedIds = idsToDelete.filter((id) => !reapedSet.has(id));
       } else {
-        const deletedSeeds = await tx`
-          DELETE FROM competitor_seed_pins csp
-          USING competitor_profiles cp
-          WHERE csp.competitor_id = cp.id
-            AND csp.competitor_id = ANY(${idsToDelete}::int[])
-            AND NOT EXISTS (
-              SELECT 1 FROM workspace_watchlist ww
-              WHERE (ww.entity_type = 'creator' AND ww.entity_key = cp.username)
-                 OR (ww.entity_type = 'pin' AND ww.entity_key = csp.pin_id)
-            )
-          RETURNING csp.pin_id;
-        `;
-        if (Array.isArray(deletedSeeds) && deletedSeeds.length > 0) {
-          await pruneOrphanCandidateGraphNodes(tx, deletedSeeds.map((r) => r.pin_id));
-        }
-
         await tx`
           DELETE FROM workspace_creator_tracked_pins wctp
           USING competitor_profiles cp

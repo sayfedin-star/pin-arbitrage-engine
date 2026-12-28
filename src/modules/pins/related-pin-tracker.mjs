@@ -5,19 +5,15 @@
  * - Validates numeric Snowflake `seedPinId` & up to 250 `candidatePinIds` (plus optional `folderId`).
  * - Verifies caller workspace `wid` owns `seedPinId` AND every candidate belongs to
  *   `candidate_graph_nodes WHERE seed_pin_id = seedPinId` under caller's crawled seed (`404 NOT_FOUND`).
- * - Batch-hydrates via 50-pin Zero-Cookie `fetchPinsBatchFromPidgets` (safe fallback to stored CGN).
- * - Atomically persists `destination_url`/`domain` back to `candidate_graph_nodes`, upserts
- *   `universal_master_pins` + baseline `pins_daily_metrics` via `ingestPinsBatch`, enrolls into
- *   `workspace_watchlist`, and optionally enrolls into `campaign_tracked_pins` (`folder_id`).
+ * - Enrolls directly from fleet-enriched `candidate_graph_nodes` (100% Zero-VPS-Egress; zero live Pinterest calls).
+ * - Atomically upserts `universal_master_pins` + baseline `pins_daily_metrics` via `ingestPinsBatch`,
+ *   and enrolls into `workspace_watchlist` OR `campaign_tracked_pins` (`folder_id`).
  */
 
-import { jsonbParam, runInTx } from '../../db/client.mjs';
+import { runInTx } from '../../db/client.mjs';
 import { invalidatePinBatchMutation } from '../workspaces/workspace-invalidation.mjs';
-import { evaluateLivePinMetricAcceptance } from '../../lib/math-hydration.mjs';
-import { fetchPinsBatchFromPidgets } from '../../core/pinterest/index.mjs';
 import { normalizeCleanDomain } from '../../domain/pin-intelligence-domain.mjs';
 import { sanitizeDestinationUrl } from '../../domain/wire-sanitizer.mjs';
-import { checkPinterestCircuitBreaker } from '../../http/security-and-response.mjs';
 import { parsePositiveWorkspaceId, resolveVerifiedFolder } from '../workspaces/context.mjs';
 import { assertPinVisibleWithAnchor } from '../workspaces/ownership-sql.mjs';
 import { workspaceOwnsCrawledGraphSeedSql } from '../workspaces/seed-ownership-sql.mjs';
@@ -69,51 +65,6 @@ function buildFallbackCandidatePin(row, cleanCandidateId) {
   };
 }
 
-function mergeHydratedCandidatePin(fallbackPin, livePin, cleanCandidateId) {
-  if (!livePin || typeof livePin !== 'object' || livePin.is_missing || livePin.is_transient_error || livePin.is_deleted || livePin.confirmed_deleted) {
-    return { payload: fallbackPin, hydrated: false, acceptedSaves: false, acceptedRepins: false };
-  }
-  const acceptance = evaluateLivePinMetricAcceptance(livePin, {
-    prevSaves: fallbackPin.save_count,
-    prevRepins: fallbackPin.repin_count
-  });
-  const liveDest = sanitizeDestinationUrl(livePin.destination_url || livePin.link || '') || fallbackPin.destination_url || '';
-  const liveDom = normalizeCleanDomain(livePin.clean_domain || livePin.domain || '', {
-    strictFqdn: true,
-    excludeInternal: true,
-    fallbackUrl: liveDest
-  }) || fallbackPin.domain || '';
-  const resolvedCreatedAt = livePin.created_at_pinterest || livePin.created_at || fallbackPin.created_at_pinterest || null;
-
-  return {
-    hydrated: true,
-    acceptedSaves: acceptance.acceptedSaves,
-    acceptedRepins: acceptance.acceptedRepins,
-    payload: {
-      ...fallbackPin,
-      ...livePin,
-      pin_id: cleanCandidateId,
-      title: (livePin.title && String(livePin.title).trim()) ? livePin.title : fallbackPin.title,
-      image_url: (livePin.image_url && String(livePin.image_url).trim()) ? livePin.image_url : fallbackPin.image_url,
-      dominant_color: (livePin.dominant_color && livePin.dominant_color !== '#888888') ? livePin.dominant_color : fallbackPin.dominant_color,
-      destination_url: liveDest,
-      domain: liveDom,
-      is_linkless: !liveDest && !liveDom,
-      created_at_pinterest: resolvedCreatedAt,
-      save_count: acceptance.saveCount,
-      repin_count: acceptance.repinCount,
-      has_explicit_saves: acceptance.acceptedSaves || fallbackPin.has_explicit_saves,
-      has_explicit_repins: acceptance.acceptedRepins || fallbackPin.has_explicit_repins,
-      is_hydrated: Boolean(
-        livePin.pin_resource_checked === true ||
-        (acceptance.acceptedSaves && (acceptance.saveCount > 0 || Boolean(resolvedCreatedAt))) ||
-        fallbackPin.is_hydrated
-      ),
-      was_live_scraped: acceptance.acceptedSaves
-    }
-  };
-}
-
 export async function trackRelatedPinCandidatesBatch({
   sql,
   seedPinId,
@@ -123,10 +74,7 @@ export async function trackRelatedPinCandidatesBatch({
   addToWatchlist = false,
   add_to_watchlist = false,
   workspaceId,
-  env = null,
-  singleMode = false,
-  hydratePinFn = null,
-  batchHydrateFn = null
+  singleMode = false
 } = {}) {
   const cleanSeedId = String(seedPinId || '').trim();
   const wid = parsePositiveWorkspaceId(workspaceId);
@@ -211,54 +159,18 @@ export async function trackRelatedPinCandidatesBatch({
     throw makeHttpError(404, 'NOT_FOUND', `Related candidate pin ${missingId} not found under seed pin ${cleanSeedId} in this workspace.`);
   }
 
-  // 3. Safe non-fatal 50-pin Pidgets batch hydration (with legacy single-pin hydrator support)
-  let hydratedMap = new Map();
-  try {
-    if (typeof hydratePinFn === 'function' && cleanCandidateIds.length === 1) {
-      const outcome = await hydratePinFn(cleanCandidateIds[0], { timeoutMs: 6000 });
-      if (outcome?.ok && outcome.pin) hydratedMap.set(cleanCandidateIds[0], outcome.pin);
-    } else {
-      const cb = await checkPinterestCircuitBreaker(env, 'pidgets');
-      if (!cb?.active) {
-        const batchFn = typeof batchHydrateFn === 'function' ? batchHydrateFn : fetchPinsBatchFromPidgets;
-        const resMap = await batchFn(cleanCandidateIds, { timeoutMs: 8000 });
-        if (resMap instanceof Map) hydratedMap = resMap;
-      }
-    }
-  } catch (_) {
-    // Non-fatal: fallback safely to candidate_graph_nodes metadata
-  }
-
+  // 3. Enroll directly from fleet-enriched candidate_graph_nodes (100% Zero-VPS-Egress)
   const ingestPayloads = [];
-  const cgnBackfillRows = [];
   const watchlistNotes = [];
-  let hydratedCount = 0;
 
   for (const cid of cleanCandidateIds) {
     const edgeRow = edgeById.get(cid);
-    const fallbackPin = buildFallbackCandidatePin(edgeRow, cid);
-    const livePin = hydratedMap.get(cid) || null;
-    const { payload, hydrated, acceptedSaves, acceptedRepins } = mergeHydratedCandidatePin(fallbackPin, livePin, cid);
-    if (hydrated) {
-      hydratedCount += 1;
-      const backfillSaves = acceptedSaves ? payload.save_count : null;
-      const backfillRepins = acceptedRepins ? payload.repin_count : null;
-      if (payload.destination_url || payload.domain || backfillSaves !== null || backfillRepins !== null) {
-        cgnBackfillRows.push({
-          seed_pin_id: cleanSeedId,
-          candidate_pin_id: cid,
-          destination_url: payload.destination_url || '',
-          domain: payload.domain || '',
-          saves: backfillSaves,
-          repins: backfillRepins
-        });
-      }
-    }
+    const payload = buildFallbackCandidatePin(edgeRow, cid);
     ingestPayloads.push(payload);
     watchlistNotes.push(String(payload.title || '').trim().slice(0, 140));
   }
 
-  // 4. Atomic ingestion into CGN backfill + UMP + baseline pins_daily_metrics + Campaign OR Personal Watchlist (mutually exclusive)
+  // 4. Atomic ingestion into UMP + baseline pins_daily_metrics + Campaign OR Personal Watchlist (mutually exclusive)
   const enrollIntoCampaign = Boolean(!isWatchlistOnly && fid !== null);
   const enrollIntoWatchlist = Boolean(isWatchlistOnly && !enrollIntoCampaign);
   let alreadyTrackedCount = 0;
@@ -287,27 +199,11 @@ export async function trackRelatedPinCandidatesBatch({
       alreadyTrackedCount = cleanCandidateIds.filter((id) => alreadySet.has(id)).length;
     }
 
-    if (cgnBackfillRows.length > 0) {
-      await tx`
-        UPDATE candidate_graph_nodes cgn
-        SET
-          destination_url = COALESCE(NULLIF(BTRIM(x.destination_url), ''), cgn.destination_url),
-          domain = COALESCE(NULLIF(BTRIM(x.domain), ''), cgn.domain),
-          saves = COALESCE(x.saves, cgn.saves),
-          repins = COALESCE(x.repins, cgn.repins)
-        FROM jsonb_to_recordset(${jsonbParam(tx, cgnBackfillRows)}) AS x(
-          seed_pin_id text, candidate_pin_id text, destination_url text, domain text, saves bigint, repins bigint
-        )
-        WHERE cgn.seed_pin_id = x.seed_pin_id
-          AND cgn.candidate_pin_id = x.candidate_pin_id;
-      `;
-    }
-
     await ingestPinsBatch(tx, ingestPayloads, {
       inTransaction: true,
       skipSerpUpsert: true,
       pillar: 'related_pins',
-      isLiveSync: ingestPayloads.some((p) => p.was_live_scraped === true)
+      isLiveSync: false
     });
 
     if (enrollIntoCampaign) {
@@ -365,7 +261,7 @@ export async function trackRelatedPinCandidatesBatch({
     ...(singleId ? {
       pin_id: singleId,
       has_dossier: true,
-      hydrated: hydratedCount > 0,
+      hydrated: Boolean(ingestPayloads[0]?.is_hydrated),
       dossier_url: `/pin/${encodeURIComponent(singleId)}`
     } : {})
   };

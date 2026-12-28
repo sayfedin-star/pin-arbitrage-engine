@@ -366,6 +366,7 @@ describe('162.5 [P2-04c] Per-App LRU Workspace+Scope Fleet Dispatch Cooldown Acr
       if (/FROM tracked_keywords tk/i.test(q)) return [{ id: 11, keyword: 'linen chair', target_pin_count: 25 }, { id: 12, keyword: 'oak table', target_pin_count: 25 }];
       if (/creator_workspaces AS/i.test(q)) return [{ id: 201, username: 'chef_alpha', owned: true, other_workspace_count: 0, watchlist_mode: 'full_sweep', has_full_sweep: true }];
       if (/FROM universal_master_pins/i.test(q)) return [{ pin_id: '900000000001', title: 'Seed Pin' }];
+      if (/INSERT INTO cluster_seeds/i.test(q)) return [{ pin_id: '900000000001' }];
       return [];
     });
 
@@ -385,7 +386,7 @@ describe('162.5 [P2-04c] Per-App LRU Workspace+Scope Fleet Dispatch Cooldown Acr
           { name: 'folders-dispatch-audit', url: '/api/folders/10/dispatch-audit', payload: {}, okStatus: 200 },
           { name: 'keywords-dispatch-workflow', url: '/api/keywords/dispatch-workflow', payload: { folder_id: 10 }, okStatus: 200 },
           { name: 'creators-dispatch-crawl', url: '/api/creators/dispatch-crawl', payload: { username: 'chef_alpha', crawl_mode: 'metrics_only' }, okStatus: 202 },
-          { name: 'pins-related-crawl', url: '/api/pins/900000000001/related-pins/crawl', payload: { folder_id: 10 }, okStatus: 202 }
+          { name: 'related-pins-extract', url: '/api/related-pins/extract', payload: { pin_ids: ['900000000001'], folder_id: 10 }, okStatus: 202 }
         ];
 
         for (const rt of routes) {

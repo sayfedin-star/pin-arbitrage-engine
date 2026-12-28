@@ -12,13 +12,13 @@ import {
   removeCampaignTrackedPin,
   bulkDismissCampaignTrackedPins
 } from '../modules/keywords/campaign-tracking-service.mjs';
-import { addCampaignPinGraphSeeds, listCampaignPinGraphSeeds, removeCampaignPinGraphSeed } from '../modules/workspaces/pin-graph-seeds-service.mjs';
+import { listCampaignPinGraphSeeds, removeCampaignPinGraphSeed } from '../modules/workspaces/pin-graph-seeds-service.mjs';
 import { listFolderKeywordsSlim } from '../modules/keywords/folders-read.mjs';
 import { listFolderPromotedPins } from '../modules/keywords/serp-promoted-store.mjs';
 import { triggerManualFolderNewbornHunt } from '../modules/newborn/rehunt-scheduler.mjs';
-import { launchManualRelatedSeedDeep } from '../modules/related-pins/seed-deep-dispatch.mjs';
+import { pruneOrphanCandidateGraphNodes } from '../modules/related-pins/graph-writer.mjs';
 import { buildHuntOverridesFromBody } from './newborn-helpers.mjs';
-import { jsonResponse, redactSecrets } from '../http/security-and-response.mjs';
+import { jsonResponse } from '../http/security-and-response.mjs';
 import {
   enforceArrayWireBudget,
   paginateArraySlice,
@@ -26,7 +26,7 @@ import {
 } from '../lib/wire-budget.mjs';
 import { enforcePromotedAdsWireBudget } from '../lib/wire-budget-compactors.mjs';
 import { handleRouteContractError } from './route-contract.mjs';
-import { parsePaginationParams, parseStrictPinIdList } from './route-helpers.mjs';
+import { parsePaginationParams } from './route-helpers.mjs';
 
 const MAX_BULK_PIN_IDS = 500;
 const tooManyPinIdsResp = (cnt) => jsonResponse({ success: false, error: 'BAD_REQUEST', message: `Maximum ${MAX_BULK_PIN_IDS} pin_ids allowed per request (received ${cnt}).` }, 400);
@@ -230,93 +230,6 @@ export function registerFolderTrackingSubroutes(app, { invalidateFolderCrossCach
     }
   });
 
-  app.post('/api/folders/:id/pin-graph-seeds', async (request, reply) => {
-    const { sql, workspaceId, env } = request.paeApi;
-    const own = await requireOwnedFolder(sql, request.params?.id, workspaceId);
-    if (!own.ok) return own.response;
-    const body = await request.json().catch(() => ({}));
-    const overBulkCount = Array.isArray(body.pin_ids) && body.pin_ids.length > MAX_BULK_PIN_IDS
-      ? body.pin_ids.length
-      : (Array.isArray(body.seed_pin_ids) && body.seed_pin_ids.length > MAX_BULK_PIN_IDS ? body.seed_pin_ids.length : 0);
-    if (overBulkCount > 0) return tooManyPinIdsResp(overBulkCount);
-    if (
-      hasBadPrimList(body.pin_ids) || hasBadPrimList(body.seed_pin_ids)
-      || isBadPrimScalar(body.pin_id) || isBadPrimScalar(body.seed_pin_id)
-      || isBadPrimScalar(body.source_type) || isBadPrimScalar(body.source) || isBadPrimScalar(body.depth)
-    ) {
-      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Invalid seed pin_ids or source_type.' }, 400);
-    }
-    const rawPinsInput = body.pin_ids !== undefined
-      ? body.pin_ids
-      : (body.seed_pin_ids !== undefined
-        ? body.seed_pin_ids
-        : (body.pin_id !== undefined ? [body.pin_id] : (body.seed_pin_id !== undefined ? [body.seed_pin_id] : [])));
-    const rawPinList = Array.isArray(rawPinsInput) ? rawPinsInput : (rawPinsInput !== null ? [rawPinsInput] : []);
-    const parsedPins = parseStrictPinIdList(rawPinList, { max: MAX_BULK_PIN_IDS });
-    if (!parsedPins.ok) {
-      return parsedPins.exceededMax
-        ? tooManyPinIdsResp(rawPinList.length)
-        : jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Provide at least one valid numeric pin_id (10-30 digits).' }, 400);
-    }
-    const cleanPinIds = parsedPins.pinIds;
-    const cleanSource = toSafePrimitiveString(body.source_type || body.source).trim().toLowerCase() || 'manual';
-    const cleanDepth = Math.min(3, Math.max(1, Math.round(Number(body.depth) || 1)));
-
-    if (body.dispatch_now === true) {
-      let dispatchResult;
-      try {
-        dispatchResult = await launchManualRelatedSeedDeep(sql, {
-          workspaceId,
-          folderId: own.folderId,
-          pinIds: cleanPinIds,
-          maxPages: body.max_pages ?? body.maxPages ?? 20,
-          forceRecrawl: Boolean(body.force_recrawl ?? body.forceRecrawl ?? body.force),
-          sourceType: cleanSource,
-          env,
-          verifiedFolder: own.folderRow
-        });
-      } catch (err) {
-        return await handleRouteContractError(err, { env, reply, allowedStatuses: [400, 404, 409, 502, 503] });
-      }
-      if (!dispatchResult?.ok) {
-        return jsonResponse({
-          success: false,
-          error: dispatchResult?.error || 'DISPATCH_FAILED',
-          message: redactSecrets(dispatchResult?.message || 'Failed to dispatch Related Pins Fleet.')
-        }, dispatchResult?.status || 502, -1);
-      }
-      await bustFolderTrackingCaches(workspaceId, own.folderId);
-      const effectiveSource = ['manual', 'trigger', 'newborn', 'search'].includes(cleanSource) ? cleanSource : 'manual';
-      const seededIds = Array.isArray(dispatchResult.seed_pin_ids) ? dispatchResult.seed_pin_ids : cleanPinIds;
-      return jsonResponse({
-        success: true,
-        added: Number(dispatchResult.seed_count ?? seededIds.length),
-        folder_id: own.folderId,
-        workspace_id: workspaceId,
-        source_type: effectiveSource,
-        depth: cleanDepth,
-        seeds: seededIds.map((pid) => ({ seed_pin_id: pid, source_type: effectiveSource, status: 'queued' })),
-        dispatch: dispatchResult
-      });
-    }
-
-    let result;
-    try {
-      result = await addCampaignPinGraphSeeds(sql, {
-        folderId: own.folderId,
-        workspaceId,
-        pinIds: cleanPinIds,
-        sourceType: cleanSource,
-        depth: cleanDepth,
-        verifiedFolder: own.folderRow
-      });
-    } catch (err) {
-      return await handleRouteContractError(err, { env, reply, allowedStatuses: [400, 404, 409] });
-    }
-    await bustFolderTrackingCaches(workspaceId, own.folderId);
-    return jsonResponse({ success: true, ...result });
-  });
-
   app.delete('/api/folders/:id/pin-graph-seeds/:pinId', async (request) => {
     const { sql, workspaceId } = request.paeApi;
     const pinId = String(request.params?.pinId || '').trim();
@@ -327,6 +240,7 @@ export function registerFolderTrackingSubroutes(app, { invalidateFolderCrossCach
     if (!own.ok) return own.response;
     if (!pinId) return jsonResponse({ success: false, error: 'pin_id is required' }, 400);
     const result = await removeCampaignPinGraphSeed(sql, { folderId: own.folderId, workspaceId, pinId, verifiedFolder: own.folderRow });
+    if (result?.reaped_cluster_seed) await pruneOrphanCandidateGraphNodes(sql, [pinId]);
     await bustFolderTrackingCaches(workspaceId, own.folderId);
     return jsonResponse({ success: true, ...result });
   });

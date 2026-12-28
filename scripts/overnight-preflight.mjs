@@ -14,13 +14,16 @@
 
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { jsonbParam } from '../src/db/client.mjs';
 import { isFatalPgSqlError } from '../src/db/retry.mjs';
 import { redactSecrets } from '../src/http/security-and-response.mjs';
 import {
+  OVERNIGHT_STATE_CACHE_KIND,
   claimOvernightDailyRunGuard,
   writeOvernightStageHeartbeat
 } from '../src/modules/overnight/overnight-state-store.mjs';
 import { getSystemSettings } from '../src/modules/system/system-settings-store.mjs';
+import { queryActiveCreatorsForDispatch } from './lib/creator-fleet-helpers.mjs';
 import { clampInt } from './lib/fleet-matrix.mjs';
 import { resetDailyPulseScopeResumeBudget } from './lib/keyword-fleet-resume.mjs';
 import {
@@ -35,6 +38,8 @@ export const VALID_TRIGGER_ORIGINS = Object.freeze(['manual', 'wake_shield_cron'
 
 const WAKE_SHIELD_SCHEDULED_TIME_UTC = '01:17:00.000Z';
 const GITHUB_SCHEDULE_BACKUP_TIME_UTC = '03:17:00.000Z';
+const WAKE_SHIELD_STATE_KEY = 'wake_shield_state';
+const WAKE_SHIELD_STATE_TTL_MS = 365 * 86_400_000;
 const ISO_DATETIME_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/;
 
 function sanitizeSummaryCell(val, maxLen = 80) {
@@ -95,7 +100,13 @@ export function resolvePreflightTriggerContext(env = process.env, { nowMs = Date
  * Executes Stage 0 same-UTC-day claim, heartbeat bootstrap, `$GITHUB_OUTPUT` emission,
  * and `$GITHUB_STEP_SUMMARY` reporting.
  */
-export async function runOvernightPreflight({ sql, env = process.env, nowMs = Date.now(), getSystemSettingsFn = getSystemSettings } = {}) {
+export async function runOvernightPreflight({
+  sql,
+  env = process.env,
+  nowMs = Date.now(),
+  getSystemSettingsFn = getSystemSettings,
+  queryActiveCreatorsForDispatchFn = queryActiveCreatorsForDispatch
+} = {}) {
   const ctx = resolvePreflightTriggerContext(env, { nowMs });
   const githubOutputPath = env?.GITHUB_OUTPUT || null;
   const stepSummaryPath = env?.GITHUB_STEP_SUMMARY || null;
@@ -123,6 +134,9 @@ export async function runOvernightPreflight({ sql, env = process.env, nowMs = Da
   const skipReason = shouldRun ? '' : 'already_ran_today';
 
   let heartbeat = null;
+  let aimdIdleResetCount = 0;
+  let wakeShieldArmed = false;
+  let stage2HasDue = false;
   if (shouldRun) {
     heartbeat = await writeOvernightStageHeartbeat(sql, {
       stage: 'preflight',
@@ -140,6 +154,75 @@ export async function runOvernightPreflight({ sql, env = process.env, nowMs = Da
       if (isFatalPgSqlError(err)) throw err;
       console.warn('[overnight-preflight] Resume counter reset warning:', redactSecrets(err?.message || String(err)));
     });
+
+    if (typeof sql === 'function') {
+      try {
+        const resetRows = await sql`
+          UPDATE public.workspace_cookie_pool
+          SET aimd_target_rps = 2.0,
+              aimd_generation = aimd_generation + 1,
+              updated_at = NOW()
+          WHERE (${ctx.workspaceId}::int IS NULL OR workspace_id = ${ctx.workspaceId}::int)
+            AND is_enabled = TRUE
+            AND cookie_health IN ('valid', 'untested')
+            AND aimd_target_rps < 2.0
+            AND backoff_strike_count = 0
+            AND (auth_cooldown_until IS NULL OR auth_cooldown_until <= NOW())
+            AND GREATEST(
+              COALESCE(updated_at, created_at),
+              COALESCE(cookie_checked_at, created_at),
+              COALESCE(auth_cooldown_until, created_at)
+            ) <= NOW() - INTERVAL '6 hours'
+          RETURNING id;
+        `;
+        aimdIdleResetCount = Array.isArray(resetRows) ? resetRows.length : 0;
+        if (aimdIdleResetCount > 0) {
+          console.log(`[overnight-preflight] Reset ${aimdIdleResetCount} idle Zone-A cookie(s) (>= 6h idle, 0 strikes) to aimd_target_rps=2.0.`);
+        }
+      } catch (err) {
+        if (isFatalPgSqlError(err)) throw err;
+        console.warn('[overnight-preflight] Idle AIMD reset warning:', redactSecrets(err?.message || String(err)));
+      }
+
+      if (ctx.triggerOrigin === 'wake_shield_cron') {
+        const wakeShieldPayload = {
+          armed: true,
+          last_fired_utc_date: ctx.utcDate,
+          last_fired_at: ctx.runStartedAt,
+          consecutive_misses: 0,
+          last_miss_utc_date: null
+        };
+        const wakeShieldExpiresIso = new Date(ctx.nowMs + WAKE_SHIELD_STATE_TTL_MS).toISOString();
+        try {
+          await sql`
+            INSERT INTO public.trends_cache (cache_kind, country, filter_key, payload, expires_at, updated_at)
+            VALUES (${OVERNIGHT_STATE_CACHE_KIND}, 'US', ${WAKE_SHIELD_STATE_KEY}, ${jsonbParam(sql, wakeShieldPayload)}, ${wakeShieldExpiresIso}::timestamptz, ${ctx.runStartedAt}::timestamptz)
+            ON CONFLICT (cache_kind, country, filter_key) DO UPDATE SET
+              payload = EXCLUDED.payload,
+              expires_at = EXCLUDED.expires_at,
+              updated_at = EXCLUDED.updated_at;
+          `;
+          wakeShieldArmed = true;
+        } catch (err) {
+          if (isFatalPgSqlError(err)) throw err;
+          console.warn('[overnight-preflight] Wake-Shield self-arm warning:', redactSecrets(err?.message || String(err)));
+        }
+      }
+    }
+
+    if (overnightStages.stage2_creator_sync) {
+      stage2HasDue = true;
+      if (typeof sql === 'function') {
+        try {
+          const dueCreators = await queryActiveCreatorsForDispatchFn(sql, { workspaceId: ctx.workspaceId });
+          stage2HasDue = Array.isArray(dueCreators) && dueCreators.length > 0;
+        } catch (err) {
+          if (isFatalPgSqlError(err)) throw err;
+          console.warn('[overnight-preflight] Stage 2 creator due probe warning (failing open):', redactSecrets(err?.message || String(err)));
+          stage2HasDue = true;
+        }
+      }
+    }
   }
 
   await writeGitHubOutput('should_run', shouldRun ? 'true' : 'false', githubOutputPath);
@@ -149,6 +232,7 @@ export async function runOvernightPreflight({ sql, env = process.env, nowMs = Da
   await writeGitHubOutput('trigger_origin', ctx.triggerOrigin, githubOutputPath);
   await writeGitHubOutput('scheduled_for_utc', ctx.scheduledForUtc, githubOutputPath);
   await writeGitHubOutput('run_stage2_creator_sync', overnightStages.stage2_creator_sync ? 'true' : 'false', githubOutputPath);
+  await writeGitHubOutput('stage2_has_due', stage2HasDue ? 'true' : 'false', githubOutputPath);
   await writeGitHubOutput('run_stage3_taxonomy', overnightStages.stage3_taxonomy ? 'true' : 'false', githubOutputPath);
   await writeGitHubOutput('run_stage4_creator_metrics', overnightStages.stage4_creator_metrics ? 'true' : 'false', githubOutputPath);
   await writeGitHubOutput('run_stage5_domain_intel', overnightStages.stage5_domain_intel ? 'true' : 'false', githubOutputPath);
@@ -168,8 +252,10 @@ export async function runOvernightPreflight({ sql, env = process.env, nowMs = Da
       ['Scheduled Slot (UTC)', ctx.scheduledForUtc || 'n/a (manual)'],
       ['Run Started (UTC)', ctx.runStartedAt],
       ['Workspace Scope', ctx.workspaceScope === 'all' ? 'All Workspaces' : `Workspace #${ctx.workspaceScope}`],
-      ['Overnight Stages', stagesSummary]
+      ['Overnight Stages', stagesSummary],
+      ['Stage 2 Creator Due', shouldRun && overnightStages.stage2_creator_sync ? (stage2HasDue ? 'Yes' : 'No (0 due)') : 'Skipped']
     ];
+    if (aimdIdleResetCount > 0) rows.push(['Idle AIMD Reset (>=6h)', `${aimdIdleResetCount} cookie(s) -> 2.0 RPS`]);
     if (!shouldRun && existing) {
       rows.push(['Prior Claim Origin', sanitizeSummaryCell(existing.trigger_origin || 'unknown')]);
       rows.push(['Prior Claim Run ID', sanitizeSummaryCell(existing.github_run_id || 'n/a')]);
@@ -186,7 +272,7 @@ export async function runOvernightPreflight({ sql, env = process.env, nowMs = Da
   if (shouldRun) {
     console.log(
       `[overnight-preflight] Guard claimed for ${ctx.utcDate} ` +
-      `(origin=${ctx.triggerOrigin}, scope=${ctx.workspaceScope}, scheduled=${ctx.scheduledForUtc || 'manual'}).`
+      `(origin=${ctx.triggerOrigin}, scope=${ctx.workspaceScope}, scheduled=${ctx.scheduledForUtc || 'manual'}, stage2_has_due=${stage2HasDue}).`
     );
   } else {
     console.log(
@@ -205,6 +291,9 @@ export async function runOvernightPreflight({ sql, env = process.env, nowMs = Da
     workspace_scope: ctx.workspaceScope,
     github_run_id: ctx.githubRunId,
     overnight_stages: overnightStages,
+    stage2_has_due: stage2HasDue,
+    aimd_idle_reset_count: aimdIdleResetCount,
+    wake_shield_armed: wakeShieldArmed,
     claim,
     heartbeat
   };

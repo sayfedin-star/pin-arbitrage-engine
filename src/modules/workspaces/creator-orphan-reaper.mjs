@@ -36,7 +36,6 @@ async function deleteOrphanedCreatorProfilesTx(tx, orphanIds) {
   await tx`DELETE FROM competitor_board_pins WHERE competitor_id = ANY(${cleanIds}::int[]);`;
   await tx`DELETE FROM competitor_boards WHERE competitor_id = ANY(${cleanIds}::int[]);`;
   await tx`DELETE FROM competitor_history_snapshots WHERE competitor_id = ANY(${cleanIds}::int[]);`;
-  await tx`DELETE FROM competitor_seed_pins WHERE competitor_id = ANY(${cleanIds}::int[]);`;
   await tx`DELETE FROM competitor_profiles WHERE id = ANY(${cleanIds}::int[]);`;
   return cleanIds;
 }

@@ -18,7 +18,7 @@
  *   off-topic campaign creator boards into unscoped topic studios (Domains, Pulse, Keywords, Taxonomy).
  * - `includeCrawledGraphSeeds` (default `false`): admits crawled `campaign_pin_graph_seeds` on `/pin/:id`.
  * - `includePassiveDiscoveryFallback` (default `false`): Tier-2 passive-discovery fallback STRICTLY
- *   restricted to `/pin/:id` (`candidate_graph_nodes`, `competitor_seed_pins`, passive creator/SERP rows).
+ *   restricted to `/pin/:id` (`candidate_graph_nodes`, passive creator/SERP rows).
  */
 
 import { assertSafeTableAlias, makeRawSqlFragment as rawVelocitySql } from '../../lib/sql-guards.mjs';
@@ -237,11 +237,6 @@ export function buildWorkspacePinAdmissionAnchorsCteSql(
 
   const passiveFallbackBranchSql = includePassiveDiscoveryFallback
     ? sql`
-        UNION ALL
-        SELECT csp_va.pin_id, csp_va.created_at AS anchor_ts
-        FROM public.competitor_seed_pins csp_va
-        WHERE csp_va.workspace_id = ${safeWid}
-          AND csp_va.pin_id IN (SELECT pin_id FROM _tp)
         UNION ALL
         SELECT
           cgn_va.candidate_pin_id AS pin_id,

@@ -14,6 +14,7 @@ import {
   buildPoolCookieSource, toAuthTsMs, toAuthIsoOrNull, fetchPoolHealthRowsSql, fetchSingleCookieHealthSql,
   persistVaultCookieExpiredSql, persistVaultCookieValidSql, refreshVaultCookieCheckedAtSql, flushAuthTelemetryDelta, casUpdateCookieAimdSql
 } from './auth-session-sql.mjs';
+import { normalizeAuthLane } from './auth-lane-telemetry-sql.mjs';
 import {
   DEFAULT_GUARD_TTL_MS, DEFAULT_VALID_REFRESH_INTERVAL_MS, initCookieSlotState, buildStandaloneCookieSlot,
   snapshotCookieSlotState, evaluateCookieBeforeRequest, applyCookieRequestSentTransition, applyCookieSuccessTransition,
@@ -36,15 +37,17 @@ const DEFAULT_MAX_COOLDOWN_WAIT_MS = 125_000;
  */
 export function createCookiePoolSession(sqlOrOpts = null, workspaceIdArg = null, optsArg = {}) {
   const isObjArg = Boolean(sqlOrOpts && typeof sqlOrOpts === 'object' && typeof sqlOrOpts !== 'function');
-  const cfg = isObjArg ? sqlOrOpts : { ...(optsArg || {}), sql: sqlOrOpts, workspaceId: workspaceIdArg };
+  const isSecondObj = !isObjArg && Boolean(workspaceIdArg && typeof workspaceIdArg === 'object' && !Array.isArray(workspaceIdArg));
+  const cfg = isObjArg ? sqlOrOpts : (isSecondObj ? { ...workspaceIdArg, sql: sqlOrOpts } : { ...(optsArg || {}), sql: sqlOrOpts, workspaceId: workspaceIdArg });
   const {
-    sql = null, workspaceId = null, cookies = undefined, shardIndex = 0,
+    sql = null, workspaceId = null, cookies = undefined, shardIndex = 0, authLane = null,
     guardTtlMs = DEFAULT_GUARD_TTL_MS, validRefreshIntervalMs = DEFAULT_VALID_REFRESH_INTERVAL_MS,
     sleepImpl = null, fleetPacing = null, nowFn = null, randomFn = null,
     authCircuitBreaker = globalPinterestAuthCircuitBreaker, checkSharedGuard = true, standalone = false
   } = cfg;
 
   const wid = parseStrictPositiveInt(workspaceId);
+  const resolvedAuthLane = normalizeAuthLane(authLane);
   const cleanShard = Math.max(0, Math.floor(Number(shardIndex) || 0));
   const rawTtl = Number(guardTtlMs);
   const safeTtlMs = (guardTtlMs === undefined || guardTtlMs === null || !Number.isFinite(rawTtl)) ? DEFAULT_GUARD_TTL_MS : Math.max(0, rawTtl);
@@ -143,7 +146,9 @@ export function createCookiePoolSession(sqlOrOpts = null, workspaceIdArg = null,
       s.lastFlushAt = now;
     }
     lastFlushAt = now;
-    return (!wid || typeof sql !== 'function' || byCookieId.size === 0) ? 0 : flushAuthTelemetryDelta(sql, wid, { byCookieId });
+    return (!wid || typeof sql !== 'function' || byCookieId.size === 0)
+      ? 0
+      : flushAuthTelemetryDelta(sql, wid, { byCookieId, ...(resolvedAuthLane ? { authLane: resolvedAuthLane } : {}), ...(hasCustomNowFn ? { nowMs: now } : {}) });
   };
 
   const syncFromDb = async ({ force = false, nowMs = undefined } = {}) => {
@@ -253,8 +258,16 @@ export function createCookiePoolSession(sqlOrOpts = null, workspaceIdArg = null,
         const res = applyCookieSuccessTransition(slot, { nowMs: now, lastFlushAt: slot._standalone ? slot.lastFlushAt : lastFlushAt, canPersistValid: Boolean(cid), trackTelemetry: canTrackTelemetry && !skipTelemetry, validRefreshIntervalMs: safeValidRefreshMs });
         if (res.shouldPersistValid) await persistVaultCookieValidSql(sql, wid, cid);
         else if (res.shouldRefreshValid) recordCookieValidRefreshResult(slot, res.prevValidRefreshAtMs, await refreshVaultCookieCheckedAtSql(sql, wid, cid), { syncDbCheckedAt: !hasCustomNowFn && nowMs === undefined });
-        const aimdProp = evaluateAimdSuccessProposal(slot, { latencyMs, softBlockStrikes: pacer.getSoftBlockStrikes(slot.id) });
-        if (aimdProp.shouldCas) await persistAimdCas(slot, aimdProp, { nowMs: now, reason: aimdProp.reason });
+        let latTriggered = false;
+        if (!skipTelemetry && latencyMs !== undefined) {
+          const lat = recordSlotLatencyAndCheckStepDown(slot, latencyMs);
+          if (lat.stepDownProposal) { await persistAimdCas(slot, lat.stepDownProposal, { nowMs: now, reason: lat.stepDownProposal.reason }); latTriggered = true; }
+          else if (lat.latencyStepDownTriggered) latTriggered = true;
+        }
+        if (!latTriggered) {
+          const aimdProp = evaluateAimdSuccessProposal(slot, { softBlockStrikes: pacer.getSoftBlockStrikes(slot.id) });
+          if (aimdProp.shouldCas) await persistAimdCas(slot, aimdProp, { nowMs: now, reason: aimdProp.reason });
+        }
         if (res.shouldFlushTelemetry) await flushTelemetry();
       },
       async onAuthFailure({ status, nowMs = undefined } = {}) {
@@ -361,7 +374,7 @@ export function createCookiePoolSession(sqlOrOpts = null, workspaceIdArg = null,
   };
 
   return {
-    workspaceId: wid, shardIndex: cleanShard,
+    workspaceId: wid, shardIndex: cleanShard, authLane: resolvedAuthLane,
     get size() { return slots.length; },
     get cumulativeCooldownWaitMs() { return cooldownCoordinator.cumulativeWaitMs; },
     hasEligibleSlot: () => slots.some((s) => s.isEnabled && !s.expired && !s.degraded),

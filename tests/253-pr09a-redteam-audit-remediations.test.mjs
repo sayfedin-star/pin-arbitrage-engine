@@ -173,10 +173,10 @@ describe('253.1 [P0-1] End-to-End Stage-0 -> GHA Env -> keyword-velocity-crawler
 });
 
 describe('253.2 [P0-2] Related Pins Multi-WS Anti-IP-Churn Affinity & Personalized vs guest_only_discovery', () => {
-  it('ignores Discovery-only guest_only_discovery on seo_pure, uncaps personalized ZERO_COOKIE, and bounds WS1 to <=2/20 crawl shards', async () => {
+  it('ignores Discovery-only guest_only_discovery on personalized, uncaps seo_pure ZERO_COOKIE, and bounds WS1 to <=2/20 crawl shards', async () => {
     const encWs1 = encryptSecret(RAW_CK_1, { aad: buildWorkspaceCookieAad(1), env: { COOKIE_ENCRYPTION_KEY: KEY_HEX } });
     const encWs2 = encryptSecret(RAW_CK_2, { aad: buildWorkspaceCookieAad(2), env: { COOKIE_ENCRYPTION_KEY: KEY_HEX } });
-    const makeRelatedSql = ({ ws1Engine = 'seo_pure', ws1GuestOnlyDisc = true, manifestStore = new Map() } = {}) => createMockSql((q, vals) => {
+    const makeRelatedSql = ({ ws1Engine = 'personalized', ws1GuestOnlyDisc = true, manifestStore = new Map() } = {}) => createMockSql((q, vals) => {
       if (/INSERT\s+INTO\s+trends_cache/i.test(q)) {
         const rawP = vals[2]?.value ?? vals[2];
         manifestStore.set(String(vals[1]), typeof rawP === 'string' ? JSON.parse(rawP) : rawP);
@@ -208,17 +208,17 @@ describe('253.2 [P0-2] Related Pins Multi-WS Anti-IP-Churn Affinity & Personaliz
       return [];
     });
 
-    // 1. WS1 (1 cookie, guest_only_discovery=true, seo_pure) MUST cap to 2 (never 20); personalized uncaps to 20
+    // 1. PR-12 Option A: WS1 (1 cookie, guest_only_discovery=true, personalized) MUST cap to 2 (never 20); seo_pure (ZERO_COOKIE) uncaps to 20
     const ws1Seeds25 = Array.from({ length: 25 }, (_, i) => ({ pin_id: String(710000000000 + i), workspace_id: 1 }));
     await withPatchedEnv({ COOKIE_ENCRYPTION_KEY: KEY_HEX }, async () => {
-      const seoCap = await resolveRelatedCrawlCookieCap(makeRelatedSql({ ws1Engine: 'seo_pure', ws1GuestOnlyDisc: true }), {
+      const seoCap = await resolveRelatedCrawlCookieCap(makeRelatedSql({ ws1Engine: 'seo_pure', ws1GuestOnlyDisc: false }), {
         plannedMax: 20, workspaceFilterId: 1, seeds: ws1Seeds25
       });
-      const persCap = await resolveRelatedCrawlCookieCap(makeRelatedSql({ ws1Engine: 'personalized', ws1GuestOnlyDisc: false }), {
+      const persCap = await resolveRelatedCrawlCookieCap(makeRelatedSql({ ws1Engine: 'personalized', ws1GuestOnlyDisc: true }), {
         plannedMax: 20, workspaceFilterId: 1, seeds: ws1Seeds25
       });
-      assert.equal(seoCap, 2, 'seo_pure with guest_only_discovery=true must stay capped at 2 for K=1');
-      assert.equal(persCap, 20, 'personalized (ZERO_COOKIE) must uncap to 20');
+      assert.equal(seoCap, 20, 'seo_pure (ZERO_COOKIE) must uncap to 20');
+      assert.equal(persCap, 2, 'personalized with guest_only_discovery=true must stay capped at 2 for K=1');
     });
 
     // 2. Multi-WS plan-crawl (20 shards) + 20 --job=crawl shards with MANIFEST_KEY: 84/84 unique seeds, strictly <=2 shards touch WS1
@@ -366,7 +366,7 @@ describe('253.4 [P1-2] Live summary.min_target_rps Auto Adaptive Scaling on Sing
   it('ramps K=1 from 2->4 on queue>200 & min_target_rps>=3.0 and steps K=2 down from 8->6 on min_target_rps<1.25', async () => {
     const enc = encryptSecret(RAW_CK_1, { aad: buildWorkspaceCookieAad(1), env: { COOKIE_ENCRYPTION_KEY: KEY_HEX } });
     const mkSql = ({ cookies, rps }) => createMockSql((q) => {
-      if (/FROM\s+workspace_settings/i.test(q)) return [{ workspace_id: 1, guest_only_discovery: false, auth_max_concurrent_shards_per_cookie: null, pin_graph_rules: { engine_mode: 'seo_pure' } }];
+      if (/FROM\s+workspace_settings/i.test(q)) return [{ workspace_id: 1, guest_only_discovery: false, auth_max_concurrent_shards_per_cookie: null, pin_graph_rules: { engine_mode: 'personalized' } }];
       if (/FROM\s+workspace_cookie_pool/i.test(q)) {
         return Array.from({ length: cookies }, (_, i) => ({
           id: i + 1, workspace_id: 1, is_enabled: true, cookie_health: 'valid', cookie_enc: enc, aimd_target_rps: rps

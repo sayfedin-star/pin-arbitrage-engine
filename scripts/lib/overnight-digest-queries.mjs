@@ -8,16 +8,22 @@
  *   4. PG16 database & top-10 public base table sizes + delta vs latest prior overnight digest
  */
 
+import { jsonbParam } from '../../src/db/client.mjs';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { liveMasterPinPredicateSql } from '../../src/lib/live-pin-sql.mjs';
 import { parseJsonObject, roundTo } from '../../src/utils.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
-import { readLatestPreviousOvernightDigest } from '../../src/modules/overnight/overnight-state-store.mjs';
+import {
+  OVERNIGHT_STATE_CACHE_KIND,
+  readLatestPreviousOvernightDigest
+} from '../../src/modules/overnight/overnight-state-store.mjs';
 import { collectPhase1AAuthTelemetry } from './overnight-digest-phase1a-sql.mjs';
 
 export { collectPhase1AAuthTelemetry };
 
 const VALID_STAGE_RESULTS = new Set(['success', 'failure', 'cancelled', 'skipped']);
+const WAKE_SHIELD_STATE_KEY = 'wake_shield_state';
+const WAKE_SHIELD_STATE_TTL_MS = 365 * 86_400_000;
 
 function normalizeStageResult(raw) {
   const clean = String(raw ?? '').trim().toLowerCase();
@@ -52,36 +58,24 @@ function parseExplicitBoolOrNull(val) {
 }
 
 export async function collectPhase1BTelemetry(sql, { utcDate, workspaceId, env, warnings }) {
-  const s1Result = normalizeStageResult(env?.STAGE1_RESULT);
-  const s1p2Result = normalizeStageResult(env?.STAGE1P2_RESULT);
-  const s1p3Result = normalizeStageResult(env?.STAGE1P3_RESULT);
-  const stage1NeedsResumeExplicit = parseExplicitBoolOrNull(env?.STAGE1_NEEDS_RESUME);
-  const stage1p2NeedsResumeExplicit = parseExplicitBoolOrNull(env?.STAGE1P2_NEEDS_RESUME);
-  const stage1p3NeedsResumeExplicit = parseExplicitBoolOrNull(env?.STAGE1P3_NEEDS_RESUME);
-  const stage1NeedsResume = stage1NeedsResumeExplicit === true;
-  const stage1p2NeedsResume = stage1p2NeedsResumeExplicit === true;
-  const stage1p3NeedsResume = stage1p3NeedsResumeExplicit === true;
-  const s1p3Ran = s1p3Result === 'success' || s1p3Result === 'failure';
-  const s1p2Ran = s1p2Result === 'success' || s1p2Result === 'failure';
-  const s1Ran = s1Result === 'success' || s1Result === 'failure';
-  const terminalNeedsResumeExplicit = s1p3Ran
-    ? stage1p3NeedsResumeExplicit
-    : (s1p2Ran ? stage1p2NeedsResumeExplicit : (s1Ran ? stage1NeedsResumeExplicit : null));
+  const stagePasses = [
+    { result: normalizeStageResult(env?.STAGE1_RESULT), needsResume: parseExplicitBoolOrNull(env?.STAGE1_NEEDS_RESUME), remDue: parseExplicitNonNegIntOrNull(env?.STAGE1_REMAINING_DUE) },
+    { result: normalizeStageResult(env?.STAGE1A_P2_RESULT), needsResume: parseExplicitBoolOrNull(env?.STAGE1A_P2_NEEDS_RESUME), remDue: parseExplicitNonNegIntOrNull(env?.STAGE1A_P2_REMAINING_DUE) },
+    { result: normalizeStageResult(env?.STAGE1A_P3_RESULT), needsResume: parseExplicitBoolOrNull(env?.STAGE1A_P3_NEEDS_RESUME), remDue: parseExplicitNonNegIntOrNull(env?.STAGE1A_P3_REMAINING_DUE) },
+    { result: normalizeStageResult(env?.STAGE1P2_RESULT), needsResume: parseExplicitBoolOrNull(env?.STAGE1P2_NEEDS_RESUME), remDue: parseExplicitNonNegIntOrNull(env?.STAGE1P2_REMAINING_DUE) },
+    { result: normalizeStageResult(env?.STAGE1P3_RESULT), needsResume: parseExplicitBoolOrNull(env?.STAGE1P3_NEEDS_RESUME), remDue: parseExplicitNonNegIntOrNull(env?.STAGE1P3_REMAINING_DUE) }
+  ];
+  const executedPasses = stagePasses.filter((p) => p.result === 'success' || p.result === 'failure');
+  const terminalPass = executedPasses.length > 0 ? executedPasses[executedPasses.length - 1] : null;
+  const terminalNeedsResumeExplicit = terminalPass ? terminalPass.needsResume : null;
   const terminalNeedsResume = terminalNeedsResumeExplicit === true;
-  const terminalEnvRemainingDue = s1p3Ran
-    ? parseExplicitNonNegIntOrNull(env?.STAGE1P3_REMAINING_DUE)
-    : (s1p2Ran
-      ? parseExplicitNonNegIntOrNull(env?.STAGE1P2_REMAINING_DUE)
-      : parseExplicitNonNegIntOrNull(env?.STAGE1_REMAINING_DUE));
-  const terminalPassResult = s1p3Ran ? s1p3Result : (s1p2Ran ? s1p2Result : s1Result);
-  const expectedPassCount = s1p3Ran ? 3 : (s1p2Ran ? 2 : 1);
+  const terminalEnvRemainingDue = [...executedPasses].reverse().find((p) => p.remDue !== null)?.remDue ?? stagePasses[0].remDue;
+  const terminalPassResult = terminalPass ? terminalPass.result : stagePasses[0].result;
+  const expectedPassCount = Math.max(1, executedPasses.length);
+  const anyResumePassRan = stagePasses.slice(1).some((p) => p.result === 'success' || p.result === 'failure');
+  const anyResumePassCancelled = stagePasses.slice(1).some((p) => p.result === 'cancelled');
   const terminalResumePassConfirmedZero = Boolean(
-    (s1p3Ran || s1p2Ran) &&
-    s1p3Result !== 'cancelled' &&
-    s1p2Result !== 'cancelled' &&
-    terminalPassResult === 'success' &&
-    terminalNeedsResumeExplicit === false &&
-    terminalEnvRemainingDue === 0
+    anyResumePassRan && !anyResumePassCancelled && terminalPassResult === 'success' && terminalNeedsResumeExplicit === false && terminalEnvRemainingDue === 0
   );
 
   const base = {
@@ -90,8 +84,12 @@ export async function collectPhase1BTelemetry(sql, { utcDate, workspaceId, env, 
     soft_wall_clock_hit: false, pidgets_deferred: 0,
     latest_stamped_stubs: 0, total_stamped_stubs: 0,
     latest_same_day_attempt_skipped: 0, total_same_day_attempt_skipped: 0,
-    stage1_needs_resume: stage1NeedsResume, stage1p2_needs_resume: stage1p2NeedsResume,
-    stage1p3_needs_resume: stage1p3NeedsResume, terminal_needs_resume: terminalNeedsResume
+    stage1_needs_resume: stagePasses[0].needsResume === true,
+    stage1a_p2_needs_resume: stagePasses[1].needsResume === true,
+    stage1a_p3_needs_resume: stagePasses[2].needsResume === true,
+    stage1p2_needs_resume: stagePasses[3].needsResume === true,
+    stage1p3_needs_resume: stagePasses[4].needsResume === true,
+    terminal_needs_resume: terminalNeedsResume
   };
   if (typeof sql !== 'function') {
     base.pidgets_deferred = toNonNegInt(env?.STAGE1_PIDGETS_DEFERRED);
@@ -186,7 +184,8 @@ export async function collectPhase1BTelemetry(sql, { utcDate, workspaceId, env, 
 export async function collectCookiePoolTelemetry(sql, { utcDate, workspaceId, warnings }) {
   const base = {
     total_cookies: 0, enabled_cookies: 0, healthy_count: 0,
-    cooldown_count: 0, expired_count: 0, total_daily_requests: 0, max_cookie_daily_requests: 0
+    cooldown_count: 0, expired_count: 0, total_daily_requests: 0, max_cookie_daily_requests: 0,
+    aimd_floor_latched_count: 0, min_aimd_target_rps: null
   };
   if (typeof sql !== 'function') return base;
   try {
@@ -204,12 +203,25 @@ export async function collectCookiePoolTelemetry(sql, { utcDate, workspaceId, wa
         )::int AS cooldown_count,
         COUNT(*) FILTER (WHERE cookie_health IN ('expired', 'decrypt_failed'))::int AS expired_count,
         COALESCE(SUM(CASE WHEN auth_daily_date = ${utcDate}::date THEN GREATEST(0, COALESCE(auth_daily_requests, 0)) ELSE 0 END), 0)::bigint AS total_daily_requests,
-        COALESCE(MAX(CASE WHEN auth_daily_date = ${utcDate}::date THEN GREATEST(0, COALESCE(auth_daily_requests, 0)) ELSE 0 END), 0)::int AS max_cookie_daily_requests
+        COALESCE(MAX(CASE WHEN auth_daily_date = ${utcDate}::date THEN GREATEST(0, COALESCE(auth_daily_requests, 0)) ELSE 0 END), 0)::int AS max_cookie_daily_requests,
+        COUNT(*) FILTER (
+          WHERE is_enabled = TRUE
+            AND cookie_health IN ('valid', 'untested')
+            AND aimd_target_rps <= 0.5
+            AND backoff_strike_count = 0
+        )::int AS aimd_floor_latched_count,
+        MIN(aimd_target_rps) FILTER (
+          WHERE is_enabled = TRUE AND cookie_health IN ('valid', 'untested')
+        )::double precision AS min_aimd_target_rps
       FROM public.workspace_cookie_pool
       WHERE (${workspaceId}::int IS NULL OR workspace_id = ${workspaceId}::int);
     `;
     const row = Array.isArray(rows) ? rows[0] : null;
     if (!row) return base;
+    const rawMinRps = row.min_aimd_target_rps;
+    const minAimdTargetRps = (rawMinRps !== null && rawMinRps !== undefined && Number.isFinite(Number(rawMinRps)))
+      ? roundTo(Number(rawMinRps), 2)
+      : null;
     return {
       total_cookies: toNonNegInt(row.total_cookies),
       enabled_cookies: toNonNegInt(row.enabled_cookies),
@@ -217,11 +229,56 @@ export async function collectCookiePoolTelemetry(sql, { utcDate, workspaceId, wa
       cooldown_count: toNonNegInt(row.cooldown_count),
       expired_count: toNonNegInt(row.expired_count),
       total_daily_requests: toSafeBigIntNumber(row.total_daily_requests),
-      max_cookie_daily_requests: toNonNegInt(row.max_cookie_daily_requests)
+      max_cookie_daily_requests: toNonNegInt(row.max_cookie_daily_requests),
+      aimd_floor_latched_count: toNonNegInt(row.aimd_floor_latched_count),
+      min_aimd_target_rps: minAimdTargetRps
     };
   } catch (err) {
     if (isFatalPgSqlError(err)) throw err;
     warnings.push(`cookie_pool_telemetry: ${redactSecrets(err?.message || String(err)).slice(0, 180)}`);
+    return base;
+  }
+}
+
+export async function collectWakeShieldState(sql, { utcDate, triggerOrigin = 'manual', nowMs = Date.now(), warnings = [] } = {}) {
+  const base = { armed: false, last_fired_utc_date: null, last_fired_at: null, consecutive_misses: 0, last_miss_utc_date: null };
+  if (typeof sql !== 'function') return base;
+  const effNowMs = Number.isFinite(Number(nowMs)) && Number(nowMs) > 0 ? Math.floor(Number(nowMs)) : Date.now();
+  const nowIso = new Date(effNowMs).toISOString();
+  try {
+    const rows = await sql`
+      SELECT payload FROM public.trends_cache
+      WHERE cache_kind = ${OVERNIGHT_STATE_CACHE_KIND} AND country = 'US'
+        AND filter_key = ${WAKE_SHIELD_STATE_KEY} AND expires_at > ${nowIso}::timestamptz
+      LIMIT 1;
+    `;
+    const payload = parseJsonObject(rows?.[0]?.payload, { fallback: null });
+    if (!payload || payload.armed !== true) return base;
+    const normDate = (v) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, 10) : null);
+    const lastFiredUtcDate = normDate(payload.last_fired_utc_date);
+    const lastFiredAt = typeof payload.last_fired_at === 'string' && payload.last_fired_at.trim() ? payload.last_fired_at.trim() : null;
+    let consecutiveMisses = toNonNegInt(payload.consecutive_misses);
+    let lastMissUtcDate = normDate(payload.last_miss_utc_date);
+    const cleanOrigin = String(triggerOrigin || '').trim().toLowerCase();
+    const cleanUtcDate = /^\d{4}-\d{2}-\d{2}$/.test(String(utcDate || '').trim()) ? String(utcDate).trim() : nowIso.slice(0, 10);
+    if (cleanOrigin === 'github_schedule' && lastMissUtcDate !== cleanUtcDate) {
+      consecutiveMisses += 1;
+      lastMissUtcDate = cleanUtcDate;
+      const nextPayload = {
+        armed: true, last_fired_utc_date: lastFiredUtcDate, last_fired_at: lastFiredAt,
+        consecutive_misses: consecutiveMisses, last_miss_utc_date: lastMissUtcDate
+      };
+      const expiresAtIso = new Date(effNowMs + WAKE_SHIELD_STATE_TTL_MS).toISOString();
+      await sql`
+        UPDATE public.trends_cache
+        SET payload = ${jsonbParam(sql, nextPayload)}, expires_at = ${expiresAtIso}::timestamptz, updated_at = ${nowIso}::timestamptz
+        WHERE cache_kind = ${OVERNIGHT_STATE_CACHE_KIND} AND country = 'US' AND filter_key = ${WAKE_SHIELD_STATE_KEY};
+      `;
+    }
+    return { armed: true, last_fired_utc_date: lastFiredUtcDate, last_fired_at: lastFiredAt, consecutive_misses: consecutiveMisses, last_miss_utc_date: lastMissUtcDate };
+  } catch (err) {
+    if (isFatalPgSqlError(err)) throw err;
+    warnings.push(`wake_shield_state: ${redactSecrets(err?.message || String(err)).slice(0, 180)}`);
     return base;
   }
 }

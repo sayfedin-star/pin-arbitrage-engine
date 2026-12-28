@@ -152,7 +152,7 @@ describe('181.2 Stage 0 Cold-Start (serp ∩ velocity, wk.last_crawled_at IS NUL
       sql: ws2Sql,
       env: { WORKSPACE_ID: '2', TRIGGER_SOURCE: 'interactive', ENABLE_SERP_HARVEST: 'true' }
     });
-    assert.deepEqual([ws2Out.phase1aTaskCount, ws2Out.phase1bTaskCount], [3, 10]);
+    assert.deepEqual([ws2Out.phase1aTaskCount, ws2Out.phase1bTaskCount], [3, 20]);
     const ws2SerpQ = ws2Sql.calls.find((c) => /effective_serp_top_n/i.test(c.sql))?.sql || '';
     assert.match(ws2SerpQ, /wk\.last_crawled_at\s+IS\s+NULL/i);
     assert.equal(/tk\.last_crawled_at/i.test(ws2SerpQ), false);
@@ -397,7 +397,7 @@ describe('181.4 Stage 2/3/4/5/Related Sizing, Target #2 (0 ANALYZE), Target #6 (
       assert.deepEqual([cfgCanonical.hasExplicitKeywordIdsEnv, cfgCanonical.hasExplicitAllKeywordIdsEnv], [true, true]);
     });
 
-    // Related Pins plan-enrich divisor-of-20 snapping across fanout (6->5), interactive (12->10), overnight_tail (20->20)
+    // Related Pins plan-enrich divisor-of-20 snapping across fanout (6->5), interactive (20->20), overnight_tail (20->20)
     const runPlanEnrich = (candCount, triggerSource) => withPatchedEnv({
       WORKSPACE_ID: '1', FOLDER_ID: '', GITHUB_OUTPUT: '', TRIGGER_SOURCE: triggerSource,
       TARGET_PIN_ID: '100000000001,100000000002'
@@ -416,7 +416,7 @@ describe('181.4 Stage 2/3/4/5/Related Sizing, Target #2 (0 ANALYZE), Target #6 (
       (await runPlanEnrich(15000, 'fanout')).enrichShardCount,
       (await runPlanEnrich(15000, 'interactive')).enrichShardCount,
       (await runPlanEnrich(15000, 'overnight_tail')).enrichShardCount
-    ], [1, 4, 5, 10, 20]);
+    ], [1, 4, 5, 20, 20]);
 
     // Target #7: per-seed default 80 and shared shard-level { remaining: 400 } ceiling across 6 seeds
     const makeCandidates = (prefix, count) => Array.from({ length: count }, (_, i) => ({

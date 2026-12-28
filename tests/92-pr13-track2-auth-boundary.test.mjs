@@ -7,7 +7,7 @@
  * 2. Strict HTTP 403 FORBIDDEN machine-only lockdown on:
  *    - `POST /api/cache/post-crawl-fanout`
  *    - `POST /api/newborn/scheduled-rehunt/trigger`
- *    - `POST /api/watchlist/pins/scheduled-related/trigger`
+ *    plus HTTP 404 confirmation for retired `POST /api/watchlist/pins/scheduled-related/trigger`,
  *    covering direct sessions (with valid CSRF), edge-proxied browser requests with
  *    injected `x-api-key` / Bearer token, dev-bypass rejection, and clean machine execution.
  * 3. Strict 1-to-1 workflow-choice parity for `newborn-hunter.yml`
@@ -58,11 +58,6 @@ const MACHINE_ONLY_ENDPOINTS = [
   {
     name: 'scheduled-rehunt-trigger',
     path: '/api/newborn/scheduled-rehunt/trigger',
-    payload: { workspace_id: 'all', dry_run: true }
-  },
-  {
-    name: 'scheduled-related-trigger',
-    path: '/api/watchlist/pins/scheduled-related/trigger',
     payload: { workspace_id: 'all', dry_run: true }
   }
 ];
@@ -197,7 +192,7 @@ describe('92. PR #13 Track 2 — Origin Browser-Session Trust Boundary & Workflo
     );
   });
 
-  it('2. rejects all browser-session signals with HTTP 403 FORBIDDEN on post-crawl fanout and both scheduled fleet triggers', async () => {
+  it('2. rejects all browser-session signals with HTTP 403 FORBIDDEN on post-crawl fanout & scheduled rehunt, and returns 404 for retired watchlist scheduled-related trigger', async () => {
     _resetLoginRateLimiterForTest();
     _resetFanoutBurstWindowForTest();
     _resetCacheEpochsForTest();
@@ -303,6 +298,17 @@ describe('92. PR #13 Track 2 — Origin Browser-Session Trust Boundary & Workflo
               assert.equal(countDomainSqlCalls(sql), domainCallsBefore, `${endpoint.name} [${bc.label}] must execute 0 domain SQL queries`);
             }
           }
+
+          // Retired POST /api/watchlist/pins/scheduled-related/trigger must return 404 for both browser and API-key callers
+          for (const hdrs of [browserCases[0].headers, { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' }]) {
+            const retiredRes = await app.inject({
+              method: 'POST',
+              url: '/api/watchlist/pins/scheduled-related/trigger',
+              headers: hdrs,
+              payload: { workspace_id: 'all', dry_run: true }
+            });
+            assert.equal(retiredRes.statusCode, 404, 'Retired scheduled-related trigger must return 404');
+          }
         }
       );
       assert.equal(outboundCalls, 0, 'Rejected browser-session requests must trigger 0 outbound HTTP calls');
@@ -334,7 +340,7 @@ describe('92. PR #13 Track 2 — Origin Browser-Session Trust Boundary & Workflo
     }
   });
 
-  it('3. preserves uninterrupted machine API-key execution (direct, edge api_key, and Bearer) on all 3 endpoints', async () => {
+  it('3. preserves uninterrupted machine API-key execution (direct, edge api_key, and Bearer) on both live machine-only endpoints', async () => {
     _resetFanoutBurstWindowForTest();
     _resetCacheEpochsForTest();
 

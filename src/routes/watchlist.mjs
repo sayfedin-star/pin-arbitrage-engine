@@ -29,7 +29,6 @@ import { ensureWatchlistCompetitorProfileRow } from '../modules/workspaces/watch
 import { WATCHLIST_GET_200_SCHEMA } from './schemas/hot-responses.mjs';
 import { buildOkResponseSchema } from './schemas/shared-primitives.mjs';
 import { normalizeExternalDomain } from '../domain/pin-intelligence-domain.mjs';
-import { registerWatchlistRelatedRoutes } from './watchlist-related-routes.mjs';
 import { schedulePostCrawlFanout } from '../modules/fanout/post-crawl-fanout.mjs';
 import { getSqlInstanceTag, isBypassCacheQuery } from './route-helpers.mjs';
 import { boundPageParam, boundOffsetParam } from './route-bounds-helpers.mjs';
@@ -281,7 +280,4 @@ export async function watchlistRoutesPlugin(app) {
       return jsonResponse({ success: true, accepted: true, queued: true, execution_mode: 'direct', crawl_mode: 'full_sweep', is_paused: Boolean(row.is_paused), username, message: 'Creator full sweep queued in background.' }, 202, -1);
     } catch (err) { return await errJson(err, 500, { env, reply }); }
   });
-
-  // 5. Watchlist Pins Related Extraction (+2 routes: extract-related & scheduled-related/trigger)
-  registerWatchlistRelatedRoutes(app);
 }

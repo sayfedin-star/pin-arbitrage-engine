@@ -127,7 +127,6 @@ export async function apiRoutesPlugin(app, options = {}) {
     const isProxyGet = isPinterestOutboundProxyGet(method, pathname);
     const isCrawlerEndpoint =
       (NEWBORN_CRAWLER_PATHS.has(pathname) && !FLEET_ROUTABLE_NEWBORN_PATHS.has(pathname)) ||
-      /^\/api\/pins\/[^/]+\/related-pins\/hydrate$/.test(pathname) ||
       isProxyGet;
 
     if (isCrawlerEndpoint && (isMutatingMethod || isProxyGet)) {

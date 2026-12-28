@@ -253,8 +253,8 @@ describe('166.2 [P1-3] Dedup-Before-Cap Ordering & Overnight Stage 7 Cap Deferra
         workspaceId: 1, source: 'overnight_tail', triggerSource: 'overnight_tail', env: GH_ENV, nowMs
       });
       assert.deepEqual(
-        [tailRes.ok, tailRes.stage, tailRes.handoff_to_related_pins, tailRes.related_pins.deferred, ghCalls],
-        [true, 'newborn_rehunt_active', false, true, 0]
+        [tailRes.ok, tailRes.stage, tailRes.reason, tailRes.dispatched_count, tailRes.error_count, ghCalls],
+        [true, 'newborn_rehunt_active', 'newborn_rehunt_active', 0, 0, 0]
       );
     });
   });
@@ -363,6 +363,7 @@ describe('166.4 [P2-1] Canonical folder_id Cooldown Scope & SHA-256 Overflow Key
       if (/FROM workspace_settings/i.test(q)) return [{ workspace_id: 1, execution_mode: 'fleet', pin_graph_rules: { max_pages: 10 } }];
       if (/FROM keyword_folders/i.test(q)) return [{ id: Number(vals[0] || 10), workspace_id: 1, name: `Camp ${vals[0]}` }];
       if (/FROM universal_master_pins/i.test(q)) return [{ pin_id: '900000000001', title: 'Seed Pin' }];
+      if (/INSERT INTO cluster_seeds/i.test(q)) return [{ pin_id: '900000000001' }];
       return [];
     });
 
@@ -374,8 +375,8 @@ describe('166.4 [P2-1] Canonical folder_id Cooldown Scope & SHA-256 Overflow Key
         // 1. Invalid folder_id variants -> HTTP 400 BEFORE cooldown (0 GH calls)
         for (const badFolder of ['abc', 0, -5, 1.5, true, '   ', '10\n2']) {
           const rBad = await app.inject({
-            method: 'POST', url: '/api/pins/900000000001/related-pins/crawl',
-            headers: makeWsHeaders(1), payload: { folder_id: badFolder }
+            method: 'POST', url: '/api/related-pins/extract',
+            headers: makeWsHeaders(1), payload: { pin_ids: ['900000000001'], folder_id: badFolder }
           });
           assert.equal(rBad.statusCode, 400, `Invalid folder_id ${JSON.stringify(badFolder)} must return 400: ${rBad.body}`);
         }
@@ -383,16 +384,16 @@ describe('166.4 [P2-1] Canonical folder_id Cooldown Scope & SHA-256 Overflow Key
 
         // 2. Canonical folder_id: 10 -> 202; immediate "010" and " 10 " -> 429 FLEET_DISPATCH_COOLDOWN (0 extra GH calls)
         const r1 = await app.inject({
-          method: 'POST', url: '/api/pins/900000000001/related-pins/crawl',
-          headers: makeWsHeaders(1), payload: { folder_id: 10 }
+          method: 'POST', url: '/api/related-pins/extract',
+          headers: makeWsHeaders(1), payload: { pin_ids: ['900000000001'], folder_id: 10 }
         });
         assert.equal(r1.statusCode, 202, r1.body);
         assert.equal(ghCalls, 1);
 
         for (const equivFolder of ['010', ' 10 ', '0010']) {
           const rDup = await app.inject({
-            method: 'POST', url: '/api/pins/900000000001/related-pins/crawl',
-            headers: makeWsHeaders(1), payload: { folder_id: equivFolder }
+            method: 'POST', url: '/api/related-pins/extract',
+            headers: makeWsHeaders(1), payload: { pin_ids: ['900000000001'], folder_id: equivFolder }
           });
           assert.equal(rDup.statusCode, 429, `Equivalent folder_id ${JSON.stringify(equivFolder)} must hit canonical cooldown 429`);
           assert.equal(rDup.json().error, 'FLEET_DISPATCH_COOLDOWN');
@@ -401,8 +402,8 @@ describe('166.4 [P2-1] Canonical folder_id Cooldown Scope & SHA-256 Overflow Key
 
         // 3. Distinct folder_id 11 -> 202 (not blocked by folder 10)
         const rOther = await app.inject({
-          method: 'POST', url: '/api/pins/900000000001/related-pins/crawl',
-          headers: makeWsHeaders(1), payload: { folder_id: 11 }
+          method: 'POST', url: '/api/related-pins/extract',
+          headers: makeWsHeaders(1), payload: { pin_ids: ['900000000001'], folder_id: 11 }
         });
         assert.equal(rOther.statusCode, 202, rOther.body);
         assert.equal(ghCalls, 2);

@@ -28,8 +28,7 @@ import {
   discoverCountsCache,
   scopedTaxonomyCache,
   crossoverCache,
-  pinDossierCache,
-  foldersListCache
+  pinDossierCache
 } from '../src/lib/cache-registry.mjs';
 import { TEST_API_KEY, createMockSql, makeTestApp, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
 import { instantiateStudioWithShell } from './helpers/ui-shell-alpine-audit.mjs';
@@ -421,7 +420,9 @@ describe('107F. Mutation Route Process-Local & Workspace Cache Invalidations (Se
       if (/INSERT INTO workspaces\b/i.test(q)) return [{ id: 3, name: 'WS3 Cache Test', slug: 'ws3-cache', icon: 'rocket', is_default: false }];
       if (/UPDATE workspaces\b/i.test(q)) return [{ id: 1, name: 'Default Renamed', slug: 'default', icon: 'briefcase', is_default: true }];
       if (/FROM keyword_folders\b/i.test(q)) return [{ id: 7, workspace_id: 1, name: 'Camp 7', serp_crawl_enabled: true, newborn_crawl_enabled: true, metadata: {} }];
-      if (/FROM workspace_settings\b/i.test(q)) return [{ workspace_id: 1, execution_mode: 'fleet', watchlist_pins_auto_related_enabled: true, watchlist_pins_related_limit: 10, pin_graph_rules: {}, extraction_targets: {} }];
+      if (/FROM workspace_settings\b/i.test(q)) return [{ workspace_id: 1, execution_mode: 'fleet', pin_graph_rules: {}, extraction_targets: {} }];
+      if (/WITH visible_links/i.test(q)) return [{ owned: true, anchor_ts: '2026-12-01T00:00:00Z' }];
+      if (/INSERT INTO cluster_seeds\b/i.test(q)) return [{ pin_id: '900000000001' }];
       if (/FROM workspace_watchlist\b/i.test(q)) return [{ entity_key: '900000000001' }];
       if (/WITH kw_workspaces AS|BOOL_OR\(wid\s*=/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
       if (/FROM tracked_keywords\b/i.test(q)) return [{ id: 400, keyword: 'oak bench', canonical_keyword: 'oak-bench' }];
@@ -463,10 +464,11 @@ describe('107F. Mutation Route Process-Local & Workspace Cache Invalidations (Se
 
         pinDossierCache.set('ws:1:pin:900000000001:dossier', { p: 1 });
         pinDossierCache.set('ws:2:pin:900000000001:dossier', { p: 2 });
-        foldersListCache.set('ws:1:folders:list', { f: 1 });
-        assert.equal((await app.inject({ method: 'POST', url: '/api/watchlist/pins/scheduled-related/trigger', headers: AUTH(1), payload: { force: true } })).statusCode, 200);
+        crossoverCache.set('ws:1:folder:7:cx', { f: 1 });
+        assert.equal((await app.inject({ method: 'POST', url: '/api/watchlist/pins/scheduled-related/trigger', headers: AUTH(1), payload: { force: true } })).statusCode, 404);
+        assert.equal((await app.inject({ method: 'POST', url: '/api/related-pins/extract', headers: AUTH(1), payload: { pin_ids: ['900000000001'], folder_id: 7, force_recrawl: true } })).statusCode, 202);
         assert.equal(pinDossierCache.get('ws:1:pin:900000000001:dossier'), undefined);
-        assert.equal(foldersListCache.get('ws:1:folders:list'), undefined);
+        assert.equal(crossoverCache.get('ws:1:folder:7:cx'), undefined);
         assert.deepEqual(pinDossierCache.get('ws:2:pin:900000000001:dossier'), { p: 2 });
 
         scopedTaxonomyCache.set('ws:1:kw:400:tax', { k: 1 });

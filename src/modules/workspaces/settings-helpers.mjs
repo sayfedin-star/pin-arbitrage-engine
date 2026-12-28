@@ -24,9 +24,7 @@ import {
   normalizeRelatedPinEngineMode,
   normalizeWorkspacePinGraphRules,
   normalizePinGraphRules,
-  DEFAULT_OVERNIGHT_TAIL_CUTOFF_UTC,
-  resolveEffectiveExecutionMode,
-  evaluateOvernightTailCutoff
+  resolveEffectiveExecutionMode
 } from './settings-stage1-helpers.mjs';
 
 export { parseStrictPositiveInt as parsePositiveWorkspaceId } from '../../lib/validators.mjs';
@@ -40,9 +38,7 @@ export {
   normalizeRelatedPinEngineMode,
   normalizeWorkspacePinGraphRules,
   normalizePinGraphRules,
-  DEFAULT_OVERNIGHT_TAIL_CUTOFF_UTC,
-  resolveEffectiveExecutionMode,
-  evaluateOvernightTailCutoff
+  resolveEffectiveExecutionMode
 };
 
 export const DEFAULT_WORKSPACE_ID = 1;
@@ -80,7 +76,6 @@ export const DEFAULT_WORKSPACE_SETTINGS = Object.freeze({
   watchlist_daily_metrics_enabled: true,
   watchlist_full_sweep_enabled: true,
   watchlist_sweep_interval_days: 7,
-  watchlist_pins_auto_related_enabled: false,
   pin_graph_rules: DEFAULT_WORKSPACE_PIN_GRAPH_RULES,
   auth_max_concurrent_shards_per_cookie: DEFAULT_AUTH_MAX_SHARDS_PER_COOKIE,
   retention_enabled: false,
@@ -174,6 +169,7 @@ const RETIRED_WORKSPACE_SETTING_KEYS = Object.freeze([
   'default_capsule_mode',
   'newborn_max_daily_campaigns',
   'extraction_targets',
+  'watchlist_pins_auto_related_enabled',
   'watchlist_pins_related_limit',
   'taxonomy_annotation_cooldown_days',
   'taxonomy_unmapped_retry_days',
@@ -190,7 +186,7 @@ const WORKSPACE_SETTINGS_INT_BOUNDS = Object.freeze({
   retention_days: Object.freeze([30, 3650])
 });
 const PIN_GRAPH_INT_BOUNDS = Object.freeze({
-  min_saves: [0, 10_000_000], min_repins: [0, 10_000_000], max_pin_age_days: [1, 3650]
+  min_saves: [0, 10_000_000], min_repins: [0, 10_000_000], max_pin_age_days: [0, 3650]
 });
 const STRICT = { strict: true };
 const EXT_TAXONOMY_VALIDATORS = Object.freeze([
@@ -242,7 +238,7 @@ export function assertWorkspaceSettingsPatchBounds(patch = {}) {
   for (const [field, bounds] of Object.entries(WORKSPACE_SETTINGS_INT_BOUNDS)) assertBoundedSettingInt(patch[field], bounds, field);
   assertSettingEnum(patch.default_newborn_cadence_days, VALID_NEWBORN_CADENCE_DAYS, 'default_newborn_cadence_days');
   assertSettingEnum(patch.watchlist_sweep_interval_days, VALID_WATCHLIST_SWEEP_INTERVALS, 'watchlist_sweep_interval_days');
-  for (const k of ['auto_track_serp_creators', 'guest_only_discovery', 'watchlist_daily_metrics_enabled', 'watchlist_full_sweep_enabled', 'watchlist_pins_auto_related_enabled', 'retention_enabled', 'capture_promoted_ads']) {
+  for (const k of ['auto_track_serp_creators', 'guest_only_discovery', 'watchlist_daily_metrics_enabled', 'watchlist_full_sweep_enabled', 'retention_enabled', 'capture_promoted_ads']) {
     assertSettingBool(patch[k], k);
   }
   for (const [extKey, norm] of EXT_TAXONOMY_VALIDATORS) {

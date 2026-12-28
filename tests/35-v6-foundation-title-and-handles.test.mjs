@@ -38,8 +38,7 @@ import {
 import { pinVisibleLinksSql, queryWorkspaceOwnedPinIds } from '../src/modules/workspaces/ownership-sql.mjs';
 import { assertPinSoleOwnerForDestructiveOp } from '../src/modules/workspaces/pin-admission-sql.mjs';
 import { deleteWorkspaceWithOrphanReap } from '../src/modules/workspaces/entity-lifecycle.mjs';
-import { DEFAULT_WORKSPACE_SETTINGS, WORKSPACE_OPERATIONAL_DEFAULTS } from '../src/modules/workspaces/settings-helpers.mjs';
-import { fetchDueWatchlistPinSeeds } from '../scripts/lib/cluster-intel-staging.mjs';
+import { DEFAULT_WORKSPACE_SETTINGS } from '../src/modules/workspaces/settings-helpers.mjs';
 import { getWorkspaceSettings, updateWorkspaceSettings } from '../src/modules/workspaces/settings-store.mjs';
 import { PAE_SHELL_TEXT } from '../src/ui/shell-asset.mjs';
 
@@ -192,7 +191,8 @@ describe('35. V6 Foundation — Layer-3 Seed Ownership SSOT, Lifecycle & Watchli
 
     const ownsFrag = workspaceOwnsCrawledGraphSeedSql(sql, 2, 'cgn.seed_pin_id');
     assert.match(ownsFrag.text, /campaign_pin_graph_seeds[\s\S]*status = 'crawled'/i);
-    assert.match(ownsFrag.text, /competitor_seed_pins[\s\S]*last_crawled_at IS NOT NULL/i);
+    assert.match(ownsFrag.text, /workspace_creator_tracked_pins[\s\S]*competitor_board_pins/i);
+    assert.doesNotMatch(ownsFrag.text, /competitor_seed_pins/i);
     assert.match(ownsFrag.text, /workspace_watchlist[\s\S]*entity_type = 'pin'[\s\S]*last_swept_at IS NOT NULL/i);
     assert.equal(/extracted_at\s*>=/i.test(ownsFrag.text), false);
     assert.throws(() => workspaceOwnsCrawledGraphSeedSql(sql, 2, 'bad; DROP TABLE x'), TypeError);
@@ -212,7 +212,8 @@ describe('35. V6 Foundation — Layer-3 Seed Ownership SSOT, Lifecycle & Watchli
     assert.equal(/extracted_at\s*>=/i.test(batchCall), false);
 
     const otherFrag = otherWorkspaceCrawledGraphCandidateLinksSql(sql, 1, '1001');
-    assert.match(otherFrag.text, /csp\.last_crawled_at IS NOT NULL/i);
+    assert.match(otherFrag.text, /workspace_creator_tracked_pins wctp_cs/i);
+    assert.doesNotMatch(otherFrag.text, /competitor_seed_pins/i);
     assert.match(otherFrag.text, /ww_g\.entity_type = 'pin' AND ww_g\.last_swept_at IS NOT NULL/i);
     await assertPinSoleOwnerForDestructiveOp(sql, '1001', 1);
     assert.match(sql.calls.find((c) => /WITH caller_links AS/i.test(c.sql))?.sql || '', /ww_g\.entity_type = 'pin' AND ww_g\.last_swept_at IS NOT NULL/i);
@@ -233,11 +234,10 @@ describe('35. V6 Foundation — Layer-3 Seed Ownership SSOT, Lifecycle & Watchli
     assert.match(queries.find((q) => /DELETE FROM cluster_seeds cs/i.test(q)) || '', /workspace_watchlist ww WHERE ww\.entity_type = 'pin'[\s\S]*last_swept_at IS NOT NULL/i);
   });
 
-  it('defaults, strictly validates (400 on retired/out-of-bounds, 200 on valid boundary) watchlist_pins_auto_related_enabled and internalized watchlist_pins_related_limit without leaking cookies', async () => {
-    assert.equal(DEFAULT_WORKSPACE_SETTINGS.watchlist_pins_auto_related_enabled, false);
+  it('retires watchlist_pins_auto_related_enabled (omitted from GET/defaults, 400 on PATCH) and validates strict bounds without leaking cookies', async () => {
+    assert.equal('watchlist_pins_auto_related_enabled' in DEFAULT_WORKSPACE_SETTINGS, false);
     assert.equal('watchlist_pins_related_limit' in DEFAULT_WORKSPACE_SETTINGS, false);
     assert.equal('extraction_targets' in DEFAULT_WORKSPACE_SETTINGS, false);
-    assert.equal(WORKSPACE_OPERATIONAL_DEFAULTS.watchlist_pins_related_limit, 30);
 
     let capturedInsertVals = null;
     const sql = createMockSql((q, vals) => {
@@ -248,7 +248,6 @@ describe('35. V6 Foundation — Layer-3 Seed Ownership SSOT, Lifecycle & Watchli
           max_pin_age_days: Number(vals[1]),
           min_repin_count: Number(vals[2]),
           default_serp_top_n: Number(vals[3]),
-          watchlist_pins_auto_related_enabled: Boolean(vals[12]),
           pinterest_cookie_enc: 'enc:v1:MUST_NEVER_LEAK',
           has_cookie: true,
           cookie_health: 'valid'
@@ -258,10 +257,11 @@ describe('35. V6 Foundation — Layer-3 Seed Ownership SSOT, Lifecycle & Watchli
     });
 
     const defSettings = await getWorkspaceSettings(sql, 1);
-    assert.equal(defSettings.watchlist_pins_auto_related_enabled, false);
+    assert.equal('watchlist_pins_auto_related_enabled' in defSettings, false);
     assert.equal('watchlist_pins_related_limit' in defSettings, false);
-    await assert.rejects(() => updateWorkspaceSettings(sql, 1, { watchlist_pins_auto_related_enabled: 'yes' }), (err) => err?.status === 400);
     for (const badPatch of [
+      { watchlist_pins_auto_related_enabled: true },
+      { watchlist_pins_auto_related_enabled: 'yes' },
       { watchlist_pins_related_limit: 30 },
       { extraction_targets: { related_pins: { enabled: true, target_pins: 300 } } },
       { default_serp_top_n: 4 },
@@ -279,24 +279,14 @@ describe('35. V6 Foundation — Layer-3 Seed Ownership SSOT, Lifecycle & Watchli
     }
 
     const saved = await updateWorkspaceSettings(sql, 1, {
-      watchlist_pins_auto_related_enabled: true,
       default_serp_top_n: 50,
       max_pin_age_days: 3650
     });
-    assert.equal(capturedInsertVals.includes(true), true);
-    assert.equal(saved.watchlist_pins_auto_related_enabled, true);
+    assert.ok(Array.isArray(capturedInsertVals));
+    assert.equal('watchlist_pins_auto_related_enabled' in saved, false);
     assert.equal(saved.default_serp_top_n, 50);
     assert.equal(saved.max_pin_age_days, 3650);
     assert.equal('pinterest_cookie_enc' in saved, false);
-
-    // Scheduled watchlist pins query enforces per-workspace ROW_NUMBER() <= internalized limit (30)
-    const schedSql = createMockSql(() => []);
-    await fetchDueWatchlistPinSeeds(schedSql, { workspaceId: null, shardIdx: 0, shardTotal: 4, limit: 100 });
-    const schedCall = schedSql.calls.find((c) => /FROM workspace_watchlist w/i.test(c.sql));
-    const schedQ = schedCall?.sql || '';
-    assert.match(schedQ, /ROW_NUMBER\(\)\s+OVER\s*\(\s*PARTITION BY w\.workspace_id/i);
-    assert.match(schedQ, /ws_rn\s*<=\s*\$\d+/i);
-    assert.equal(schedCall?.values.includes(30), true);
   });
 });
 

@@ -315,7 +315,6 @@ export async function queryAutocompletePins(sql, { wid, norm, lim, candidateLimi
   `;
   const buildWsExactPinVisibilitySql = () => sql`
     EXISTS (SELECT 1 FROM campaign_pin_graph_seeds cpgs WHERE ${allowNumericPrefix} = TRUE AND cpgs.workspace_id = ${wid} AND cpgs.seed_pin_id = ${rawStr} AND cpgs.seed_pin_id = ump.pin_id AND cpgs.status = 'crawled')
-    OR EXISTS (SELECT 1 FROM competitor_seed_pins csp WHERE ${allowNumericPrefix} = TRUE AND csp.workspace_id = ${wid} AND csp.pin_id = ${rawStr} AND csp.pin_id = ump.pin_id)
   `;
   const buildPinRankOrderSql = () => sql`
     CASE

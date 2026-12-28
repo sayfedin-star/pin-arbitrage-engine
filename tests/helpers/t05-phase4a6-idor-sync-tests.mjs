@@ -12,7 +12,6 @@ import { listKeywordExpansions } from '../../src/modules/keywords/expansion-engi
 import { sanitizeHttpUrl } from '../../src/domain/wire-sanitizer.mjs';
 import { getKeywordDisplacedPins } from '../../src/modules/keywords/displaced-and-tombstones.mjs';
 import { listKeywords, getKeywordSERPComparison } from '../../src/modules/keywords/serp-dossier-service.mjs';
-import { fetchLiveRelatedPinsPageOnePreview } from '../../src/modules/related-pins/live-preview.mjs';
 import { fetchUniversalPinDossier } from '../../src/modules/pins/dossier-reader.mjs';
 import { buildFolderCrossoverMatrix } from '../../src/modules/keywords/folders-crossover-builders.mjs';
 import { getFolder, pruneFolderPins } from '../../src/modules/keywords/folders-crud.mjs';
@@ -218,35 +217,6 @@ export async function runPhase4A6WireUrlSweepTests() {
     dry_run: true, scope: 'displaced', min_days_tracked: 3, max_daily_save_velocity: 0, min_pin_age_days: 30
   }, { workspaceId: 1 });
   assert.deepEqual([pruneDry.sample_pins[0].title, pruneDry.sample_pins[0].image_url], ['Prune & Pin', '']);
-
-  // 5. live-preview (fetchLiveRelatedPinsPageOnePreview): SQL-free & sanitizes XSS URLs + decodes HTML entities
-  const previewSql = createMockSql(() => []);
-  const previewOut = await fetchLiveRelatedPinsPageOnePreview('900000000199', {
-    sql: previewSql,
-    workspaceId: 1,
-    cookie: '',
-    engineMode: 'personalized',
-    fetchImpl: async () => jsonRes({
-      resource_response: {
-        data: [{
-          id: '900000000104',
-          title: 'Preview &amp; Match',
-          images: { '736x': { url: goodCdn } },
-          link: xssCtrl
-        }, {
-          id: '900000000105',
-          title: 'Bad Image',
-          images: { '736x': { url: evilProto } },
-          link: 'https://example.com/safe'
-        }]
-      }
-    })
-  });
-  assertNoDanger(previewOut.matches, 'fetchLiveRelatedPinsPageOnePreview.matches must emit 0 dangerous URLs');
-  assert.deepEqual(
-    [previewOut.matches.length, previewOut.matches[0].title, previewOut.matches[0].image_url, previewOut.matches[0].destination_url, previewSql.calls.length],
-    [1, 'Preview & Match', goodCdnHttps, '', 0]
-  );
 
   // 6. expansion-engine (listKeywordExpansions)
   const expReadSql = createMockSql(() => [

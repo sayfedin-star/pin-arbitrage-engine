@@ -15,7 +15,6 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { encryptSecret, buildWorkspaceCookieAad } from '../src/lib/secret-crypto.mjs';
-import { DEFAULT_OVERNIGHT_TAIL_CUTOFF_UTC, evaluateOvernightTailCutoff } from '../src/modules/workspaces/context.mjs';
 import { applyCookieAwareShardCap } from '../src/modules/workspaces/cookie-pool.mjs';
 import { runOvernightTailDrain } from '../src/routes/overnight-routes.mjs';
 import { resolveFleetLaneBudget } from '../src/lib/fleet-lane-budget.mjs';
@@ -98,7 +97,7 @@ describe('142.1 [Lock #4] Cookie-Aware Shard Cap on Daily Pulse & Related Pins +
     const savedArgv = process.argv.slice();
     try {
       process.argv = ['node', 'cluster-intelligence.mjs'];
-      const runClusterPlan = async (jobMode, { healthyCookies, maxPerCookie }) => {
+      const runClusterPlan = async (jobMode, { healthyCookies, maxPerCookie, engineMode = 'personalized' }) => {
         Object.assign(process.env, {
           WORKSPACE_ID: '1',
           FOLDER_ID: '',
@@ -107,7 +106,9 @@ describe('142.1 [Lock #4] Cookie-Aware Shard Cap on Daily Pulse & Related Pins +
           TARGET_PIN_ID: Array.from({ length: 25 }, (_, i) => String(100000000000 + i)).join(',')
         });
         const mockSql = createMockSql((q) => {
-          if (/FROM\s+workspace_settings/i.test(q)) return [{ workspace_id: 1, guest_only_discovery: false, auth_max_concurrent_shards_per_cookie: maxPerCookie }];
+          if (/FROM\s+workspace_settings/i.test(q)) {
+            return [{ workspace_id: 1, guest_only_discovery: false, auth_max_concurrent_shards_per_cookie: maxPerCookie, pin_graph_rules: { engine_mode: engineMode } }];
+          }
           if (/FROM\s+workspace_cookie_pool/i.test(q)) {
             return Array.from({ length: healthyCookies }, (_, i) => ({ id: i + 1, workspace_id: 1, is_enabled: true, cookie_health: 'valid', auth_cooldown_until: null }));
           }
@@ -121,10 +122,11 @@ describe('142.1 [Lock #4] Cookie-Aware Shard Cap on Daily Pulse & Related Pins +
           jobMode
         });
       };
-      const crawlCapped = await runClusterPlan('plan-crawl', { healthyCookies: 2, maxPerCookie: 3 });
-      const crawlZeroK = await runClusterPlan('plan-crawl', { healthyCookies: 0, maxPerCookie: 3 });
-      const enrichFull = await runClusterPlan('plan-enrich', { healthyCookies: 2, maxPerCookie: 3 });
-      assert.deepEqual([crawlCapped.shardCount, crawlZeroK.shardCount, enrichFull.enrichShardCount], [6, 20, 20]);
+      const crawlCapped = await runClusterPlan('plan-crawl', { healthyCookies: 2, maxPerCookie: 3, engineMode: 'personalized' });
+      const crawlSeoPure = await runClusterPlan('plan-crawl', { healthyCookies: 2, maxPerCookie: 3, engineMode: 'seo_pure' });
+      const crawlZeroK = await runClusterPlan('plan-crawl', { healthyCookies: 0, maxPerCookie: 3, engineMode: 'personalized' });
+      const enrichFull = await runClusterPlan('plan-enrich', { healthyCookies: 2, maxPerCookie: 3, engineMode: 'personalized' });
+      assert.deepEqual([crawlCapped.shardCount, crawlSeoPure.shardCount, crawlZeroK.shardCount, enrichFull.enrichShardCount], [6, 20, 20, 20]);
     } finally {
       process.argv = savedArgv;
       for (const k of envKeys) { if (savedEnv[k] === undefined) delete process.env[k]; else process.env[k] = savedEnv[k]; }
@@ -155,7 +157,7 @@ describe('142.1 [Lock #4] Cookie-Aware Shard Cap on Daily Pulse & Related Pins +
 
     const sql = createMockSql((q) => {
       if (/FROM\s+workspace_settings/i.test(q)) {
-        return [{ workspace_id: 2, guest_only_discovery: false, auth_max_concurrent_shards_per_cookie: 4, pin_graph_rules: { engine_mode: 'seo_pure', max_pages: 1 }, extraction_targets: {} }];
+        return [{ workspace_id: 2, guest_only_discovery: false, auth_max_concurrent_shards_per_cookie: 4, pin_graph_rules: { engine_mode: 'personalized', max_pages: 1 }, extraction_targets: {} }];
       }
       if (/FROM\s+workspace_cookie_pool/i.test(q)) {
         return [
@@ -215,7 +217,9 @@ describe('142.2 [Lock #5A] overnight-orchestrator.yml Static Hygiene Locks & 2-R
     assert.match(realOv, /cron:\s*['"]17 3 \* \* \*['"]/);
     assert.match(realOv, /group:\s*['"]?overnight-turbo-train['"]?/);
     assert.equal(/secrets:\s*inherit/i.test(realOv), false);
-    assert.match(await loadWorkflowText('related-pins-crawler.yml'), /source=overnight_tail&trigger_source=overnight_tail/);
+    const realRp = await loadWorkflowText('related-pins-crawler.yml');
+    assert.equal(/\b(?:Chain-Drain|chain_scope_all|watchlist_pins)\b/i.test(realRp), false);
+    assert.match(realRp, /trigger_source:[\s\S]*?options:\s*\n\s*-\s*manual\b/);
 
     // Negative synthetic checks against real workflow files via withTempSyntheticRepo (0 node:fs)
     const wfNames = [
@@ -246,7 +250,7 @@ describe('142.2 [Lock #5A] overnight-orchestrator.yml Static Hygiene Locks & 2-R
       ['missing always()', '.github/workflows/overnight-orchestrator.yml', realOv.replace(/always\(\)\s*&&\s*!cancelled\(\)/, 'success()'), /always\(\) && !cancelled\(\)/i],
       ['wrong maintenance PG_POOL_MAX', '.github/workflows/overnight-orchestrator.yml', realOv.replace("PG_POOL_MAX: '4'", "PG_POOL_MAX: '2'"), /PG_POOL_MAX.*4/i],
       ['cookie secret leak on creator-sync', '.github/workflows/overnight-orchestrator.yml', realOv.replace(/creator-sync:\n/, 'creator-sync:\n    # COOKIE_ENCRYPTION_KEY: ${{ secrets.COOKIE_ENCRYPTION_KEY }}\n'), /COOKIE_ENCRYPTION_KEY/i],
-      ['dropped overnight_tail Chain-Drain propagation', '.github/workflows/related-pins-crawler.yml', baseWf['.github/workflows/related-pins-crawler.yml'].replace(/inputs\.trigger_source == 'overnight_tail'/g, "inputs.trigger_source == 'never'").replace(/trigger_source=overnight_tail/g, 'trigger_source=related_drain'), /Chain-Drain step must forward overnight_tail/i]
+      ['retired chain_scope_all re-introduced', '.github/workflows/related-pins-crawler.yml', baseWf['.github/workflows/related-pins-crawler.yml'].replace('dispatch_lease_token:', 'chain_scope_all:\n        type: boolean\n      dispatch_lease_token:'), /retired Chain-Drain step, chain_scope_all input/i]
     ];
     for (const [label, targetRel, mutatedText, errPattern] of mutations) {
       await withTempSyntheticRepo('pae-142-mut-', { ...baseRepo, [targetRel]: mutatedText }, async (rootDir) => {
@@ -259,11 +263,11 @@ describe('142.2 [Lock #5A] overnight-orchestrator.yml Static Hygiene Locks & 2-R
     }
 
     // 2-regime fleet-lane-budget SSOT
-    for (const trig of ['overnight', 'overnight_tail', 'cron', 'schedule', 'scheduled_rehunt', 'related_drain']) {
+    for (const trig of ['overnight', 'overnight_tail', 'cron', 'schedule', 'scheduled_rehunt']) {
       assert.equal(resolveFleetLaneBudget({ workflow: 'daily_pulse', triggerSource: trig }).maxShards, 20, `${trig} must get 20 shards`);
     }
-    assert.equal(resolveFleetLaneBudget({ workflow: 'daily_pulse', triggerSource: 'interactive', keywordCount: 50 }).maxShards, 12);
-    assert.equal(resolveFleetLaneBudget({ workflow: 'newborn', triggerSource: 'manual', keywordCount: 250 }).maxShards, 16);
+    assert.equal(resolveFleetLaneBudget({ workflow: 'daily_pulse', triggerSource: 'interactive', keywordCount: 50 }).maxShards, 20);
+    assert.equal(resolveFleetLaneBudget({ workflow: 'newborn', triggerSource: 'manual', keywordCount: 250 }).maxShards, 20);
     assert.equal(resolveFleetLaneBudget({ workflow: 'taxonomy', triggerSource: 'fanout' }).maxShards, 6);
     assert.deepEqual([
       resolveFleetLaneBudget({ workflow: 'daily_pulse', triggerSource: 'overnight', zone: 'zone_a', healthyCookieCount: 1, maxShardsPerCookie: 0 }).maxShards,
@@ -299,24 +303,31 @@ describe('142.3 [Lock #5B] Creator Daytime Interactive Freshness & Pidgets 10m D
   });
 });
 
-describe('142.4 [Lock #5C] Newborn Partial/Failed Chain-Advance, 08:00 UTC Morning Cutoff & /api/overnight/tail-drain/start', () => {
-  it('enforces 08:00 UTC Morning Cutoff, machine-only auth, Newborn-first -> Related Pins handoff, and partial/failed chain-advance', async () => {
-    assert.equal(DEFAULT_OVERNIGHT_TAIL_CUTOFF_UTC, '08:00');
-    assert.equal(evaluateOvernightTailCutoff({ env: {}, nowMs: Date.parse('2026-12-21T07:59:00Z') }).past_cutoff, false);
-    assert.equal(evaluateOvernightTailCutoff({ env: {}, nowMs: Date.parse('2026-12-21T08:00:00Z') }).past_cutoff, true);
-    assert.equal(evaluateOvernightTailCutoff({ env: { OVERNIGHT_TAIL_CUTOFF_UTC: '06:30' }, nowMs: Date.parse('2026-12-21T06:29:00Z') }).past_cutoff, false);
-    assert.equal(evaluateOvernightTailCutoff({ env: { OVERNIGHT_TAIL_CUTOFF_UTC: '06:30' }, nowMs: Date.parse('2026-12-21T06:30:00Z') }).past_cutoff, true);
-
-    // 1. Cutoff reached at 08:05 UTC -> 0 dispatches & handoff_to_related_pins: false
+describe('142.4 [Lock #5C] Pure Newborn Overnight Tail Drain, Heartbeat Yield & /api/overnight/tail-drain/start', () => {
+  it('yields on active overnight stage heartbeat, enforces machine-only auth, globalHandoff, and partial/failed chain-advance', async () => {
     const emptySql = createMockSql(() => []);
-    const cutRes = await runOvernightTailDrain(emptySql, {
+    const activeHbSql = createMockSql((q) => {
+      if (/FROM public\.trends_cache/i.test(q)) {
+        return [{
+          payload: { stage: 'daily_pulse', workflow: 'keyword-intelligence-velocity.yml', workspace_scope: 'all', github_run_id: 'ov-99' },
+          expires_at: '2026-12-21T09:00:00.000Z',
+          updated_at: '2026-12-21T08:00:00.000Z'
+        }];
+      }
+      return [];
+    });
+
+    // 1. Active non-kickoff_tail overnight heartbeat -> yields cleanly to next night with 0 dispatches
+    const yieldRes = await runOvernightTailDrain(activeHbSql, {
       env: { GITHUB_PAT: 'pat_test', GITHUB_REPOSITORY: 'owner/repo' },
       nowMs: Date.parse('2026-12-21T08:05:00Z')
     });
-    assert.deepEqual([cutRes.stage, cutRes.cutoff_reached, cutRes.handoff_to_related_pins, cutRes.newborn.dispatched_count, cutRes.related_pins.dispatched_count], ['cutoff_reached', true, false, 0, 0]);
-    assert.equal(emptySql.calls.length, 0, 'Past Morning Cutoff must abort before touching DB');
+    assert.deepEqual(
+      [yieldRes.ok, yieldRes.stage, yieldRes.reason, yieldRes.dispatched_count, yieldRes.active_overnight_stage],
+      [true, 'yielded_to_next_night', 'yielded_to_next_night', 0, 'daily_pulse']
+    );
 
-    // 2. Before cutoff (03:30 UTC): Newborn due -> launches Newborn ONLY (defers Related Pins)
+    // 2. Newborn due -> launches Newborn ONLY (pure Newborn Stage 7, no related_pins handoff)
     const dispatches = [];
     const nbDueSql = createMockSql((q) => {
       if (/due_keywords[\s\S]*FROM keyword_folders kf/i.test(q)) {
@@ -335,19 +346,20 @@ describe('142.4 [Lock #5C] Newborn Partial/Failed Chain-Advance, 08:00 UTC Morni
         env: { GITHUB_PAT: 'pat_test', GITHUB_REPOSITORY: 'owner/repo' },
         nowMs: Date.parse('2026-12-21T03:30:00Z')
       });
-      assert.deepEqual([nbFirst.stage, nbFirst.handoff_to_related_pins, nbFirst.related_pins.deferred, nbFirst.newborn.dispatched_count], ['newborn_rehunt', false, true, 1]);
+      assert.deepEqual([nbFirst.stage, nbFirst.reason, nbFirst.dispatched_count, nbFirst.newborn.dispatched_count], ['newborn_rehunt', 'newborn_rehunt_dispatched', 1, 1]);
+      assert.equal('related_pins' in nbFirst, false, 'Pure Newborn Stage 7 must omit retired related_pins handoff');
       assert.equal(dispatches.length, 1);
       assert.match(dispatches[0].url, /newborn-hunter\.yml\/dispatches$/);
       assert.equal(dispatches[0].body.inputs.trigger_source, 'overnight_tail');
 
-      // 3. Before cutoff (03:30 UTC) with 0 due Newborn folders & 0 active Newborn runs -> hands off to Related Pins
-      const handoffRes = await runOvernightTailDrain(emptySql, {
+      // 3. 0 due Newborn folders & 0 active Newborn runs -> stage: 'idle'
+      const idleRes = await runOvernightTailDrain(emptySql, {
         env: { GITHUB_PAT: 'pat_test', GITHUB_REPOSITORY: 'owner/repo' },
         nowMs: Date.parse('2026-12-21T03:30:00Z')
       });
-      assert.deepEqual([handoffRes.handoff_to_related_pins, handoffRes.cutoff_reached, handoffRes.stage], [true, false, 'idle']);
+      assert.deepEqual([idleRes.ok, idleRes.stage, idleRes.reason, idleRes.dispatched_count], [true, 'idle', 'no_due_work', 0]);
 
-      // 3b. P1-2 Multi-WS collision guard & global handoff: WS1 empty, WS2 active Newborn -> defers Related Pins (0 collision)
+      // 3b. Multi-WS globalHandoff: WS1 empty, WS2 active Newborn -> stage: 'newborn_rehunt_active'
       const ghEnv = { GITHUB_PAT: 'pat_test', GITHUB_REPOSITORY: 'owner/repo' };
       const ws2ActiveSql = createMockSql((q, params) => {
         if (/SELECT DISTINCT workspace_id::int AS workspace_id[\s\S]*FROM newborn_runs/i.test(q)) {
@@ -357,27 +369,12 @@ describe('142.4 [Lock #5C] Newborn Partial/Failed Chain-Advance, 08:00 UTC Morni
       });
       const beforeColl = dispatches.length;
       const collRes = await runOvernightTailDrain(ws2ActiveSql, { workspaceId: 1, globalHandoff: true, env: ghEnv, nowMs: Date.parse('2026-12-21T03:30:00Z') });
-      assert.deepEqual([collRes.stage, collRes.handoff_to_related_pins, collRes.global_handoff, collRes.related_pins.deferred], ['newborn_rehunt_active', false, true, true]);
-      assert.equal(dispatches.length, beforeColl, 'Active WS2 Newborn must block global Related Pins launch');
-
-      // 3c. P1-2 WS1 empty & 0 global Newborn active, WS2 has queued Related Pins -> globalHandoff drains WS2; single-WS does NOT
-      const ws2SeedSql = createMockSql((q, params) => {
-        if (/INSERT INTO cluster_seeds/i.test(q)) return (params.find(Array.isArray) || []).map((pin_id) => ({ pin_id }));
-        if (/FROM campaign_pin_graph_seeds cpgs/i.test(q)) {
-          return params.includes(1) ? [] : [{ workspace_id: 2, pin_id: '777777777777', workspace_pin_graph_rules: { max_pages: 10 } }];
-        }
-        return [];
-      });
-      const singleRes = await runOvernightTailDrain(ws2SeedSql, { workspaceId: 1, globalHandoff: false, env: ghEnv, nowMs: Date.parse('2026-12-21T03:30:00Z') });
-      assert.deepEqual([singleRes.stage, singleRes.related_pins.dispatched_count], ['idle', 0]);
-      const globalRes = await runOvernightTailDrain(ws2SeedSql, { workspaceId: 1, globalHandoff: true, env: ghEnv, nowMs: Date.parse('2026-12-21T03:30:00Z') });
-      assert.deepEqual([globalRes.stage, globalRes.handoff_to_related_pins, globalRes.global_handoff, globalRes.related_pins.dispatched_count], ['related_pins_drain', true, true, 1]);
-      assert.match(dispatches.at(-1).url, /related-pins-crawler\.yml\/dispatches$/);
-      assert.deepEqual([dispatches.at(-1).body.inputs.workspace_id, dispatches.at(-1).body.inputs.trigger_source], ['2', 'overnight_tail']);
+      assert.deepEqual([collRes.stage, collRes.global_handoff, collRes.dispatched_count], ['newborn_rehunt_active', true, 0]);
+      assert.equal(dispatches.length, beforeColl, 'Active WS2 Newborn must not double-dispatch');
     });
 
-    // 4. HTTP POST /api/overnight/tail-drain/start enforces machine-only auth + rehunt_chain route enables globalHandoff
-    const app = await createPooledTestApp({ sql: emptySql, env: { OVERNIGHT_TAIL_CUTOFF_UTC: '00:00' } });
+    // 4. HTTP POST /api/overnight/tail-drain/start enforces machine-only auth + yields on active heartbeat
+    const app = await createPooledTestApp({ sql: activeHbSql, env: {} });
     _resetLoginRateLimiterForTest();
     try {
       const session = await loginTestSession(app, { pin: TEST_SHIELD_PIN });
@@ -389,33 +386,39 @@ describe('142.4 [Lock #5C] Newborn Partial/Failed Chain-Advance, 08:00 UTC Morni
       });
       assert.equal(browserRes.statusCode, 403, 'Browser session must be blocked on machine-only /api/overnight/tail-drain/start');
 
-      const machineRes = await app.inject({
-        method: 'POST',
-        url: '/api/overnight/tail-drain/start',
-        headers: AUTH_HDR(1),
-        payload: '{}'
-      });
-      assert.equal(machineRes.statusCode, 200);
-      assert.equal(machineRes.json().cutoff_reached, true);
+      const origNow = Date.now;
+      Date.now = () => Date.parse('2026-12-21T08:05:00Z');
+      try {
+        const machineRes = await app.inject({
+          method: 'POST',
+          url: '/api/overnight/tail-drain/start',
+          headers: AUTH_HDR(1),
+          payload: '{}'
+        });
+        assert.equal(machineRes.statusCode, 200);
+        assert.deepEqual([machineRes.json().stage, machineRes.json().dispatched_count], ['yielded_to_next_night', 0]);
+      } finally {
+        Date.now = origNow;
+      }
     } finally {
       _resetLoginRateLimiterForTest();
       await app.close();
     }
 
-    // 4b. HTTP POST /api/newborn/scheduled-rehunt/trigger?source=rehunt_chain wires globalHandoff=true (blocks on WS2 active Newborn)
+    // 4b. HTTP POST /api/newborn/scheduled-rehunt/trigger?source=rehunt_chain wires globalHandoff=true (detects WS2 active Newborn)
     const rehuntSql = createMockSql((q, params) => {
       if (/FROM workspaces/i.test(q)) return [{ id: 1, name: 'Default', slug: 'default', is_default: true }];
       if (/SELECT DISTINCT workspace_id::int AS workspace_id[\s\S]*FROM newborn_runs/i.test(q)) return params.includes(1) ? [] : [{ workspace_id: 2 }];
       return [];
     });
-    const rehuntApp = await createPooledTestApp({ sql: rehuntSql, env: { OVERNIGHT_TAIL_CUTOFF_UTC: '08:00' } });
+    const rehuntApp = await createPooledTestApp({ sql: rehuntSql, env: {} });
     const origDateNow = Date.now;
     try {
       Date.now = () => Date.parse('2026-12-21T03:30:00Z');
       const chainRes = await rehuntApp.inject({ method: 'POST', url: '/api/newborn/scheduled-rehunt/trigger?source=rehunt_chain&workspace_id=1', headers: AUTH_HDR(1), payload: '{}' });
       assert.equal(chainRes.statusCode, 200, chainRes.body);
       const cb = chainRes.json();
-      assert.deepEqual([cb.stage, cb.handoff_to_related_pins, cb.related_pins?.deferred], ['newborn_rehunt_active', false, true]);
+      assert.deepEqual([cb.stage, cb.dispatched_count], ['newborn_rehunt_active', 0]);
     } finally {
       Date.now = origDateNow;
       await rehuntApp.close();

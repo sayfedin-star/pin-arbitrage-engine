@@ -5,11 +5,11 @@
  * Used by `cluster-intelligence.mjs`, `serp-crawler.mjs`, `harvester.mjs`, and `intake-orchestrator.mjs`.
  *
  * Enforces:
- * - Age (`max_pin_age_days` via verified `created_at_pinterest` / `pin_created_at` / `age_days`)
- * - Engagement (`min_saves`, `min_repins`, `match_mode: 'any' | 'all'`)
+ * - Age (`max_pin_age_days`: `0` = Any Age / Evergreen; positive enforces verified `created_at_pinterest` / `pin_created_at` / `age_days`)
+ * - Engagement (`min_saves`, opt-in `min_repins` where `0` = disabled, `match_mode: 'any' | 'all'`)
  * - Linkless filtering (`linkless_only`) & 404/410 tombstone rejection
  * - 14-day seed deduplication (`seed_dedup_days`) scoped strictly to active `workspace_id`
- *   across `campaign_pin_graph_seeds` & `competitor_seed_pins` with cached `candidate_graph_nodes` reuse.
+ *   across `campaign_pin_graph_seeds`, `workspace_watchlist`, and caller-owned `cluster_seeds` (`ksp`/`wnp`/`ctp`/`wctp`/`cbp`).
  */
 
 import { isPlainObject } from '../../domain/normalizers.mjs';
@@ -30,7 +30,16 @@ import { enrollCampaignTrackedPinsTx } from '../keywords/campaign-enrollment.mjs
 import { isValidPinId } from '../../http/security-and-response.mjs';
 
 const MS_PER_DAY = 86_400_000;
-const parseFiniteNonNeg = (raw) => (raw !== null && raw !== undefined && Number.isFinite(Number(raw)) ? Number(raw) : null);
+const parseFiniteNonNeg = (raw) => {
+  if (typeof raw === 'number') return Number.isFinite(raw) && raw >= 0 ? raw : null;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    const n = Number(trimmed);
+    return Number.isFinite(n) && n >= 0 ? n : null;
+  }
+  return null;
+};
 
 export function buildMasterRecordFromRelatedCandidate(c) {
   const pid = String(c?.candidate_pin_id || c?.pin_id || '').trim();
@@ -80,10 +89,8 @@ export function resolvePinVerifiedAgeDays(pin, nowMs = Date.now()) {
     if (Number.isFinite(parsed)) return Math.max(0, (nowMs - parsed) / MS_PER_DAY);
   }
 
-  if (pin.age_days !== null && pin.age_days !== undefined && pin.age_days !== '') {
-    const ageNum = Number(pin.age_days);
-    if (Number.isFinite(ageNum) && ageNum >= 0) return ageNum;
-  }
+  const ageNum = parseFiniteNonNeg(pin.age_days);
+  if (ageNum !== null) return ageNum;
   return null;
 }
 
@@ -117,27 +124,29 @@ export function evaluatePinGraphCandidateRules(candidate, rules = {}, { nowMs = 
   if (isPinTombstoned(candidate) || isPinTombstoned(candidate?.ump_metadata)) return false;
   const r = isPlainObject(rules) ? rules : {};
 
-  // 1. Age window gate (enforced whenever rules.max_pin_age_days is explicitly positive)
-  const maxAgeDays = r.max_pin_age_days !== undefined && r.max_pin_age_days !== null ? Number(r.max_pin_age_days) : 0;
-  if (Number.isFinite(maxAgeDays) && maxAgeDays > 0) {
+  // 1. Age window gate (`max_pin_age_days === 0` = Any Age / Evergreen; never fail-close `ageDays === null` when `0`)
+  const maxAgeDays = parseFiniteNonNeg(r.max_pin_age_days) ?? 0;
+  if (maxAgeDays > 0) {
     const ageDays = resolvePinVerifiedAgeDays(candidate, nowMs);
     if (ageDays === null || ageDays > maxAgeDays) return false;
   }
 
-  // 2. Engagement threshold gate (`min_saves` & `min_repins` with `match_mode: 'all' | 'any'`)
-  const minSaves = Math.max(0, Number(r.min_saves ?? 0) || 0);
-  const minRepins = Math.max(0, Number(r.min_repins ?? 0) || 0);
+  // 2. Engagement threshold gate (`min_saves` & opt-in `min_repins` with `match_mode: 'all' | 'any'`)
+  const minSaves = parseFiniteNonNeg(r.min_saves) ?? 0;
+  const minRepins = parseFiniteNonNeg(r.min_repins) ?? 0;
   const matchMode = String(r.match_mode || 'all').trim().toLowerCase() === 'any' ? 'any' : 'all';
-  const saves = parseFiniteNonNeg(candidate.saves ?? candidate.save_count) ?? 0;
-  const repins = parseFiniteNonNeg(candidate.repins ?? candidate.repin_count) ?? 0;
+  const rawSaves = parseFiniteNonNeg(candidate.saves ?? candidate.save_count);
+  const rawRepins = parseFiniteNonNeg(candidate.repins ?? candidate.repin_count);
+  const saves = rawSaves ?? 0;
+  const repins = rawRepins ?? 0;
 
   if (minSaves > 0 && minRepins > 0) {
-    const meetsSaves = saves >= minSaves;
-    const meetsRepins = repins >= minRepins;
+    const meetsSaves = rawSaves !== null && saves >= minSaves;
+    const meetsRepins = rawRepins !== null && repins >= minRepins;
     if (matchMode === 'all' ? !(meetsSaves && meetsRepins) : !(meetsSaves || meetsRepins)) return false;
-  } else if (minSaves > 0 && saves < minSaves) {
+  } else if (minSaves > 0 && (rawSaves === null || saves < minSaves)) {
     return false;
-  } else if (minRepins > 0 && repins < minRepins) {
+  } else if (minRepins > 0 && (rawRepins === null || repins < minRepins)) {
     return false;
   }
 
@@ -155,8 +164,9 @@ export function evaluatePinGraphCandidateRules(candidate, rules = {}, { nowMs = 
 
 /**
  * Workspace-scoped 14-Day Seed Deduplication & Cached Graph Edge Reuse Planner.
- * Checks caller workspace's own crawled `campaign_pin_graph_seeds` and `competitor_seed_pins`
- * within `seed_dedup_days` (default `14`). Never grants reuse from another workspace's crawl.
+ * Checks caller workspace's own crawled `campaign_pin_graph_seeds`, `workspace_watchlist`, and
+ * caller-owned `cluster_seeds` (`ksp`/`wnp`/`ctp`/`wctp`/`cbp`) within `seed_dedup_days` (default `14`).
+ * Never grants reuse from another workspace's crawl.
  */
 export async function planSeedDedupAndReuse(sql, {
   workspaceId = DEFAULT_WORKSPACE_ID,
@@ -218,15 +228,6 @@ export async function planSeedDedupAndReuse(sql, {
             )
           GROUP BY cpgs.seed_pin_id
           UNION ALL
-          SELECT csp.pin_id, MAX(csp.last_crawled_at) AS last_crawled_at
-          FROM competitor_seed_pins csp
-          WHERE csp.workspace_id = ${wid}
-            AND csp.pin_id = ANY(${allSeedIds}::text[])
-            AND csp.last_crawled_at IS NOT NULL
-            AND csp.last_crawled_at >= NOW() - make_interval(days => ${dedupDays}::int)
-            AND EXISTS (SELECT 1 FROM candidate_graph_nodes cgn_chk WHERE cgn_chk.seed_pin_id = csp.pin_id)
-          GROUP BY csp.pin_id
-          UNION ALL
           SELECT ww.entity_key AS pin_id, MAX(ww.last_swept_at) AS last_crawled_at
           FROM workspace_watchlist ww
           WHERE ww.workspace_id = ${wid}
@@ -236,6 +237,37 @@ export async function planSeedDedupAndReuse(sql, {
             AND ww.last_swept_at >= NOW() - make_interval(days => ${dedupDays}::int)
             AND EXISTS (SELECT 1 FROM candidate_graph_nodes cgn_chk WHERE cgn_chk.seed_pin_id = ww.entity_key)
           GROUP BY ww.entity_key
+          UNION ALL
+          SELECT cs_d.pin_id, MAX(cs_d.last_crawled_at) AS last_crawled_at
+          FROM cluster_seeds cs_d
+          WHERE cs_d.pin_id = ANY(${allSeedIds}::text[])
+            AND cs_d.last_crawled_at IS NOT NULL
+            AND cs_d.last_crawled_at >= NOW() - make_interval(days => ${dedupDays}::int)
+            AND EXISTS (SELECT 1 FROM candidate_graph_nodes cgn_chk WHERE cgn_chk.seed_pin_id = cs_d.pin_id)
+            AND (
+              EXISTS (
+                SELECT 1 FROM keyword_serp_positions ksp_d
+                WHERE ksp_d.workspace_id = ${wid} AND ksp_d.pin_id = cs_d.pin_id
+                  AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip_d WHERE kip_d.workspace_id = ${wid} AND kip_d.keyword_id = ksp_d.keyword_id AND kip_d.pin_id = ksp_d.pin_id)
+                  AND (EXISTS (SELECT 1 FROM workspace_keywords wk_d WHERE wk_d.workspace_id = ${wid} AND wk_d.keyword_id = ksp_d.keyword_id)
+                    OR EXISTS (SELECT 1 FROM keyword_folder_items kfi_d WHERE kfi_d.keyword_id = ksp_d.keyword_id AND kfi_d.workspace_id = ${wid}))
+              )
+              OR EXISTS (SELECT 1 FROM workspace_newborn_pins wnp_d WHERE wnp_d.workspace_id = ${wid} AND wnp_d.pin_id = cs_d.pin_id AND wnp_d.stage <> 'discarded')
+              OR EXISTS (SELECT 1 FROM campaign_tracked_pins ctp_d WHERE ctp_d.workspace_id = ${wid} AND ctp_d.pin_id = cs_d.pin_id AND ctp_d.is_active = TRUE)
+              OR EXISTS (SELECT 1 FROM workspace_creator_tracked_pins wctp_d WHERE wctp_d.workspace_id = ${wid} AND wctp_d.pin_id = cs_d.pin_id AND wctp_d.is_active = TRUE)
+              OR EXISTS (
+                SELECT 1 FROM competitor_board_pins cbp_f
+                JOIN folder_competitor_items fci_d ON fci_d.competitor_id = cbp_f.competitor_id AND fci_d.workspace_id = ${wid} AND fci_d.tracking_mode = 'full_sweep' AND fci_d.is_active = TRUE
+                WHERE cbp_f.pin_id = cs_d.pin_id
+              )
+              OR EXISTS (
+                SELECT 1 FROM competitor_board_pins cbp_w
+                JOIN competitor_profiles cp_d ON cp_d.id = cbp_w.competitor_id
+                JOIN workspace_watchlist ww_cd ON ww_cd.workspace_id = ${wid} AND ww_cd.entity_type = 'creator' AND ww_cd.sweep_mode = 'full_sweep' AND ww_cd.is_paused = FALSE AND ww_cd.entity_key = cp_d.username
+                WHERE cbp_w.pin_id = cs_d.pin_id
+              )
+            )
+          GROUP BY cs_d.pin_id
         )
         SELECT pin_id, MAX(last_crawled_at) AS last_crawled_at
         FROM seed_history

@@ -36,6 +36,7 @@ import { resolvePhase1BForceFlags, phase1bDuePinPredicateSql } from './keyword-v
 export { PHASE1B_SOFT_WALL_CLOCK_MS, inspectAndFlushVelocitySlice, shouldFailVelocitySliceExit };
 
 const isTestEnv = () => typeof process !== 'undefined' && (process.env?.NODE_ENV === 'test' || Boolean(process.env?.NODE_TEST_CONTEXT));
+const staggeredShardCaches = new WeakSet();
 
 function normalizePoolShard({
   workerIndex = 0, workerTotal = 20, folderId = null, workspaceId = null, shardSalt = null, activeBuckets = null
@@ -282,19 +283,21 @@ export async function runPhase1ASerpBatch(sql, keywordIds, {
   leaseToken = null, preClaimedLeaseToken = null, managedBatchLease = false,
   shardContextCache: injectedShardContextCache = null,
   crawlFn: injectedCrawlFn = null,
-  sleepFn = sleepAbortable, allowPhaseStaggerInTest = false
+  sleepFn = sleepAbortable, allowPhaseStaggerInTest = false, skipPhaseStagger = false
 } = {}) {
   if (signal?.aborted) return { serpSuccessCount: 0, serpErrorCount: 0, allFailed: false };
   const resolvedWorkerTotal = Math.max(1, Math.trunc(Number(workerTotal ?? (typeof process !== 'undefined' ? process.env?.WORKER_TOTAL : null)) || 1));
   const effectiveActiveWorkers = Math.max(1, Math.trunc(Number(activeWorkersOnWorkspace ?? resolvedWorkerTotal) || 1));
   const resolvedWorkerIndex = workerIndex !== null && workerIndex !== undefined ? Math.max(0, Math.trunc(Number(workerIndex) || 0)) : null;
   const sharedPreClaimedToken = preClaimedLeaseToken || leaseToken || null;
+  const effectiveBatchId = intakeBatchId ?? (typeof process !== 'undefined' ? process.env?.INTAKE_BATCH_ID : null) ?? null;
+  const resolvedAuthLane = (explicitFolderId !== null && explicitFolderId !== undefined) || Boolean(effectiveBatchId) ? 'folder_intake' : 'stage1a_serp';
   const shardContextCache = injectedShardContextCache || createPhase1AShardContextCache(sql, {
     ...(resolvedWorkerIndex !== null ? { shardIndex: resolvedWorkerIndex } : {}),
     workerTotal: effectiveActiveWorkers,
-    activeWorkersOnWorkspace: effectiveActiveWorkers
+    activeWorkersOnWorkspace: effectiveActiveWorkers,
+    authLane: resolvedAuthLane
   });
-  const effectiveBatchId = intakeBatchId ?? (typeof process !== 'undefined' ? process.env?.INTAKE_BATCH_ID : null) ?? null;
   const [capsuleModeByKwId, preloadedShardData] = await Promise.all([
     fetchIntakeCapsuleModeByKeywordId(sql, keywordIds, { workspaceId: explicitWorkspaceId, intakeBatchId: effectiveBatchId }),
     preloadPhase1AShardData(sql, keywordIds, { explicitFolderId, explicitWorkspaceId, explicitMaxSerpPins })
@@ -302,7 +305,7 @@ export async function runPhase1ASerpBatch(sql, keywordIds, {
   const sem = new Semaphore(Math.max(1, concurrency));
   let fatalSerpDbErr = null, serpSuccessCount = 0, serpErrorCount = 0;
   try {
-    if (!signal?.aborted && (!isTestEnv() || allowPhaseStaggerInTest) && keywordIds.length > 0 && typeof shardContextCache?.getOrLoad === 'function') {
+    if (!skipPhaseStagger && !signal?.aborted && (!isTestEnv() || allowPhaseStaggerInTest) && keywordIds.length > 0 && typeof shardContextCache?.getOrLoad === 'function' && !staggeredShardCaches.has(shardContextCache)) {
       let staggerWid = toPositiveIntOrNull(explicitWorkspaceId);
       if (staggerWid === null && preloadedShardData?.ownerWorkspacesReliable) {
         for (const kid of keywordIds) {
@@ -311,6 +314,7 @@ export async function runPhase1ASerpBatch(sql, keywordIds, {
         }
       }
       if (staggerWid !== null) {
+        staggeredShardCaches.add(shardContextCache);
         const staggerCtx = await shardContextCache.getOrLoad(staggerWid);
         const staggerMs = Number(staggerCtx?.poolSession?.computePhaseStaggerMs?.({ nowMs: Date.now() }) || 0);
         if (Number.isFinite(staggerMs) && staggerMs > 0) {

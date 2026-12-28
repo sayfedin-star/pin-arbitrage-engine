@@ -180,7 +180,7 @@ export async function runPhase4A8ExpansionsAndGuardOrderTests() {
     'Failed DELETE FROM workspaces must NEVER execute child deletes or orphan reaping'
   );
 
-  // 3. P3-14: deleteCompetitor when another workspace still owns the creator cleans WS2 competitor_seed_pins without deleting competitor_profiles
+  // 3. P3-14: deleteCompetitor when another workspace still owns the creator deactivates WS2 tracked pins without touching retired competitor_seed_pins or deleting competitor_profiles
   const sharedDelSql = createMockSql((q) => {
     if (/creator_workspaces/i.test(q)) return [{ id: 702, username: 'shared_creator', owned: true, other_workspace_count: 1 }];
     if (/SELECT id, username FROM competitor_profiles/i.test(q)) return [{ id: 702, username: 'shared_creator' }];
@@ -189,8 +189,13 @@ export async function runPhase4A8ExpansionsAndGuardOrderTests() {
   const sharedDelRes = await deleteCompetitor(sharedDelSql, 702, { workspaceId: 2 });
   assert.equal(sharedDelRes.deleted, 'shared_creator');
   assert.ok(
-    sharedDelSql.calls.some((c) => /DELETE FROM competitor_seed_pins/i.test(c.sql) && /workspace_id/i.test(c.sql)),
-    'Non-sole-owner creator delete must clean workspace-scoped competitor_seed_pins'
+    sharedDelSql.calls.some((c) => /UPDATE workspace_creator_tracked_pins/i.test(c.sql) && /workspace_id/i.test(c.sql)),
+    'Non-sole-owner creator delete must deactivate workspace-scoped workspace_creator_tracked_pins'
+  );
+  assert.equal(
+    sharedDelSql.calls.some((c) => /competitor_seed_pins/i.test(c.sql)),
+    false,
+    'Non-sole-owner creator delete must emit 0 retired competitor_seed_pins SQL'
   );
   assert.equal(
     sharedDelSql.calls.some((c) => /DELETE FROM competitor_profiles/i.test(c.sql)),

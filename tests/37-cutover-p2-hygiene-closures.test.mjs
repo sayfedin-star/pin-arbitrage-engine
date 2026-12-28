@@ -205,13 +205,19 @@ describe('37. B-P2-1: Strict Snowball & Seed-Deep Pin Validation (Fleet + Direct
               const nonWsCalls = sql.calls.filter((c) => !/FROM workspaces w/i.test(c.sql));
               assert.equal(nonWsCalls.length, 0, `Retired snowball must execute 0 domain SQL queries`);
             }
-            const folderRes = await app.inject({
+            const retiredFolderRes = await app.inject({
               method: 'POST', url: '/api/folders/10/pin-graph-seeds',
               headers: WS_HEADERS(2),
-              payload: JSON.stringify({ pin_ids: badPins, dispatch_now: true })
+              payload: JSON.stringify({ pin_ids: badPins })
             });
-            assert.equal(folderRes.statusCode, 400, `folders pin-graph-seeds pins=${JSON.stringify(badPins)} must reject with 400`);
-            assert.equal(folderRes.json().error, 'BAD_REQUEST');
+            assert.equal(retiredFolderRes.statusCode, 405, 'Retired POST /api/folders/:id/pin-graph-seeds must return 405');
+            const extractRes = await app.inject({
+              method: 'POST', url: '/api/related-pins/extract',
+              headers: WS_HEADERS(2),
+              payload: JSON.stringify({ folder_id: 10, pin_ids: badPins })
+            });
+            assert.equal(extractRes.statusCode, 400, `POST /api/related-pins/extract pins=${JSON.stringify(badPins)} must reject with 400`);
+            assert.equal(extractRes.json().error, 'BAD_REQUEST');
           }
         }
       );

@@ -30,8 +30,9 @@ export const AIMD_RPS_POLICY = Object.freeze({
   additiveStepRps: 0.15,
   healthyWindow: 20,
   p95HealthyCeilingMs: 900,
-  latencyWindow: 8,
-  p95StepDownMs: 1200,
+  p95RecoveryMaxMs: 1200,
+  latencyWindow: 20,
+  p95StepDownMs: 1800,
   proactiveFactor: 0.75,
   backoffFactor: 0.5,
   strikeDecayHealthyWindow: 60

@@ -30,6 +30,7 @@ on:
 concurrency:
   group: overnight-turbo-train
   cancel-in-progress: false
+  queue: max
 
 permissions:
   contents: read
@@ -55,6 +56,7 @@ jobs:
       trigger_origin: ${{ steps.preflight.outputs.trigger_origin }}
       scheduled_for_utc: ${{ steps.preflight.outputs.scheduled_for_utc }}
       run_stage2_creator_sync: ${{ steps.preflight.outputs.run_stage2_creator_sync }}
+      stage2_has_due: ${{ steps.preflight.outputs.stage2_has_due }}
       run_stage3_taxonomy: ${{ steps.preflight.outputs.run_stage3_taxonomy }}
       run_stage4_creator_metrics: ${{ steps.preflight.outputs.run_stage4_creator_metrics }}
       run_stage5_domain_intel: ${{ steps.preflight.outputs.run_stage5_domain_intel }}
@@ -96,7 +98,7 @@ jobs:
 
   # ============================================================================
   # STAGE 1: Daily Pulse (Phase 1A Zone-A SERP -> Phase 1B 20/20 Velocity)
-  # Sole caller job granted COOKIE_ENCRYPTION_KEY* secrets
+  # Secret-isolated Phase 1A caller jobs granted COOKIE_ENCRYPTION_KEY* secrets
   # ============================================================================
   daily-pulse:
     name: Stage 1 - Daily Pulse
@@ -122,12 +124,70 @@ jobs:
       INSTABOX_MACHINE_ID: ${{ secrets.INSTABOX_MACHINE_ID }}
 
   # ============================================================================
+  # STAGE 1 (PHASE 1A PASS 2): Conditional In-DAG SERP Coverage Resume
+  # ============================================================================
+  phase1a-pass2:
+    name: Stage 1 (Phase 1A Pass 2) - SERP Coverage Resume
+    needs: [preflight-guard, daily-pulse]
+    if: always() && !cancelled() && needs.preflight-guard.outputs.should_run == 'true' && needs.daily-pulse.outputs.needs_phase1a_resume == 'true'
+    uses: ./.github/workflows/keyword-intelligence-velocity.yml
+    with:
+      workspace_id: ${{ inputs.workspace_id || 'all' }}
+      enable_serp_harvest: 'true'
+      force_refresh: false
+      force_deep_refresh: false
+      skip_wakeup: 'true'
+      trigger_source: 'overnight'
+    secrets:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      COOKIE_ENCRYPTION_KEY: ${{ secrets.COOKIE_ENCRYPTION_KEY }}
+      COOKIE_ENCRYPTION_KEY_PREV: ${{ secrets.COOKIE_ENCRYPTION_KEY_PREV }}
+      API_SECRET_KEY: ${{ secrets.API_SECRET_KEY }}
+      APP_PUBLIC_URL: ${{ secrets.APP_PUBLIC_URL }}
+      CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+      CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+      INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
+      INSTABOX_MACHINE_ID: ${{ secrets.INSTABOX_MACHINE_ID }}
+
+  # ============================================================================
+  # STAGE 1 (PHASE 1A PASS 3): Conditional In-DAG Final SERP Coverage Resume
+  # ============================================================================
+  phase1a-pass3:
+    name: Stage 1 (Phase 1A Pass 3) - SERP Coverage Final Resume
+    needs: [preflight-guard, daily-pulse, phase1a-pass2]
+    if: always() && !cancelled() && needs.preflight-guard.outputs.should_run == 'true' && needs.phase1a-pass2.outputs.needs_phase1a_resume == 'true'
+    uses: ./.github/workflows/keyword-intelligence-velocity.yml
+    with:
+      workspace_id: ${{ inputs.workspace_id || 'all' }}
+      enable_serp_harvest: 'true'
+      force_refresh: false
+      force_deep_refresh: false
+      skip_wakeup: 'true'
+      trigger_source: 'overnight'
+    secrets:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      COOKIE_ENCRYPTION_KEY: ${{ secrets.COOKIE_ENCRYPTION_KEY }}
+      COOKIE_ENCRYPTION_KEY_PREV: ${{ secrets.COOKIE_ENCRYPTION_KEY_PREV }}
+      API_SECRET_KEY: ${{ secrets.API_SECRET_KEY }}
+      APP_PUBLIC_URL: ${{ secrets.APP_PUBLIC_URL }}
+      CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+      CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+      INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
+      INSTABOX_MACHINE_ID: ${{ secrets.INSTABOX_MACHINE_ID }}
+
+  # ============================================================================
   # STAGE 1 (PASS 2): Conditional In-DAG Phase 1B Resume (100% Zero-Cookie)
+  # Strictly gated on the LAST EXECUTED Stage-1 pass's outputs.needs_resume
   # ============================================================================
   phase1b-pass2:
     name: Stage 1 (Pass 2) - Phase 1B Velocity Resume
-    needs: [preflight-guard, daily-pulse]
-    if: always() && !cancelled() && needs.preflight-guard.outputs.should_run == 'true' && needs.daily-pulse.outputs.needs_resume == 'true'
+    needs: [preflight-guard, daily-pulse, phase1a-pass2, phase1a-pass3]
+    if: >-
+      always() && !cancelled() && needs.preflight-guard.outputs.should_run == 'true' && (
+        (needs.phase1a-pass3.result != 'skipped' && (needs.phase1a-pass3.outputs.needs_resume == 'true' || (needs.phase1a-pass3.result == 'failure' && needs.phase1a-pass3.outputs.needs_resume == ''))) ||
+        (needs.phase1a-pass3.result == 'skipped' && needs.phase1a-pass2.result != 'skipped' && (needs.phase1a-pass2.outputs.needs_resume == 'true' || (needs.phase1a-pass2.result == 'failure' && needs.phase1a-pass2.outputs.needs_resume == ''))) ||
+        (needs.phase1a-pass3.result == 'skipped' && needs.phase1a-pass2.result == 'skipped' && needs.daily-pulse.outputs.needs_resume == 'true')
+      )
     uses: ./.github/workflows/keyword-intelligence-velocity.yml
     with:
       workspace_id: ${{ inputs.workspace_id || 'all' }}
@@ -150,7 +210,7 @@ jobs:
   # ============================================================================
   phase1b-pass3:
     name: Stage 1 (Pass 3) - Phase 1B Velocity Final Resume
-    needs: [preflight-guard, daily-pulse, phase1b-pass2]
+    needs: [preflight-guard, daily-pulse, phase1a-pass2, phase1a-pass3, phase1b-pass2]
     if: always() && !cancelled() && needs.preflight-guard.outputs.should_run == 'true' && needs.phase1b-pass2.outputs.needs_resume == 'true'
     uses: ./.github/workflows/keyword-intelligence-velocity.yml
     with:
@@ -174,8 +234,8 @@ jobs:
   # ============================================================================
   creator-sync:
     name: Stage 2 - Creator Sync
-    needs: [preflight-guard, daily-pulse, phase1b-pass2, phase1b-pass3]
-    if: always() && !cancelled() && needs.preflight-guard.outputs.should_run == 'true' && needs.preflight-guard.outputs.run_stage2_creator_sync == 'true'
+    needs: [preflight-guard, daily-pulse, phase1a-pass2, phase1a-pass3, phase1b-pass2, phase1b-pass3]
+    if: always() && !cancelled() && needs.preflight-guard.outputs.should_run == 'true' && needs.preflight-guard.outputs.run_stage2_creator_sync == 'true' && needs.preflight-guard.outputs.stage2_has_due == 'true'
     uses: ./.github/workflows/crawler-pipeline.yml
     with:
       crawl_mode: 'refresh'
@@ -349,7 +409,7 @@ jobs:
           label: 'VPS global cache invalidation [domains,pins,folders,pulse] (Stage 6 rollup fallback)'
 
   # ============================================================================
-  # STAGE 7: Zero-Minute Handoff to Overnight Tail Drain (Newborn -> Related Pins)
+  # STAGE 7: Zero-Minute Handoff to Overnight Tail Drain (Newborn Re-Hunt)
   # ============================================================================
   kickoff-tail:
     name: Stage 7 - Kickoff Overnight Tail Drain
@@ -360,7 +420,6 @@ jobs:
     outputs:
       http_status: ${{ steps.kickoff.outputs.http_status }}
       tail_stage: ${{ steps.kickoff.outputs.tail_stage }}
-      cutoff_reached: ${{ steps.kickoff.outputs.cutoff_reached }}
       dispatched_count: ${{ steps.kickoff.outputs.dispatched_count }}
       error_count: ${{ steps.kickoff.outputs.error_count }}
       outcome_ok: ${{ steps.kickoff.outputs.outcome_ok }}
@@ -372,13 +431,13 @@ jobs:
           persist-credentials: false
           sparse-checkout: .github/actions/notify-fanout
 
-      - name: 2. Kickoff Overnight Tail Drain (Newborn -> Related Pins)
+      - name: 2. Kickoff Overnight Tail Drain (Newborn Re-Hunt)
         id: kickoff
         uses: ./.github/actions/notify-fanout
         with:
           app-public-url: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
           api-secret-key: ${{ secrets.API_SECRET_KEY }}
-          endpoint: '/api/overnight/tail-drain/start?trigger_source=overnight_tail'
+          endpoint: '/api/overnight/tail-drain/start?trigger_source=overnight_tail&github_run_id=${{ github.run_id }}'
           source: 'overnight_tail'
           workspace-id: ${{ inputs.workspace_id || 'all' }}
           workspace-id-mode: 'raw'
@@ -392,7 +451,7 @@ jobs:
   # ============================================================================
   overnight-digest:
     name: Stage 8 - Overnight Digest & Cleanup
-    needs: [preflight-guard, daily-pulse, phase1b-pass2, phase1b-pass3, creator-sync, taxonomy-harvester, taxonomy-harvester-pass2, creator-profile-metrics, domain-intelligence, maintenance-retention, kickoff-tail]
+    needs: [preflight-guard, daily-pulse, phase1a-pass2, phase1a-pass3, phase1b-pass2, phase1b-pass3, creator-sync, taxonomy-harvester, taxonomy-harvester-pass2, creator-profile-metrics, domain-intelligence, maintenance-retention, kickoff-tail]
     if: always() && (needs.preflight-guard.outputs.should_run == 'true' || needs.preflight-guard.result == 'failure' || needs.preflight-guard.result == 'cancelled')
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -439,6 +498,18 @@ jobs:
           STAGE1_RESULT: ${{ needs.daily-pulse.result }}
           STAGE1_NEEDS_RESUME: ${{ needs.daily-pulse.outputs.needs_resume }}
           STAGE1_REMAINING_DUE: ${{ needs.daily-pulse.outputs.remaining_due }}
+          STAGE1_NEEDS_PHASE1A_RESUME: ${{ needs.daily-pulse.outputs.needs_phase1a_resume }}
+          STAGE1_REMAINING_PHASE1A_DUE: ${{ needs.daily-pulse.outputs.remaining_phase1a_due }}
+          STAGE1A_P2_RESULT: ${{ needs.phase1a-pass2.result }}
+          STAGE1A_P2_NEEDS_RESUME: ${{ needs.phase1a-pass2.outputs.needs_resume }}
+          STAGE1A_P2_REMAINING_DUE: ${{ needs.phase1a-pass2.outputs.remaining_due }}
+          STAGE1A_P2_NEEDS_PHASE1A_RESUME: ${{ needs.phase1a-pass2.outputs.needs_phase1a_resume }}
+          STAGE1A_P2_REMAINING_PHASE1A_DUE: ${{ needs.phase1a-pass2.outputs.remaining_phase1a_due }}
+          STAGE1A_P3_RESULT: ${{ needs.phase1a-pass3.result }}
+          STAGE1A_P3_NEEDS_RESUME: ${{ needs.phase1a-pass3.outputs.needs_resume }}
+          STAGE1A_P3_REMAINING_DUE: ${{ needs.phase1a-pass3.outputs.remaining_due }}
+          STAGE1A_P3_NEEDS_PHASE1A_RESUME: ${{ needs.phase1a-pass3.outputs.needs_phase1a_resume }}
+          STAGE1A_P3_REMAINING_PHASE1A_DUE: ${{ needs.phase1a-pass3.outputs.remaining_phase1a_due }}
           STAGE1P2_RESULT: ${{ needs.phase1b-pass2.result }}
           STAGE1P2_NEEDS_RESUME: ${{ needs.phase1b-pass2.outputs.needs_resume }}
           STAGE1P2_REMAINING_DUE: ${{ needs.phase1b-pass2.outputs.remaining_due }}
@@ -447,6 +518,7 @@ jobs:
           STAGE1P3_REMAINING_DUE: ${{ needs.phase1b-pass3.outputs.remaining_due }}
           STAGE2_RESULT: ${{ needs.creator-sync.result }}
           STAGE2_ENABLED: ${{ needs.preflight-guard.outputs.run_stage2_creator_sync }}
+          STAGE2_HAS_DUE: ${{ needs.preflight-guard.outputs.stage2_has_due }}
           STAGE3_RESULT: ${{ needs.taxonomy-harvester.result }}
           STAGE3_ENABLED: ${{ needs.preflight-guard.outputs.run_stage3_taxonomy }}
           STAGE3_NEEDS_RESUME: ${{ needs.taxonomy-harvester.outputs.needs_resume }}
@@ -459,7 +531,6 @@ jobs:
           STAGE7_RESULT: ${{ needs.kickoff-tail.result }}
           STAGE7_HTTP_STATUS: ${{ needs.kickoff-tail.outputs.http_status }}
           STAGE7_TAIL_STAGE: ${{ needs.kickoff-tail.outputs.tail_stage }}
-          STAGE7_CUTOFF_REACHED: ${{ needs.kickoff-tail.outputs.cutoff_reached }}
           STAGE7_DISPATCHED_COUNT: ${{ needs.kickoff-tail.outputs.dispatched_count }}
           STAGE7_ERROR_COUNT: ${{ needs.kickoff-tail.outputs.error_count }}
           STAGE7_OUTCOME_OK: ${{ needs.kickoff-tail.outputs.outcome_ok }}

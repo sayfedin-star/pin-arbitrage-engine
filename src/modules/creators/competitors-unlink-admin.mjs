@@ -8,7 +8,6 @@
 import { runInTx } from '../../db/client.mjs';
 import { escapeSqlWildcards } from '../../utils.mjs';
 import { normalizePinterestUsername } from '../../domain/normalizers.mjs';
-import { pruneOrphanCandidateGraphNodes } from '../related-pins/graph-writer.mjs';
 import {
   dismissCreatorInFolder,
   dismissCreatorInWorkspace,
@@ -106,12 +105,6 @@ async function unlinkCompetitorLinksTx(tx, { targetId, targetUsername, wid, remo
     } else {
       await tx`DELETE FROM workspace_creator_tracked_pins WHERE competitor_id = ${targetId};`;
       await tx`DELETE FROM folder_competitor_items WHERE competitor_id = ${targetId};`;
-    }
-    const deletedSeeds = wid !== null
-      ? await tx`DELETE FROM competitor_seed_pins WHERE workspace_id = ${wid} AND competitor_id = ${targetId} RETURNING pin_id;`
-      : await tx`DELETE FROM competitor_seed_pins WHERE competitor_id = ${targetId} RETURNING pin_id;`;
-    if (Array.isArray(deletedSeeds) && deletedSeeds.length > 0) {
-      await pruneOrphanCandidateGraphNodes(tx, deletedSeeds.map((r) => r.pin_id));
     }
   } else if (wid !== null && !removeFromWatchlist && targetUsername) {
     const [wlCheck] = await tx`

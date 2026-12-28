@@ -196,9 +196,8 @@ describe('223.1 [Fix 1 / C9-P1A] Continuous Overnight Heartbeat Renewal (DB & Ta
 });
 
 describe('223.2 [Fix 1 / C9-P1A] Stage 7 runOvernightTailDrain kickoff_tail Heartbeat Coverage', () => {
-  it('writes kickoff_tail heartbeat on active/dispatched overnight_tail work and skips dryRun, cutoff, idle, and non-tail triggers', async () => {
+  it('writes kickoff_tail heartbeat on active/dispatched overnight_tail work and skips dryRun, yielded, idle, and non-tail triggers', async () => {
     const beforeCutoffMs = Date.parse('2026-12-25T03:30:00.000Z');
-    const afterCutoffMs = Date.parse('2026-12-25T08:15:00.000Z');
     const makeDueNbSql = () => createOvernightStateSql((q) => {
       if (/due_keywords[\s\S]*FROM keyword_folders kf/i.test(q)) {
         return [{ folder_id: 10, workspace_id: 1, folder_name: 'Camp', newborn_crawl_enabled: true, newborn_cadence_days: 10, ws_default_cadence_days: 10, metadata: {}, due_keywords: ['cozy rug'] }];
@@ -225,27 +224,23 @@ describe('223.2 [Fix 1 / C9-P1A] Stage 7 runOvernightTailDrain kickoff_tail Hear
       assert.equal((await runOvernightTailDrain(activeSql, { workspaceId: 1, globalHandoff: true, env: GH_ENV, nowMs: beforeCutoffMs })).stage, 'newborn_rehunt_active');
       assert.equal((await readOvernightStageHeartbeat(activeSql, { nowMs: beforeCutoffMs + 1000 }))?.stage, 'kickoff_tail');
 
-      // 3. Related Pins dispatched -> writes kickoff_tail heartbeat
-      const rpSql = createOvernightStateSql((q, params) => {
-        if (/INSERT INTO cluster_seeds/i.test(q)) return (params.find(Array.isArray) || []).map((pin_id) => ({ pin_id }));
-        if (/FROM campaign_pin_graph_seeds cpgs/i.test(q)) return [{ workspace_id: 2, pin_id: '777777777777', workspace_pin_graph_rules: { max_pages: 10 } }];
-        return [];
-      });
-      assert.equal((await runOvernightTailDrain(rpSql, { env: GH_ENV, nowMs: beforeCutoffMs })).stage, 'related_pins_drain');
-      assert.equal((await readOvernightStageHeartbeat(rpSql, { nowMs: beforeCutoffMs + 1000 }))?.stage, 'kickoff_tail');
+      // 3. Active non-kickoff overnight stage (daily_pulse) -> yields cleanly to next night without overwriting daily_pulse heartbeat
+      const yieldSql = createOvernightStateSql();
+      await writeOvernightStageHeartbeat(yieldSql, { stage: 'daily_pulse', githubRunId: 'ov-next', nowMs: beforeCutoffMs });
+      const yieldRes = await runOvernightTailDrain(yieldSql, { env: GH_ENV, nowMs: beforeCutoffMs + 500 });
+      assert.deepEqual([yieldRes.stage, yieldRes.dispatched_count], ['yielded_to_next_night', 0]);
+      assert.equal((await readOvernightStageHeartbeat(yieldSql, { nowMs: beforeCutoffMs + 1000 }))?.stage, 'daily_pulse');
 
-      // 4. dryRun, cutoff_reached, idle, and non-overnight_tail triggers NEVER write heartbeat
-      const [drySql, cutSql, idleSql, manualSql] = [makeDueNbSql(), createOvernightStateSql(), createOvernightStateSql(), makeDueNbSql()];
+      // 4. dryRun, idle, and non-overnight_tail triggers NEVER write kickoff_tail heartbeat
+      const [drySql, idleSql, manualSql] = [makeDueNbSql(), createOvernightStateSql(), makeDueNbSql()];
       await runOvernightTailDrain(drySql, { env: GH_ENV, dryRun: true, nowMs: beforeCutoffMs });
-      assert.equal((await runOvernightTailDrain(cutSql, { env: GH_ENV, nowMs: afterCutoffMs })).stage, 'cutoff_reached');
       assert.equal((await runOvernightTailDrain(idleSql, { env: GH_ENV, nowMs: beforeCutoffMs })).stage, 'idle');
       await runOvernightTailDrain(manualSql, { env: GH_ENV, triggerSource: 'manual', nowMs: beforeCutoffMs });
       assert.deepEqual([
         await readOvernightStageHeartbeat(drySql, { nowMs: beforeCutoffMs + 1000 }),
-        await readOvernightStageHeartbeat(cutSql, { nowMs: afterCutoffMs + 1000 }),
         await readOvernightStageHeartbeat(idleSql, { nowMs: beforeCutoffMs + 1000 }),
         await readOvernightStageHeartbeat(manualSql, { nowMs: beforeCutoffMs + 1000 })
-      ], [null, null, null, null]);
+      ], [null, null, null]);
     });
   });
 });

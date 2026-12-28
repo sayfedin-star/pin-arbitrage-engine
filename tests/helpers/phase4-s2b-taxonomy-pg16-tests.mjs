@@ -39,10 +39,10 @@ import { createMockSql, withMockedGlobalFetch } from './mock-harness.mjs';
 
 export function registerPhase4S2bTaxonomyFleetTests() {
   describe('51D. Stage-0 Dynamic Volume Routing & Unified DB MANIFEST_KEY Snapshot Store', () => {
-    it('routes 0->noop and scales 1..12 interactive/cron & 1..6 fanout dynamic shards accurately', () => {
+    it('routes 0->noop and scales 1..20 interactive/cron & 1..6 fanout dynamic shards accurately', () => {
       assert.deepEqual(computeDynamicShardPlan(0), { strategy: 'noop', shardCount: 0, shards: [] });
       assert.deepEqual(computeDynamicShardPlan(1), {
-        strategy: 'sharded', shardCount: 1, shards: [{ worker_index: 0, worker_total: 1, shard_slot: 1 }], maxShards: 12, lane: 'interactive'
+        strategy: 'sharded', shardCount: 1, shards: [{ worker_index: 0, worker_total: 1, shard_slot: 1 }], maxShards: 20, lane: 'interactive'
       });
       const p3 = computeDynamicShardPlan(250);
       assert.equal(p3.strategy, 'sharded');
@@ -51,7 +51,7 @@ export function registerPhase4S2bTaxonomyFleetTests() {
         { worker_index: 1, worker_total: 3, shard_slot: 2 },
         { worker_index: 2, worker_total: 3, shard_slot: 3 }
       ]);
-      assert.deepEqual([100, 200, 1000, 5000].map((n) => computeDynamicShardPlan(n).shardCount), [1, 2, 10, 12]);
+      assert.deepEqual([100, 200, 1000, 5000].map((n) => computeDynamicShardPlan(n).shardCount), [1, 2, 10, 20]);
       assert.deepEqual(
         [1, 150, 500, 1000].map((n) => computeDynamicShardPlan(n, { triggerSource: 'fanout' }).shardCount),
         [1, 2, 5, 6]

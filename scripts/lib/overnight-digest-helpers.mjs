@@ -67,12 +67,13 @@ function sanitizeMdCell(val, maxLen = 120) {
   return redactSecrets(String(val ?? '')).replace(/[\r\n\0|]+/g, ' ').trim().slice(0, maxLen);
 }
 
-function formatStageBadge(result, optionalPass2 = false, disabledBySetting = false) {
+function formatStageBadge(result, optionalPass2 = false, disabledBySetting = false, skippedZeroDue = false) {
   if (result === 'success') return '✅ success';
   if (result === 'failure') return '❌ failure';
   if (result === 'cancelled') return '🛑 cancelled';
   if (result === 'skipped') {
     if (disabledBySetting === true) return '⏸️ skipped (disabled in /settings)';
+    if (skippedZeroDue === true) return '⏭️ skipped (0 due)';
     return optionalPass2 ? '⏭️ skipped (not needed)' : '⏭️ skipped';
   }
   return '⚪ unknown';
@@ -138,11 +139,13 @@ export function buildAnomalyWebhookPayload(digest) {
       phase1a_stranded_leases_count: toNonNegInt(p1a.stranded_leases_count),
       stage7_stage: digest?.stage7?.tail_stage || '',
       stage7_http_status: Number(digest?.stage7?.http_status || 0),
-      stage7_cutoff_reached: Boolean(digest?.stage7?.cutoff_reached),
       stage7_error_count: Number(digest?.stage7?.error_count || 0),
       cookie_healthy_count: Number(digest?.cookie_pool?.healthy_count || 0),
       cookie_total_count: Number(digest?.cookie_pool?.total_cookies || 0),
       cookie_max_daily_requests: Number(digest?.cookie_pool?.max_cookie_daily_requests || 0),
+      cookie_aimd_floor_latched_count: toNonNegInt(digest?.cookie_pool?.aimd_floor_latched_count),
+      wake_shield_armed: digest?.wake_shield_state?.armed === true,
+      wake_shield_consecutive_misses: toNonNegInt(digest?.wake_shield_state?.consecutive_misses),
       db_size_bytes: Number(digest?.database?.db_size_bytes || 0),
       db_size_delta_bytes: digest?.database?.db_size_delta_bytes ?? null,
       db_size_delta_pct: digest?.database?.db_size_delta_pct ?? null,
@@ -245,7 +248,7 @@ export function renderOvernightDigestMarkdown(digest) {
 
   const stageRows = (Array.isArray(digest?.stages) ? digest.stages : []).map((s) => [
     sanitizeMdCell(s.label),
-    formatStageBadge(s.result, s.optional_pass2, s.disabled_by_setting)
+    formatStageBadge(s.result, s.optional_pass2, s.disabled_by_setting, s.skipped_zero_due)
   ]);
   parts.push('### 1. Pipeline Stage Outcomes\n' + renderMarkdownTable(['Stage', 'Outcome'], stageRows, ['left', 'left']));
 
@@ -290,8 +293,8 @@ export function renderOvernightDigestMarkdown(digest) {
       ['Phase 1A Auth-SERP Coverage', p1aStr],
       ['Phase 1B PidgetsDeferred', `${p1b.pidgets_deferred || 0} (latest transient=${p1b.latest_transient_deferred || 0}, total=${p1b.total_transient_deferred || 0}, recovered=${p1b.recovered_transient_deferred || 0}, remaining_due=${p1b.remaining_due || 0})`],
       ['Phase 1B Stamped Stubs', `${stampedTotal} distinct (db_today=${stampedDb}, manifest_stamped=${stampedManifest}, same_day_attempt_skipped=${attemptSkipped})`],
-      ['Stage 7 Tail Drain', `result=${sanitizeMdCell(s7.result || 'unknown')} · http=${s7.http_status || 0} · stage=${sanitizeMdCell(s7.tail_stage || 'n/a')} · dispatched=${s7.dispatched_count || 0} · errors=${s7.error_count || 0} · cutoff=${s7.cutoff_reached ? 'true' : 'false'}`],
-      ['Cookie Pool Health', `healthy=${cp.healthy_count || 0}/${cp.total_cookies || 0} (enabled=${cp.enabled_cookies || 0}, cooldown=${cp.cooldown_count || 0}, expired=${cp.expired_count || 0})`],
+      ['Stage 7 Tail Drain', `result=${sanitizeMdCell(s7.result || 'unknown')} · http=${s7.http_status || 0} · stage=${sanitizeMdCell(s7.tail_stage || 'n/a')} · dispatched=${s7.dispatched_count || 0} · errors=${s7.error_count || 0}`],
+      ['Cookie Pool Health', `healthy=${cp.healthy_count || 0}/${cp.total_cookies || 0} (enabled=${cp.enabled_cookies || 0}, cooldown=${cp.cooldown_count || 0}, expired=${cp.expired_count || 0}${toNonNegInt(cp.aimd_floor_latched_count) > 0 ? `, aimd_floor_latched=${toNonNegInt(cp.aimd_floor_latched_count)}` : ''})`],
       ['Cookie Daily Requests (UTC)', `total=${cp.total_daily_requests || 0} · max_single_cookie=${cp.max_cookie_daily_requests || 0}`],
       ['PG16 Database Size', `${formatBytes(db.db_size_bytes || 0)} — ${dbDeltaStr}`],
       ['Anomaly Webhook', wh.sent ? `Sent (HTTP ${wh.status})` : (wh.error ? `Delivery failed: ${sanitizeMdCell(wh.error)}` : `Not sent (${sanitizeMdCell(wh.skipped_reason || 'no_anomalies')})`)]

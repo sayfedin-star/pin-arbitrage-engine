@@ -289,13 +289,20 @@ describe('177.5 Fastify Manual Dispatch Collision Guard (409 Block, force Overri
         assert.equal(scoped.statusCode, 200, scoped.body);
         assert.deepEqual([scoped.json().overnight_active, scoped.json().shard_cap, fetches], [true, 4, 2]);
 
-        const tailRes = await app.inject({
+        const retiredTail = await app.inject({
           method: 'POST', url: '/api/watchlist/pins/scheduled-related/trigger',
           headers: { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' },
           payload: { source: 'overnight_tail', trigger_source: 'overnight_tail', dry_run: true }
         });
+        assert.equal(retiredTail.statusCode, 404, 'Retired scheduled-related trigger must return 404');
+
+        const tailRes = await app.inject({
+          method: 'POST', url: '/api/overnight/tail-drain/start',
+          headers: { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' },
+          payload: { source: 'overnight_tail', trigger_source: 'overnight_tail', dry_run: true }
+        });
         assert.equal(tailRes.statusCode, 200, tailRes.body);
-        assert.equal(tailRes.json().trigger_source, 'overnight_tail');
+        assert.deepEqual([tailRes.json().trigger_source, tailRes.json().stage, tailRes.json().dispatched_count], ['overnight_tail', 'yielded_to_next_night', 0]);
       });
     } finally {
       await app.close();
@@ -348,9 +355,14 @@ describe('177.6 Stage 0 Heartbeat Refresh & Manual <= 4 Shard Cap (Stages 1, 2, 
     const dmManual = await runDomainEnrichPlan(sql, parseDomainEnrichArgs(['--plan', '--mode=full', '--workspace-id=1', '--trigger-source=manual'], {}));
     assert.deepEqual([dmManual.maxShards, dmManual.shardCount], [4, 4]);
 
+    const callsBeforeS6 = sql.calls.length;
     await runMaintenanceRetention({ sql, argv: ['--dry-run', '--skip-analyze'], env: { TRIGGER_SOURCE: 'overnight', GITHUB_RUN_ID: 'ov-s6' } });
-    const hb6 = await readOvernightStageHeartbeat(sql);
-    assert.deepEqual([hb6?.stage, hb6?.github_run_id], ['maintenance_retention', 'ov-s6']);
+    const s6Calls = sql.calls.slice(callsBeforeS6);
+    assert.ok(
+      s6Calls.some((c) => /INSERT INTO public\.trends_cache/i.test(c.sql) && JSON.stringify(c.values).includes('"maintenance_retention"') && JSON.stringify(c.values).includes('"ov-s6"')),
+      'Stage 6 must write maintenance_retention heartbeat during execution'
+    );
+    assert.equal(await readOvernightStageHeartbeat(sql), null, 'Stage 6 must clear maintenance_retention heartbeat on exit (P0-1)');
   });
 });
 

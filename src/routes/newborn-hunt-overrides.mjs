@@ -14,7 +14,6 @@ import { createHttpError } from '../http/security-and-response.mjs';
 import {
   EXTRACTION_TARGET_BOUNDS,
   VALID_DEFAULT_CAPSULE_MODES,
-  VALID_RELATED_PIN_ENGINE_MODES,
   WORKSPACE_OPERATIONAL_DEFAULTS
 } from '../modules/workspaces/context.mjs';
 import { hasOwn, isPlainObj, safeNum } from './route-helpers.mjs';
@@ -91,15 +90,6 @@ export function buildHuntOverridesFromBody(body = {}) {
       throw createHttpError(400, `Invalid capsule_mode. Allowed values: ${VALID_DEFAULT_CAPSULE_MODES.join(', ')}`, { code: 'BAD_REQUEST' });
     }
     patch.discovery = { ...(patch.discovery || {}), capsule_mode: cleanCapsuleMode };
-  }
-
-  const rawEngineMode = body?.related_engine_mode ?? body?.engine_mode;
-  if (hasNonEmptyParam(rawEngineMode)) {
-    const cleanEngine = typeof rawEngineMode === 'string' ? rawEngineMode.trim().toLowerCase() : '';
-    if (!VALID_RELATED_PIN_ENGINE_MODES.includes(cleanEngine)) {
-      throw createHttpError(400, `Invalid related_engine_mode. Allowed values: ${VALID_RELATED_PIN_ENGINE_MODES.join(', ')}`, { code: 'BAD_REQUEST' });
-    }
-    patch.discovery = { ...(patch.discovery || {}), related_engine_mode: cleanEngine };
   }
 
   const p = (body?.paths && typeof body.paths === 'object') ? body.paths : null;

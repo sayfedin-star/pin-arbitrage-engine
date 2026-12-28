@@ -188,7 +188,7 @@ describe('222.1 [P1-1] Mid-Run Disabled Cookie Preserves Vault State & Rotates C
         }
         return fn(sel);
       }, opts);
-      const stg7Res = await router.requestJson('https://www.pinterest.com/resource/RelatedPinFeedResource/get/', { endpointKey: 'related_pin_feed' });
+      const stg7Res = await router.requestJson('https://www.pinterest.com/resource/RelatedModulesResource/get/', { endpointKey: 'related_modules' });
       assert.deepEqual([stg7Res.ok, stg7Res.usedAuthCookie, stg7Hits, expiredWrites.length, stg7Pool.getSlotById(101).expired], [true, true, { 101: 0, 202: 1 }, 0, false]);
     } finally { resetTransport(); }
   });
@@ -286,7 +286,7 @@ describe('222.2 [P1-2] Mid-Sleep Sibling Cooldown Extension Never Triggers Perma
       assert.deepEqual([burst1Auth, isZoneADisabled(), diag.auth_guard_fallback, stgRouter.canUseAuthSession, stgPool.getSlotById(101).expired], [false, false, 'cooldown_active', true, false]);
       // Burst 2: sleeps remaining 200s -> Auth resumes cleanly!
       const burst2Auth = await runZoneABurst(async (r) => {
-        const res = await r.requestJson('https://www.pinterest.com/resource/RelatedPinFeedResource/get/', { endpointKey: 'related_pin_feed' });
+        const res = await r.requestJson('https://www.pinterest.com/resource/RelatedModulesResource/get/', { endpointKey: 'related_modules' });
         return { auth: r.canUseAuthSession, ok: res.ok, usedAuthCookie: res.usedAuthCookie };
       });
       assert.deepEqual(burst2Auth, { auth: true, ok: true, usedAuthCookie: true });

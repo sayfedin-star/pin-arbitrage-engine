@@ -277,11 +277,11 @@ export function clearNewbornInflightRunsForTest() {
  * Reaped `'waiting_for_serp'` runs trigger `schedulePostCrawlFanout` so Stage-3 never drops.
  */
 export async function reapStaleNewbornRuns(sql, {
-  maxQueuedMin = 30, maxRunningMin = 210, maxChainedWaitMin = 150,
+  maxQueuedMin = 240, maxRunningMin = 210, maxChainedWaitMin = 150,
   workspaceId = null, nowMs = Date.now(), excludeRunId = null, env = null, ctx = null
 } = {}) {
   if (!sql || typeof sql !== 'function') return { reapedCount: 0, reapedIds: [] };
-  const safeQueuedMin = Math.max(1, Math.min(1440, Math.round(Number(maxQueuedMin) || 30)));
+  const safeQueuedMin = Math.max(1, Math.min(1440, Math.round(Number(maxQueuedMin) || 240)));
   const safeRunningMin = Math.max(5, Math.min(1440, Math.round(Number(maxRunningMin) || 210)));
   const safeChainedMin = Math.max(5, Math.min(1440, Math.round(Number(maxChainedWaitMin) || 150)));
   const safeDeferredChainedMin = Math.max(safeChainedMin, 480);

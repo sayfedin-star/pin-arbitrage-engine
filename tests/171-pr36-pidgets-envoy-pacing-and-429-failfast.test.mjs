@@ -32,7 +32,7 @@ import {
 import { globalPinterestAimdController } from '../src/core/pinterest/aimd-controller.mjs';
 import { pinterestFetch, pinterestRequestJson } from '../src/core/pinterest/client.mjs';
 import { fetchPinsBatchFromPidgets } from '../src/core/pinterest/pin-pidgets.mjs';
-import { hydrateRelatedPinCandidatesPidgets } from '../src/modules/pins/related-pin-hydrator.mjs';
+import { trackRelatedPinCandidatesBatch } from '../src/modules/pins/related-pin-tracker.mjs';
 import { resolveLivePinForSync } from '../src/routes/pins-helpers.mjs';
 import { pretriageCandidatesWithPidgets } from '../src/modules/newborn/surface-pidgets-pretriage.mjs';
 import { NewbornCookieRouter } from '../src/modules/newborn/cookie-router.mjs';
@@ -389,18 +389,17 @@ describe('171.5 Full retryAfter Propagation Across All Downstream Pidgets Caller
         assert.ok(repins2.retry_after >= 595 && repins2.retry_after <= 600, `Expected ~600s, got ${repins2.retry_after}`);
       });
 
-      // 2. related-pin-hydrator.mjs: live 429 map & thrown CircuitBreakerOpenError
-      resetAll();
-      const hydSql = createMockSql(() => [{ candidate_pin_id: '930000000010' }, { candidate_pin_id: '930000000011' }]);
-      await withMockedGlobalFetch(async () => new Response('Too Many Requests', { status: 429, headers: { 'retry-after': '600', 'x-pinterest-rate-limited': 'true' } }), async () => {
-        const h1 = await hydrateRelatedPinCandidatesPidgets({ sql: hydSql, seedPinId: '930000000000', workspaceId: 1 });
-        assert.deepEqual([h1.ok, h1.status, h1.rate_limited, h1.retry_after], [false, 429, true, 600]);
+      // 2. related-pin-tracker.mjs: 100% Zero-VPS-Egress (0 Pidgets calls even when Pidgets breaker is OPEN)
+      globalPidgetsCircuitBreaker.trip('HTTP 429', Date.now(), '600');
+      const trkSql = createMockSql((q) => {
+        if (/WITH visible_links/i.test(q)) return [{ owned: true, anchor_ts: '2026-12-01T00:00:00Z' }];
+        if (/FROM candidate_graph_nodes/i.test(q)) return [{ seed_pin_id: '930000000000', candidate_pin_id: '930000000010', title: 'CGN Pin', saves: 250, repins: 20 }];
+        return [];
       });
-      const hThrown = await hydrateRelatedPinCandidatesPidgets({
-        sql: hydSql, seedPinId: '930000000000', workspaceId: 1,
-        fetchPidgetsFn: async () => { throw new CircuitBreakerOpenError('open', { host: 'pidgets', retryAfterSeconds: 480 }); }
+      await withMockedGlobalFetch(async () => { throw new Error('unexpected_vps_egress'); }, async () => {
+        const trk = await trackRelatedPinCandidatesBatch({ sql: trkSql, seedPinId: '930000000000', candidatePinIds: ['930000000010'], watchlistOnly: true, workspaceId: 1 });
+        assert.deepEqual([trk.success, trk.tracked_pin_ids], [true, ['930000000010']]);
       });
-      assert.deepEqual([hThrown.ok, hThrown.status, hThrown.rate_limited, hThrown.retry_after], [false, 429, true, 480]);
 
       // 3. surface-pidgets-pretriage.mjs: HTTP 429, open breaker, unparseable header fallback, thrown CB, default concurrency=2
       resetAll();
@@ -477,6 +476,7 @@ describe('171.5 Full retryAfter Propagation Across All Downstream Pidgets Caller
         await withMockedGlobalFetch(async (u) => (String(u).includes('widgets.pinterest.com') ? new Response('Too Many Requests', { status: 429, headers: { 'x-retry-after': '540' } }) : new Response('<rss><channel></channel></rss>', { status: 200 })), async () => {
           const lpRes = await app.inject({ method: 'GET', url: '/api/creators/chef_preview/latest-pins', headers: wsHeaders });
           assert.deepEqual([lpRes.statusCode, lpRes.headers['retry-after'], lpRes.headers['x-circuit-breaker'], lpRes.json().retry_after], [429, '540', 'OPEN', 540]);
+          assert.equal((await app.inject({ method: 'POST', url: '/api/pins/930000000000/related-pins/hydrate', headers: wsHeaders, payload: {} })).statusCode, 404);
         });
       } finally {
         await app.close();

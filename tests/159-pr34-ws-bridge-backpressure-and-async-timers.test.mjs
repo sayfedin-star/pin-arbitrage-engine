@@ -303,7 +303,7 @@ describe('159.3 [P2-25] Abortable Dialer, Cluster HTTP 429 Sleep & Lease Heartbe
     setTimeout(() => ac.abort(), 30).unref?.();
     const t0 = Date.now();
     await assert.rejects(
-      () => fetchWithRetry('https://www.pinterest.com/resource/RelatedModulesResource/get/', {}, 3, {
+      () => fetchWithRetry('https://www.pinterest.com/resource/RelatedPinFeedResource/get/', {}, 3, {
         signal: ac.signal, circuitBreaker: null, aimdController: null,
         fetchImpl: async () => { fetchCalls += 1; return new Response('Too Many Requests', { status: 429 }); }
       }),

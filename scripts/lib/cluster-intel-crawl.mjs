@@ -8,7 +8,11 @@
 import { parseStrictPositiveInt as parsePositiveWorkspaceId } from '../../src/lib/validators.mjs';
 import { DEFAULT_GUARD_TTL_MS } from '../../src/lib/cookie-runtime-policy.mjs';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
-import { buildZoneARelatedModulesHeaders } from '../../src/core/pinterest/client-transport.mjs';
+import { formatPinterestAuthCookie } from '../../src/core/pinterest/index.mjs';
+import {
+  buildBaseXhrHeaders,
+  stripAllCookiesFromHeaders
+} from '../../src/core/pinterest/client-transport.mjs';
 import { WORKSPACE_OPERATIONAL_DEFAULTS, getWorkspaceSettingsBundle } from '../../src/modules/workspaces/context.mjs';
 import { loadWorkspaceCookiePool } from '../../src/modules/workspaces/cookie-pool.mjs';
 import { createCookiePoolSession } from '../../src/modules/workspaces/cookie-pool-session.mjs';
@@ -97,6 +101,23 @@ async function persistPinGraphCapsulesToExpansions(sql, sqlWithRetry, { seed, pi
   return totalUpserted;
 }
 
+function buildRelatedSeedHeaders({ pinId = '', rawCookie = '' } = {}) {
+  const cleanPinId = String(pinId || '').trim();
+  const sourceUrl = cleanPinId ? `/pin/${cleanPinId}/` : '/';
+  const guestHeaders = stripAllCookiesFromHeaders(buildBaseXhrHeaders({
+    sourceUrl,
+    handler: 'www/pin/[id].js',
+    referer: `https://www.pinterest.com${sourceUrl}`,
+    extraHeaders: { Origin: 'https://www.pinterest.com', 'Screen-Dpr': '1' }
+  }));
+  const authCookie = formatPinterestAuthCookie(rawCookie);
+  return {
+    headers: authCookie ? { ...guestHeaders, Cookie: authCookie } : { ...guestHeaders },
+    guestHeaders,
+    usedAuthCookie: Boolean(authCookie)
+  };
+}
+
 function resolveEffectiveShardIndex(explicitIndex, env = process.env) {
   for (const raw of [explicitIndex, env?.WORKER_INDEX, env?.SHARD_INDEX]) {
     if (raw === null || raw === undefined || raw === '') continue;
@@ -167,14 +188,16 @@ export async function crawlSeed(sql, seed, {
         : fleetPacing)
     : { enabled: true, activeShards: effectiveShardTotal, safeRpsPerCookie: 2.0 };
 
-  // Phase 1.6 P0-1: `guest_only_discovery` is strictly Discovery-scoped and never strips Vault cookies here.
-  // `personalized` (`RelatedModulesResource`) is strictly ZERO_COOKIE and never consumes Zone-A cookies.
+  // Option A 2-Mode SSOT:
+  // - `'seo_pure'` (Default): strictly ZERO_COOKIE (`RelatedPinFeedResource`) — never loads cookies or consumes Zone-A quota.
+  // - `'personalized'`: AUTH_SESSION (`RelatedModulesResource`, `authLane: 'related_pins'`) with auto-degrade to `'seo_pure'`.
   let poolSession = (poolSessionByWorkspace instanceof Map) ? (poolSessionByWorkspace.get(seedWorkspaceId) || null) : null;
   let ownsLocalPoolSession = false;
-  if (!poolSession && engineMode !== 'personalized') {
+  if (!poolSession && engineMode === 'personalized') {
     const pool = await loadWorkspaceCookiePool(sql, seedWorkspaceId, { env, enabledOnly: true });
     poolSession = createCookiePoolSession(sql, seedWorkspaceId, {
       cookies: pool.cookies,
+      authLane: 'related_pins',
       shardIndex: effectiveShardIndex,
       guardTtlMs: DEFAULT_GUARD_TTL_MS,
       ...(resolvedFleetPacing ? { fleetPacing: resolvedFleetPacing } : {}),
@@ -189,16 +212,16 @@ export async function crawlSeed(sql, seed, {
 
   let crawlPagesResult = null;
   let finalSeedAuthState = null;
-  let guestHeaders = buildZoneARelatedModulesHeaders({ pinId, rawCookie: '' }).guestHeaders;
+  let guestHeaders = buildRelatedSeedHeaders({ pinId, rawCookie: '' }).guestHeaders;
 
   const runPagesWithCookie = async ({ rawCookie = '', cookieId = null, cookieSource = '', slotAuthHooks = null, slotRef = null, deferGuestFallback = false }) => {
     const slotAuthState = slotAuthHooks
       ? slotRef
       : (authState || createZoneASeedAuthState({ sql, workspaceId: seedWorkspaceId, cookieId, cookieSource }));
     const isDegradedNow = Boolean(slotAuthHooks ? slotAuthHooks.getState?.()?.degraded : slotAuthState?.degraded);
-    const headerBundle = buildZoneARelatedModulesHeaders({ pinId, rawCookie: isDegradedNow ? '' : rawCookie });
+    const headerBundle = buildRelatedSeedHeaders({ pinId, rawCookie: (engineMode === 'personalized' && !isDegradedNow) ? rawCookie : '' });
     guestHeaders = headerBundle.guestHeaders;
-    console.log(`[*] Related Pins Engine Routing (ws=${seedWorkspaceId}, shard=${effectiveShardIndex}, cookie=${cookieId ?? 'guest'}, mode=${engineMode}): ${headerBundle.usedAuthCookie ? 'Zone-A Authenticated (_auth=1)' : 'Guest Fallback (Zero-Cookie)'}`);
+    console.log(`[*] Related Pins Engine Routing (ws=${seedWorkspaceId}, shard=${effectiveShardIndex}, cookie=${cookieId ?? 'guest'}, mode=${engineMode}): ${headerBundle.usedAuthCookie ? 'Zone-A Authenticated (_auth=1)' : 'Zero-Cookie SEO Pure'}`);
     const res = await crawlSeedRelatedPages({
       sql, workspaceId: seedWorkspaceId, cookieId, cookieSource, leaseMode, leaseOptions, pinId, engineMode, maxPages,
       baseHeaders: headerBundle.headers, guestHeaders: headerBundle.guestHeaders, usedAuthCookie: headerBundle.usedAuthCookie,
@@ -208,7 +231,7 @@ export async function crawlSeed(sql, seed, {
   };
 
   try {
-    if (engineMode !== 'personalized' && poolSession && poolSession.size > 0 && !authState?.degraded) {
+    if (engineMode === 'personalized' && poolSession && poolSession.size > 0 && !authState?.degraded) {
       const failoverOut = await poolSession.runWithCookieFailover(async (sel) => {
         const { res, slotState } = await runPagesWithCookie({
           rawCookie: sel.cookie,
@@ -223,12 +246,12 @@ export async function crawlSeed(sql, seed, {
         const slotBreakerBlocked = Boolean(res?.circuitBreakerOpen || sel.slot?.circuitBreaker?.isOpen?.());
         const slotUnavailable = Boolean(res?.authCookieUnavailable || slotReady?.blocked);
         const slotBlocked = Boolean(slotState?.degraded || slotCooling || slotBreakerBlocked || slotUnavailable);
-        const seoAuthZero = Boolean((res?.seoAuthFailed || res?.authRequiredFailed) && res.totalPagesFetched === 0);
-        const missedSeoAuth = (engineMode === 'seo_pure' || engineMode === 'both')
-          && (slotBlocked || Boolean(res?.seoAuthFailed))
+        const personalizedAuthZero = Boolean((res?.personalizedAuthFailed || res?.authRequiredFailed) && res.totalPagesFetched === 0);
+        const missedPersonalizedAuth = engineMode === 'personalized'
+          && (slotBlocked || Boolean(res?.personalizedAuthFailed))
           && poolSession.size > 1
-          && !(Array.isArray(res.enginesUsed) && res.enginesUsed.includes('related_pin_feed'));
-        const shouldFailover = !signal?.aborted && (seoAuthZero || (slotBlocked && (res.totalPagesFetched === 0 || missedSeoAuth)));
+          && !(Array.isArray(res.enginesUsed) && res.enginesUsed.includes('related_modules'));
+        const shouldFailover = !signal?.aborted && (personalizedAuthZero || (slotBlocked && (res.totalPagesFetched === 0 || missedPersonalizedAuth)));
         return {
           failover: shouldFailover,
           ...(slotBreakerBlocked ? { circuitBreakerOpen: true } : {}),

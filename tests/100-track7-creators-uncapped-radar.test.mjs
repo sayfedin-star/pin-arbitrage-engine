@@ -161,7 +161,7 @@ describe('100.2 Track 7 — All 6+ SQL Upsert/Batch-Update Loophole Closures & M
     );
     assert.deepEqual(
       [4200, 5000, 7000, 10000].map((n) => computeCreatorMetricsShardCount(n)),
-      [12, 12, 12, 12]
+      [12, 15, 20, 20]
     );
     assert.equal(computeCreatorMetricsShardCount(3000, { triggerSource: 'fanout' }), 6);
 

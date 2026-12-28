@@ -16,12 +16,11 @@ import { pruneFolderPins } from '../../src/modules/keywords/folders-crud.mjs';
 import { clearInterestVolumeCachesForTest } from '../../src/modules/keywords/trends-interest.mjs';
 import { normalizeTrendCountry } from '../../src/modules/keywords/trends-service.mjs';
 import { fetchKeywordTypeahead } from '../../src/modules/keywords/typeahead.mjs';
-import { fetchLiveRelatedPinsPageOnePreview } from '../../src/modules/related-pins/live-preview.mjs';
 import { crawlKeywordSERP } from '../../src/modules/keywords/serp-crawler.mjs';
 import { runKeywordFleetConsolidate } from '../../scripts/keyword-fleet.mjs';
 import { bulkCreateClusterSeedsService } from '../../src/modules/related-pins/seed-writer.mjs';
 import { addCampaignTrackedPins } from '../../src/modules/keywords/campaign-tracking-service.mjs';
-import { addCampaignPinGraphSeeds } from '../../src/modules/workspaces/pin-graph-seeds-service.mjs';
+import { launchManualRelatedSeedDeep } from '../../src/modules/related-pins/seed-deep-dispatch.mjs';
 import {
   normalizeAutocompleteQuery,
   searchMultiEntityAutocomplete
@@ -78,18 +77,6 @@ export async function runTypeaheadAndVisualLensCacheTests() {
   assert.deepEqual([r6.suggestions.length, r10.suggestions.length, typeaheadFetches], [6, 10, 2]);
   r6.suggestions.push({ query: 'mutated' });
   assert.equal((await fetchKeywordTypeahead('wave6typeaheadtest', { count: 6, fetchImpl: fakeFetch })).suggestions.length, 6, 'Typeahead cache must return cloned results');
-
-  const previewSql = createMockSql(() => []);
-  const preview = await fetchLiveRelatedPinsPageOnePreview('888000111222', {
-    sql: previewSql,
-    workspaceId: 1,
-    cookie: '',
-    engineMode: 'personalized',
-    fetchImpl: async () => new Response(JSON.stringify({
-      resource_response: { data: [{ id: '111000222333', title: 'Preview Pin', images: { '736x': { url: 'https://i.pinimg.com/736x/a/b/c/111.jpg' } } }] }
-    }), { status: 200 })
-  });
-  assert.deepEqual([preview.ok, preview.matches.length, previewSql.calls.length], [true, 1, 0]);
 }
 
 export async function runFolderCrossoverAccountingParityTests() {
@@ -170,11 +157,16 @@ export async function runCampaignTrackingWorkspaceIsolationTests() {
     if (q.includes('FROM keyword_folders') && q.includes('WHERE id =')) return [{ id: 10, workspace_id: 2, name: 'WS2 Folder' }];
     if (q.includes('INSERT INTO campaign_tracked_pins')) return [{ pin_id: '123456789012345' }];
     if (q.includes('FROM campaign_tracked_pins ctp')) return [{ pin_id: '123456789012345', folder_id: 10, workspace_id: 2, source_type: 'newborn' }];
+    if (q.includes('INSERT INTO cluster_seeds')) return [{ pin_id: '123456789012345' }];
     if (q.includes('INSERT INTO campaign_pin_graph_seeds')) return [{ seed_pin_id: '123456789012345', source_type: 'manual', status: 'queued' }];
     return [];
   });
   assert.equal((await addCampaignTrackedPins(sql, { folderId: 10, workspaceId: 2, pinIds: ['123456789012345'], sourceType: 'newborn' })).added, 1);
-  assert.equal((await addCampaignPinGraphSeeds(sql, { folderId: 10, workspaceId: 2, pinIds: ['123456789012345'] })).added, 1);
+  const seedLaunchRes = await withMockedGlobalFetch(
+    async () => new Response(null, { status: 204 }),
+    () => launchManualRelatedSeedDeep(sql, { folderId: 10, workspaceId: 2, pinIds: ['123456789012345'], env: GH_ENV })
+  );
+  assert.deepEqual([seedLaunchRes.ok, seedLaunchRes.seed_count], [true, 1]);
   const seedInsert = sql.calls.find((c) => c.sql.includes('INSERT INTO campaign_pin_graph_seeds'));
   assert.ok(seedInsert && seedInsert.values.includes(10) && seedInsert.values.includes(2), 'Must bind folderId=10 and workspaceId=2');
 }

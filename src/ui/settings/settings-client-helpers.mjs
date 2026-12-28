@@ -19,7 +19,7 @@ export function getSettingsClientConstantsAndDefaultsJs() {
   const VALID_SWEEP_INTERVALS = [7, 14, 21, 30];
   const VALID_NEWBORN_CADENCES = [0, 7, 10, 14, 30];
   const VALID_TAXONOMY_REFRESH_DAYS = [0, 7, 14, 30];
-  const VALID_ENGINE_MODES = ['seo_pure', 'personalized', 'both'];
+  const VALID_ENGINE_MODES = ['seo_pure', 'personalized'];
   const AUTO_ADAPTIVE_SHARDS_PER_COOKIE = ${JSON.stringify(AUTO_ADAPTIVE_SHARDS_PER_COOKIE)};
   const MANUAL_SHARDS_PER_COOKIE_MIN = ${MANUAL_SHARDS_PER_COOKIE_MIN};
   const MANUAL_SHARDS_PER_COOKIE_MAX = ${MANUAL_SHARDS_PER_COOKIE_MAX};
@@ -61,10 +61,9 @@ export function getSettingsClientConstantsAndDefaultsJs() {
     watchlist_daily_metrics_enabled: true,
     watchlist_full_sweep_enabled: true,
     watchlist_sweep_interval_days: 7,
-    watchlist_pins_auto_related_enabled: false,
     pin_graph_rules: {
       linkless_only: false, engine_mode: 'seo_pure',
-      min_saves: 100, min_repins: 1500, max_pin_age_days: 30
+      min_saves: 100, min_repins: 0, max_pin_age_days: 0
     }
   });
 
@@ -84,7 +83,7 @@ export function getSettingsClientConstantsAndDefaultsJs() {
     'auto_track_serp_creators', 'guest_only_discovery', 'default_newborn_cadence_days',
     'taxonomy_refresh_days', 'taxonomy_scope_include_related',
     'watchlist_daily_metrics_enabled', 'watchlist_full_sweep_enabled',
-    'watchlist_sweep_interval_days', 'watchlist_pins_auto_related_enabled'
+    'watchlist_sweep_interval_days'
   ];
   const PIN_GRAPH_KEYS = ['linkless_only', 'engine_mode', 'min_saves', 'min_repins', 'max_pin_age_days'];
 
@@ -112,7 +111,7 @@ export function getSettingsClientConstantsAndDefaultsJs() {
       ['watchlist_sweep_interval_days', checkEnum(f.watchlist_sweep_interval_days, VALID_SWEEP_INTERVALS, 'Watchlist Full-Sweep Interval')],
       ['pg_saves', parseStrictSettingInt(f.pin_graph_rules?.min_saves, 0, 10000000, 'Related Pins Min Saves')],
       ['pg_repins', parseStrictSettingInt(f.pin_graph_rules?.min_repins, 0, 10000000, 'Related Pins Min Re-pins')],
-      ['pg_age', parseStrictSettingInt(f.pin_graph_rules?.max_pin_age_days, 1, 3650, 'Related Pins Max Pin Age')]
+      ['pg_age', parseStrictSettingInt(f.pin_graph_rules?.max_pin_age_days, 0, 3650, 'Related Pins Max Pin Age')]
     ];
     const v = {};
     for (const [k, res] of specs) {
@@ -128,7 +127,7 @@ export function getSettingsClientConstantsAndDefaultsJs() {
         guest_only_discovery: Boolean(f.guest_only_discovery), default_newborn_cadence_days: v.default_newborn_cadence_days,
         taxonomy_refresh_days: v.taxonomy_refresh_days, taxonomy_scope_include_related: Boolean(f.taxonomy_scope_include_related),
         watchlist_daily_metrics_enabled: Boolean(f.watchlist_daily_metrics_enabled), watchlist_full_sweep_enabled: Boolean(f.watchlist_full_sweep_enabled),
-        watchlist_sweep_interval_days: v.watchlist_sweep_interval_days, watchlist_pins_auto_related_enabled: Boolean(f.watchlist_pins_auto_related_enabled),
+        watchlist_sweep_interval_days: v.watchlist_sweep_interval_days,
         pin_graph_rules: {
           linkless_only: Boolean(f.pin_graph_rules?.linkless_only),
           engine_mode: VALID_ENGINE_MODES.includes(rawEng) ? rawEng : 'seo_pure',
@@ -270,7 +269,6 @@ export function getSettingsClientFormHelpersJs() {
       this.form.guest_only_discovery = pickBool('guest_only_discovery', false);
       this.form.watchlist_daily_metrics_enabled = pickBool('watchlist_daily_metrics_enabled', true);
       this.form.watchlist_full_sweep_enabled = pickBool('watchlist_full_sweep_enabled', true);
-      this.form.watchlist_pins_auto_related_enabled = pickBool('watchlist_pins_auto_related_enabled', false);
       this.form.default_newborn_cadence_days = pickDiscrete('default_newborn_cadence_days', VALID_NEWBORN_CADENCES, 10);
       this.form.taxonomy_refresh_days = pickDiscrete('taxonomy_refresh_days', VALID_TAXONOMY_REFRESH_DAYS, 7);
       this.form.taxonomy_scope_include_related = pickBool('taxonomy_scope_include_related', true);
@@ -286,8 +284,8 @@ export function getSettingsClientFormHelpersJs() {
         linkless_only: Boolean(pg.linkless_only),
         engine_mode: VALID_ENGINE_MODES.includes(rawEngineMode) ? rawEngineMode : 'seo_pure',
         min_saves: clampPg(pg.min_saves, 0, 10000000, 100),
-        min_repins: clampPg(pg.min_repins, 0, 10000000, 1500),
-        max_pin_age_days: clampPg(pg.max_pin_age_days, 1, 3650, 30)
+        min_repins: clampPg(pg.min_repins, 0, 10000000, 0),
+        max_pin_age_days: clampPg(pg.max_pin_age_days, 0, 3650, 0)
       };
       this.savedFormSnapshot = cloneDefaultsForm(this.form);
     }

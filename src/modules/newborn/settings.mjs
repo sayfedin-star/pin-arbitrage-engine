@@ -6,13 +6,11 @@
  * Named Rule Profiles and dead schedule-stamp columns are permanently retired in V6.
  */
 
-import { parseJsonObject } from '../../utils.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
   WORKSPACE_OPERATIONAL_DEFAULTS,
   computeWorkspaceZoneRoutingMode,
   getWorkspaceCookieStatus,
-  normalizeRelatedPinEngineMode,
   resolveActivePinterestCookie
 } from '../workspaces/context.mjs';
 import {
@@ -53,7 +51,7 @@ function buildDefaultSurfacePatch() {
 
 async function selectRawWorkspaceSettingsRow(sql, wid) {
   const rows = await sql`
-    SELECT max_pin_age_days, min_repin_count, guest_only_discovery, pin_graph_rules, updated_at
+    SELECT max_pin_age_days, min_repin_count, guest_only_discovery, updated_at
     FROM workspace_settings
     WHERE workspace_id = ${wid}
     LIMIT 1;
@@ -63,7 +61,6 @@ async function selectRawWorkspaceSettingsRow(sql, wid) {
 
 function deriveNewbornSettingsFromRow(row) {
   if (!row) return normalizeNewbornSettings({ discovery: { surfaces: buildDefaultSurfacePatch() } }, DEFAULT_NEWBORN_SETTINGS);
-  const rawPg = parseJsonObject(row.pin_graph_rules, { fallback: {} });
   const wsQualPatch = {
     ...(row.max_pin_age_days != null ? { max_age_days: Number(row.max_pin_age_days) } : {}),
     ...(row.min_repin_count != null ? { min_repin_count: Number(row.min_repin_count) } : {}),
@@ -73,7 +70,6 @@ function deriveNewbornSettingsFromRow(row) {
     qualification: wsQualPatch,
     discovery: {
       ...(typeof row.guest_only_discovery === 'boolean' ? { guest_only_discovery: row.guest_only_discovery } : {}),
-      ...(rawPg.engine_mode ? { related_engine_mode: normalizeRelatedPinEngineMode(rawPg.engine_mode, 'seo_pure') } : {}),
       surfaces: buildDefaultSurfacePatch()
     }
   };
@@ -144,10 +140,10 @@ export async function resolveNewbornRawCookie(sql, env = {}, { workspaceId = nul
 }
 
 const ZERO_COOKIE_SURFACES = [
-  'growing_trends', 'fresh_boards', 'board_feed', 'PinResource/get', 'Pidgets', 'UserResource/get', 'InterestResource/get'
+  'growing_trends', 'fresh_boards', 'board_feed', 'ideas_feeds', 'PinResource/get', 'Pidgets', 'UserResource/get', 'InterestResource/get'
 ];
 const AUTH_SURFACES = [
-  'pin_serp_capsules', 'board_more_ideas', 'ideas_feeds', 'home_feed', 'zero_query_popular'
+  'pin_serp_capsules', 'board_more_ideas', 'home_feed', 'zero_query_popular'
 ];
 
 /**

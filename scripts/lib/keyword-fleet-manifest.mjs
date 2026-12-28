@@ -8,7 +8,10 @@
 
 import crypto from 'node:crypto';
 import { jsonbParam } from '../../src/db/client.mjs';
-import { normalizePositiveIntList as normalizePositiveIdList } from '../../src/lib/validators.mjs';
+import {
+  normalizePositiveIntList as normalizePositiveIdList,
+  dedupePositiveIdListPreserveOrder
+} from '../../src/lib/validators.mjs';
 import { parseJsonObject } from '../../src/utils.mjs';
 import { toPositiveIntOrNull } from './fleet-matrix.mjs';
 
@@ -60,7 +63,7 @@ export async function saveDailyPulseManifestSnapshot(sql, {
     workspace_id: toPositiveIntOrNull(workspaceId),
     folder_id: toPositiveIntOrNull(folderId),
     intake_batch_id: String(intakeBatchId || '').trim(),
-    serp_keyword_ids: normalizePositiveIdList(serpKeywordIds),
+    serp_keyword_ids: dedupePositiveIdListPreserveOrder(serpKeywordIds),
     velocity_keyword_ids: normalizePositiveIdList(velocityKeywordIds),
     expansion_keyword_ids: normalizePositiveIdList(expansionKeywordIds),
     ...(cleanTargetUtcDate ? { target_utc_date: cleanTargetUtcDate } : {}),
@@ -106,13 +109,14 @@ export async function loadDailyPulseManifestSnapshot(sql, manifestKey = '') {
     workspaceId: toPositiveIntOrNull(payload.workspace_id),
     folderId: toPositiveIntOrNull(payload.folder_id),
     intakeBatchId: String(payload.intake_batch_id || '').trim(),
-    serpKeywordIds: normalizePositiveIdList(payload.serp_keyword_ids),
+    serpKeywordIds: dedupePositiveIdListPreserveOrder(payload.serp_keyword_ids),
     velocityKeywordIds: normalizePositiveIdList(payload.velocity_keyword_ids),
     expansionKeywordIds: normalizePositiveIdList(payload.expansion_keyword_ids),
     targetUtcDate: cleanTargetUtcDate,
     shardSalt: cleanSalt,
     dueMod20Buckets: normalizeMod20BucketList(payload.due_mod20_buckets),
     softWallClockHit: Boolean(payload.soft_wall_clock_hit === true),
+    phase1aSoftWallClockHit: Boolean(payload.phase1a_soft_wall_clock_hit === true),
     transientDeferredCount: Number.isFinite(rawDeferred) && rawDeferred > 0 ? Math.trunc(rawDeferred) : 0
   };
 }
@@ -124,6 +128,31 @@ function toSafeNowIso(nowMs) {
   const parsed = Number(nowMs);
   const d = Number.isFinite(parsed) ? new Date(parsed) : new Date();
   return Number.isFinite(d.getTime()) ? d.toISOString() : new Date().toISOString();
+}
+
+export async function recordDailyPulsePhase1ASoftWallClockHit(sql, {
+  manifestKey = '', workerIndex = null, completedCount = 0, assignedCount = 0, nowMs = Date.now()
+} = {}) {
+  const cleanKey = String(manifestKey || '').trim().slice(0, 255);
+  if (typeof sql !== 'function' || !cleanKey) return false;
+  const parsedWorker = workerIndex !== null && workerIndex !== undefined && Number.isFinite(Number(workerIndex))
+    ? Math.max(0, Math.trunc(Number(workerIndex)))
+    : null;
+  const patch = {
+    phase1a_soft_wall_clock_hit: true,
+    phase1a_soft_wall_clock_worker: parsedWorker,
+    phase1a_soft_wall_clock_completed: Math.max(0, Math.trunc(Number(completedCount) || 0)),
+    phase1a_soft_wall_clock_assigned: Math.max(0, Math.trunc(Number(assignedCount) || 0)),
+    phase1a_soft_wall_clock_at: toSafeNowIso(nowMs)
+  };
+  await sql`
+    INSERT INTO trends_cache (cache_kind, country, filter_key, payload, expires_at, updated_at)
+    VALUES (${DAILY_PULSE_MANIFEST_CACHE_KIND}, 'GL', ${cleanKey}, ${jsonbParam(sql, patch)}, NOW() + INTERVAL '24 hours', NOW())
+    ON CONFLICT (cache_kind, country, filter_key) DO UPDATE SET
+      payload = (CASE WHEN jsonb_typeof(trends_cache.payload) = 'object' THEN trends_cache.payload ELSE '{}'::jsonb END) || EXCLUDED.payload,
+      updated_at = NOW();
+  `;
+  return true;
 }
 
 export async function recordDailyPulseSoftWallClockHit(sql, {

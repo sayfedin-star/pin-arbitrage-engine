@@ -31,7 +31,10 @@ import {
   acquireRetentionLock
 } from '../src/modules/system/retention-locks.mjs';
 import { runDomainRollupRefresh } from './lib/domain-enrich-runners.mjs';
-import { writeOvernightStageHeartbeat } from '../src/modules/overnight/overnight-state-store.mjs';
+import {
+  writeOvernightStageHeartbeat,
+  clearOvernightStageHeartbeat
+} from '../src/modules/overnight/overnight-state-store.mjs';
 
 export const DEFAULT_MAINTENANCE_BUDGET_MS = 120_000;
 
@@ -161,149 +164,166 @@ export async function runMaintenanceRetention({ sql, argv = [], env = process.en
   const cfg = parseMaintenanceRetentionArgs(argv, env);
   const workspaceScope = cfg.workspaceId !== null ? `workspace:${cfg.workspaceId}` : 'all';
   const startedAt = Date.now();
-  if (String(env?.TRIGGER_SOURCE || '').trim().toLowerCase() === 'overnight') {
+  const isOvernightTrigger = String(env?.TRIGGER_SOURCE || '').trim().toLowerCase() === 'overnight';
+  const overnightRunId = env?.GITHUB_RUN_ID || null;
+  if (isOvernightTrigger) {
     await writeOvernightStageHeartbeat(sql, {
       stage: 'maintenance_retention', workflow: 'overnight-orchestrator.yml',
       workspaceScope: cfg.workspaceId !== null ? String(cfg.workspaceId) : 'all',
-      githubRunId: env?.GITHUB_RUN_ID || null
+      githubRunId: overnightRunId
     });
   }
-  console.log('================================================================');
-  console.log('   🧹 STAGE 6: STANDALONE RETENTION PRUNER & PG16 ANALYZE');
-  console.log('================================================================');
-  console.log(`[Config] Scope: ${workspaceScope} | Budget: ${cfg.timeBudgetMs}ms | Batch: ${cfg.batchSize} | Dry-Run: ${cfg.dryRun} | Skip ANALYZE: ${cfg.skipAnalyze}`);
+  let fatalHeartbeatClearErr = null;
+  let resultPayload = null;
+  try {
+    console.log('================================================================');
+    console.log('   🧹 STAGE 6: STANDALONE RETENTION PRUNER & PG16 ANALYZE');
+    console.log('================================================================');
+    console.log(`[Config] Scope: ${workspaceScope} | Budget: ${cfg.timeBudgetMs}ms | Batch: ${cfg.batchSize} | Dry-Run: ${cfg.dryRun} | Skip ANALYZE: ${cfg.skipAnalyze}`);
 
-  let pruneResult;
-  let skippedLock = false;
-  const lock = await acquireRetentionLock(sql, { workspaceId: cfg.workspaceId });
-  if (!lock.acquired) {
-    skippedLock = true;
-    console.warn(
-      `[maintenance-retention] Skipping retention prune due to advisory lock contention ` +
-      `(class=${RETENTION_LOCK_CLASS_ID}, scope=${workspaceScope}, reason=${lock.reason || 'advisory_lock'}, busy=${lock.busyWorkspaceId ?? 'unknown'}).`
+    let pruneResult;
+    let skippedLock = false;
+    const lock = await acquireRetentionLock(sql, { workspaceId: cfg.workspaceId });
+    if (!lock.acquired) {
+      skippedLock = true;
+      console.warn(
+        `[maintenance-retention] Skipping retention prune due to advisory lock contention ` +
+        `(class=${RETENTION_LOCK_CLASS_ID}, scope=${workspaceScope}, reason=${lock.reason || 'advisory_lock'}, busy=${lock.busyWorkspaceId ?? 'unknown'}).`
+      );
+      pruneResult = buildSkippedLockPruneResult(cfg);
+    } else {
+      try {
+        pruneResult = await runTelemetryRetentionPruner(sql, {
+          workspaceId: cfg.workspaceId,
+          requireOptIn: true,
+          timeBudgetMs: cfg.timeBudgetMs,
+          batchSize: cfg.batchSize,
+          dryRun: cfg.dryRun
+        });
+      } finally {
+        await lock.release();
+      }
+    }
+
+    const stage5Result = String(env?.STAGE5_RESULT || '').trim().toLowerCase();
+    const stage5Enabled = String(env?.STAGE5_ENABLED || '').trim().toLowerCase();
+    const stage5RollupRan = String(env?.STAGE5_ROLLUP_RAN || '').trim().toLowerCase();
+    const shouldRefreshRollup = !cfg.dryRun && (
+      stage5Result === 'skipped'
+      || stage5Enabled === 'false'
+      || stage5RollupRan === 'false'
+      || (stage5Result === 'failure' && stage5RollupRan !== 'true')
     );
-    pruneResult = buildSkippedLockPruneResult(cfg);
-  } else {
-    try {
-      pruneResult = await runTelemetryRetentionPruner(sql, {
-        workspaceId: cfg.workspaceId,
-        requireOptIn: true,
-        timeBudgetMs: cfg.timeBudgetMs,
-        batchSize: cfg.batchSize,
-        dryRun: cfg.dryRun
-      });
-    } finally {
-      await lock.release();
+    let rollupRefreshed = false;
+    let rollupSkippedLock = false;
+    if (shouldRefreshRollup) {
+      const rollupRes = await runRollupRefreshFn(sql, { workspaceId: cfg.workspaceId });
+      rollupRefreshed = Boolean(
+        rollupRes?.success && (
+          (rollupRes?.completed !== false && !rollupRes?.skipped)
+          || Number(rollupRes?.workspaces_refreshed || 0) > 0
+        )
+      );
+      rollupSkippedLock = Boolean(rollupRes?.skipped || rollupRes?.completed === false);
+    }
+
+    let analyzeResult = { analyzedCount: 0, warnings: [] };
+    if (!cfg.skipAnalyze && !cfg.dryRun) {
+      analyzeResult = await analyzeHotTables(sql);
+      console.log(`  ✓ ANALYZE completed across ${analyzeResult.analyzedCount}/${HOT_ANALYZE_TABLES.length} hot PG16 tables.`);
+    }
+
+    const totalDeleted = Number(pruneResult?.totals?.total || 0);
+    const totalNullified = Number(pruneResult?.totals?.nullified || 0);
+    const classACounts = pruneResult?.classes?.class_a || {};
+    const orphanSweep = pruneResult?.orphan_creators_sweep || {};
+    const orphanedCreators = Number(classACounts.orphaned_creators || 0);
+    const promotedPinsCount = Number(classACounts.keyword_serp_promoted_pins || 0);
+    const guestUnresolvedCount = Number(classACounts.keyword_serp_guest_unresolved || 0);
+    const budgetExhausted = Boolean(pruneResult?.budget_exhausted);
+    const durationMs = Date.now() - startedAt;
+
+    console.log(
+      `  ✓ Retention (${cfg.dryRun ? 'dry-run' : 'apply'}): total=${totalDeleted} ` +
+      `(classA=${Number(pruneResult?.totals?.class_a || 0)} [kspp=${promotedPinsCount}, ` +
+      `ksgu=${guestUnresolvedCount}, orphans=${orphanedCreators}/${Number(orphanSweep.scanned || 0)} scanned], ` +
+      `classB=${Number(pruneResult?.totals?.class_b || 0)}, classC=${Number(pruneResult?.totals?.class_c || 0)}, ` +
+      `nullified=${totalNullified})`
+    );
+
+    const githubOutputPath = env?.GITHUB_OUTPUT || null;
+    await writeGitHubOutput('workspace_scope', workspaceScope, githubOutputPath);
+    await writeGitHubOutput('total_deleted', String(totalDeleted), githubOutputPath);
+    await writeGitHubOutput('total_nullified', String(totalNullified), githubOutputPath);
+    await writeGitHubOutput('orphaned_creators', String(orphanedCreators), githubOutputPath);
+    await writeGitHubOutput('budget_exhausted', budgetExhausted ? 'true' : 'false', githubOutputPath);
+    await writeGitHubOutput('analyzed_tables', String(analyzeResult.analyzedCount), githubOutputPath);
+    await writeGitHubOutput('rollup_refreshed', rollupRefreshed ? 'true' : 'false', githubOutputPath);
+
+    const stepSummaryPath = env?.GITHUB_STEP_SUMMARY || null;
+    if (stepSummaryPath) {
+      const scopeSummary = cfg.workspaceId !== null ? `Workspace #${cfg.workspaceId} (opt-in scoped)` : 'All Workspaces (global sweep)';
+      const actionLabel = cfg.dryRun ? 'Dry-Run Eligible' : 'Deleted';
+      const orphanSummary = `${orphanedCreators} (scanned=${Number(orphanSweep.scanned || 0)}, batches=${Number(orphanSweep.batches || 0)}${orphanSweep.has_more ? ', has_more=true' : ''})`;
+      const rollupReason = stage5Enabled === 'false'
+        ? 'Stage 5 disabled'
+        : (stage5Result === 'skipped'
+            ? 'Stage 5 skipped'
+            : (stage5Result === 'failure' ? 'Stage 5 failed pre-rollup' : 'Stage 5 rollup skipped/lock'));
+      const rollupSummary = rollupRefreshed
+        ? `Refreshed (${rollupReason})`
+        : (rollupSkippedLock ? 'Skipped (lock contention)' : 'Not needed');
+      const md = '## Stage 6: Standalone Maintenance & Retention\n\n' + renderMarkdownTable(
+        ['Metric', 'Value'],
+        [
+          ['Workspace Scope', scopeSummary],
+          ['Mode', cfg.dryRun ? 'Dry-Run (0 writes)' : 'Live Apply'],
+          [`Class A ${actionLabel} (Caches/Intake/Ephemeral/Orphans)`, String(pruneResult?.totals?.class_a || 0)],
+          [`Class A Promoted Ads (30d/7d TTL ${actionLabel})`, String(promotedPinsCount)],
+          [`Class A Displaced Guest Unresolved (30d TTL ${actionLabel})`, String(guestUnresolvedCount)],
+          [`Class A Orphaned Creators (${actionLabel})`, orphanSummary],
+          [`Class B ${actionLabel} (Workspace History)`, String(pruneResult?.totals?.class_b || 0)],
+          [`Class C ${actionLabel} (Shared History)`, String(pruneResult?.totals?.class_c || 0)],
+          [`Total Rows ${actionLabel}`, `**${totalDeleted}**`],
+          ['Newborn Last-Run References Nullified (UPDATE)', String(totalNullified)],
+          ['Opt-In Workspaces', String(pruneResult?.enabled_workspace_count || 0)],
+          ['Budget Exhausted', budgetExhausted ? 'Yes' : 'No'],
+          ['Domain Rollup Fallback', rollupSummary],
+          ['Hot Tables Analyzed', `${analyzeResult.analyzedCount}/${HOT_ANALYZE_TABLES.length}`],
+          ['Duration', `${(durationMs / 1000).toFixed(1)}s`]
+        ],
+        ['left', 'right']
+      ) + '\n';
+      appendStepSummary(md, stepSummaryPath);
+    }
+
+    resultPayload = {
+      workspace_id: cfg.workspaceId,
+      workspace_scope: workspaceScope,
+      dry_run: cfg.dryRun,
+      skipped_lock: skippedLock,
+      prune: pruneResult,
+      rollup_refreshed: rollupRefreshed,
+      analyzed_tables: analyzeResult.analyzedCount,
+      analyze_warnings: analyzeResult.warnings,
+      total_deleted: totalDeleted,
+      total_nullified: totalNullified,
+      orphaned_creators: orphanedCreators,
+      budget_exhausted: budgetExhausted,
+      duration_ms: durationMs
+    };
+  } finally {
+    if (isOvernightTrigger) {
+      try {
+        await clearOvernightStageHeartbeat(sql, { onlyStage: 'maintenance_retention', githubRunId: overnightRunId });
+      } catch (err) {
+        if (isFatalPgSqlError(err)) fatalHeartbeatClearErr = err;
+        else console.warn('[maintenance-retention] Stage 6 heartbeat clear warning:', redactSecrets(err?.message || String(err)));
+      }
     }
   }
-
-  const stage5Result = String(env?.STAGE5_RESULT || '').trim().toLowerCase();
-  const stage5Enabled = String(env?.STAGE5_ENABLED || '').trim().toLowerCase();
-  const stage5RollupRan = String(env?.STAGE5_ROLLUP_RAN || '').trim().toLowerCase();
-  const shouldRefreshRollup = !cfg.dryRun && (
-    stage5Result === 'skipped'
-    || stage5Enabled === 'false'
-    || stage5RollupRan === 'false'
-    || (stage5Result === 'failure' && stage5RollupRan !== 'true')
-  );
-  let rollupRefreshed = false;
-  let rollupSkippedLock = false;
-  if (shouldRefreshRollup) {
-    const rollupRes = await runRollupRefreshFn(sql, { workspaceId: cfg.workspaceId });
-    rollupRefreshed = Boolean(
-      rollupRes?.success && (
-        (rollupRes?.completed !== false && !rollupRes?.skipped)
-        || Number(rollupRes?.workspaces_refreshed || 0) > 0
-      )
-    );
-    rollupSkippedLock = Boolean(rollupRes?.skipped || rollupRes?.completed === false);
-  }
-
-  let analyzeResult = { analyzedCount: 0, warnings: [] };
-  if (!cfg.skipAnalyze && !cfg.dryRun) {
-    analyzeResult = await analyzeHotTables(sql);
-    console.log(`  ✓ ANALYZE completed across ${analyzeResult.analyzedCount}/${HOT_ANALYZE_TABLES.length} hot PG16 tables.`);
-  }
-
-  const totalDeleted = Number(pruneResult?.totals?.total || 0);
-  const totalNullified = Number(pruneResult?.totals?.nullified || 0);
-  const classACounts = pruneResult?.classes?.class_a || {};
-  const orphanSweep = pruneResult?.orphan_creators_sweep || {};
-  const orphanedCreators = Number(classACounts.orphaned_creators || 0);
-  const promotedPinsCount = Number(classACounts.keyword_serp_promoted_pins || 0);
-  const guestUnresolvedCount = Number(classACounts.keyword_serp_guest_unresolved || 0);
-  const budgetExhausted = Boolean(pruneResult?.budget_exhausted);
-  const durationMs = Date.now() - startedAt;
-
-  console.log(
-    `  ✓ Retention (${cfg.dryRun ? 'dry-run' : 'apply'}): total=${totalDeleted} ` +
-    `(classA=${Number(pruneResult?.totals?.class_a || 0)} [kspp=${promotedPinsCount}, ` +
-    `ksgu=${guestUnresolvedCount}, orphans=${orphanedCreators}/${Number(orphanSweep.scanned || 0)} scanned], ` +
-    `classB=${Number(pruneResult?.totals?.class_b || 0)}, classC=${Number(pruneResult?.totals?.class_c || 0)}, ` +
-    `nullified=${totalNullified})`
-  );
-
-  const githubOutputPath = env?.GITHUB_OUTPUT || null;
-  await writeGitHubOutput('workspace_scope', workspaceScope, githubOutputPath);
-  await writeGitHubOutput('total_deleted', String(totalDeleted), githubOutputPath);
-  await writeGitHubOutput('total_nullified', String(totalNullified), githubOutputPath);
-  await writeGitHubOutput('orphaned_creators', String(orphanedCreators), githubOutputPath);
-  await writeGitHubOutput('budget_exhausted', budgetExhausted ? 'true' : 'false', githubOutputPath);
-  await writeGitHubOutput('analyzed_tables', String(analyzeResult.analyzedCount), githubOutputPath);
-  await writeGitHubOutput('rollup_refreshed', rollupRefreshed ? 'true' : 'false', githubOutputPath);
-
-  const stepSummaryPath = env?.GITHUB_STEP_SUMMARY || null;
-  if (stepSummaryPath) {
-    const scopeSummary = cfg.workspaceId !== null ? `Workspace #${cfg.workspaceId} (opt-in scoped)` : 'All Workspaces (global sweep)';
-    const actionLabel = cfg.dryRun ? 'Dry-Run Eligible' : 'Deleted';
-    const orphanSummary = `${orphanedCreators} (scanned=${Number(orphanSweep.scanned || 0)}, batches=${Number(orphanSweep.batches || 0)}${orphanSweep.has_more ? ', has_more=true' : ''})`;
-    const rollupReason = stage5Enabled === 'false'
-      ? 'Stage 5 disabled'
-      : (stage5Result === 'skipped'
-          ? 'Stage 5 skipped'
-          : (stage5Result === 'failure' ? 'Stage 5 failed pre-rollup' : 'Stage 5 rollup skipped/lock'));
-    const rollupSummary = rollupRefreshed
-      ? `Refreshed (${rollupReason})`
-      : (rollupSkippedLock ? 'Skipped (lock contention)' : 'Not needed');
-    const md = '## Stage 6: Standalone Maintenance & Retention\n\n' + renderMarkdownTable(
-      ['Metric', 'Value'],
-      [
-        ['Workspace Scope', scopeSummary],
-        ['Mode', cfg.dryRun ? 'Dry-Run (0 writes)' : 'Live Apply'],
-        [`Class A ${actionLabel} (Caches/Intake/Ephemeral/Orphans)`, String(pruneResult?.totals?.class_a || 0)],
-        [`Class A Promoted Ads (30d/7d TTL ${actionLabel})`, String(promotedPinsCount)],
-        [`Class A Displaced Guest Unresolved (30d TTL ${actionLabel})`, String(guestUnresolvedCount)],
-        [`Class A Orphaned Creators (${actionLabel})`, orphanSummary],
-        [`Class B ${actionLabel} (Workspace History)`, String(pruneResult?.totals?.class_b || 0)],
-        [`Class C ${actionLabel} (Shared History)`, String(pruneResult?.totals?.class_c || 0)],
-        [`Total Rows ${actionLabel}`, `**${totalDeleted}**`],
-        ['Newborn Last-Run References Nullified (UPDATE)', String(totalNullified)],
-        ['Opt-In Workspaces', String(pruneResult?.enabled_workspace_count || 0)],
-        ['Budget Exhausted', budgetExhausted ? 'Yes' : 'No'],
-        ['Domain Rollup Fallback', rollupSummary],
-        ['Hot Tables Analyzed', `${analyzeResult.analyzedCount}/${HOT_ANALYZE_TABLES.length}`],
-        ['Duration', `${(durationMs / 1000).toFixed(1)}s`]
-      ],
-      ['left', 'right']
-    ) + '\n';
-    appendStepSummary(md, stepSummaryPath);
-  }
-
-  return {
-    workspace_id: cfg.workspaceId,
-    workspace_scope: workspaceScope,
-    dry_run: cfg.dryRun,
-    skipped_lock: skippedLock,
-    prune: pruneResult,
-    rollup_refreshed: rollupRefreshed,
-    analyzed_tables: analyzeResult.analyzedCount,
-    analyze_warnings: analyzeResult.warnings,
-    total_deleted: totalDeleted,
-    total_nullified: totalNullified,
-    orphaned_creators: orphanedCreators,
-    budget_exhausted: budgetExhausted,
-    duration_ms: durationMs
-  };
+  if (fatalHeartbeatClearErr) throw fatalHeartbeatClearErr;
+  return resultPayload;
 }
 
 const isMainModule = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);

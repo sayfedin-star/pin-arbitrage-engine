@@ -152,10 +152,15 @@ describe('36. P2-07 Primary DB Propagation (cluster-builder, cluster-intel-crawl
   });
 
   it('propagates UMP FK prerequisite and fatal PG reload errors in crawlSeed while logging redacted transient warnings (0 cluster_arbitrage_metrics SQL)', async () => {
-    const baseSeed = { pin_id: '9111222333444555', label: 'Seed Pin', workspace_id: 2, folder_id: 9, pin_graph_rules: { max_pages: 1 } };
+    const baseSeed = { pin_id: '9111222333444555', label: 'Seed Pin', workspace_id: 2, folder_id: 9, pin_graph_rules: { max_pages: 1, engine_mode: 'personalized' } };
+    const testCookiePool = {
+      size: 1,
+      runWithCookieFailover: async (fn) => ({ ok: true, result: await fn({ cookie: '_pinterest_sess=tok36; _auth=1', cookieId: 1, cookieSource: 'ws:2:pool:1', slot: {}, authHooks: null }) }),
+      flushTelemetry: async () => {}
+    };
     const makeRelatedFetch = (includeCapsule = false) => createMockFetchRouter([
       {
-        match: /RelatedModulesResource\/get/i,
+        match: /Related(?:Modules|PinFeed)Resource\/get/i,
         json: {
           resource_response: {
             data: [
@@ -174,7 +179,7 @@ describe('36. P2-07 Primary DB Propagation (cluster-builder, cluster-intel-crawl
       return [];
     });
     await assert.rejects(
-      () => crawlSeed(umpFailSql, baseSeed, { fetchImpl: makeRelatedFetch(true), skipDelay: true, env: {} }),
+      () => crawlSeed(umpFailSql, baseSeed, { poolSessionByWorkspace: new Map([[2, testCookiePool]]), fetchImpl: makeRelatedFetch(true), skipDelay: true, env: {} }),
       /UMP FK insert failed/i
     );
 
@@ -182,13 +187,13 @@ describe('36. P2-07 Primary DB Propagation (cluster-builder, cluster-intel-crawl
       if (/FROM candidate_graph_nodes cgn/i.test(q) && /is_archived_404/i.test(q)) throw makePgErr('42703', 'column "ocr_text" does not exist');
       return [];
     });
-    await assert.rejects(() => crawlSeed(fatalReloadSql, baseSeed, { fetchImpl: makeRelatedFetch(false), skipDelay: true, env: {} }), /ocr_text/i);
+    await assert.rejects(() => crawlSeed(fatalReloadSql, baseSeed, { poolSessionByWorkspace: new Map([[2, testCookiePool]]), fetchImpl: makeRelatedFetch(false), skipDelay: true, env: {} }), /ocr_text/i);
 
     const transientReloadSql = createMockSql((q) => {
       if (/FROM candidate_graph_nodes cgn/i.test(q) && /is_archived_404/i.test(q)) throw makePgErr('57014', `timeout ${SECRET_DSN}`);
       return [];
     });
-    const { warns: w1 } = await withCapturedConsole(() => crawlSeed(transientReloadSql, baseSeed, { fetchImpl: makeRelatedFetch(false), skipDelay: true, env: {} }));
+    const { warns: w1 } = await withCapturedConsole(() => crawlSeed(transientReloadSql, baseSeed, { poolSessionByWorkspace: new Map([[2, testCookiePool]]), fetchImpl: makeRelatedFetch(false), skipDelay: true, env: {} }));
     assert.ok(w1.some((w) => w.includes('Post-enrichment candidate reload warning') && w.includes('[REDACTED_DATABASE_URL]') && !w.includes('TopSecretPass99')));
     assert.equal(transientReloadSql.calls.some((c) => /cluster_arbitrage_metrics/i.test(c.sql)), false);
   });
@@ -380,7 +385,7 @@ describe('36. P2-07 Auxiliary SQL Error Hygiene (harvester-finalize, enrichment,
 
     globalThis.fetch = createMockFetchRouter([
       {
-        match: /RelatedModulesResource\/get/i,
+        match: /Related(?:Modules|PinFeed)Resource\/get/i,
         json: {
           resource_response: {
             data: [{

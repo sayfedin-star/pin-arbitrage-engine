@@ -23,7 +23,7 @@ import {
   advanceNewbornCadenceAfterRun
 } from '../src/modules/newborn/cadence-store.mjs';
 import { triggerDueNewbornRehunts } from '../src/modules/newborn/rehunt-scheduler.mjs';
-import { drainStrandedCampaignGraphSeeds } from '../src/modules/related-pins/seed-deep-dispatch.mjs';
+import { launchManualRelatedSeedDeep } from '../src/modules/related-pins/seed-deep-dispatch.mjs';
 import { evaluateAndDispatchDailyPulseResume } from '../scripts/lib/keyword-fleet-manifest.mjs';
 import { evaluateHydrationGuard } from '../scripts/lib/keyword-velocity-guard.mjs';
 import { dispatchGitHubWorkflow } from '../src/http/github-workflow.mjs';
@@ -34,18 +34,18 @@ import { TWO_WORKSPACES_FIXTURE, createMockSql, makeTestApp, makeWsHeaders, with
 describe('137.1 Free-Tier 20-Runner Lane Budgets & PG_POOL_MAX=2 Fleet Parity', () => {
   it('enforces 2-regime resolveFleetLaneBudget caps across all 7 workflows and verifies PG_POOL_MAX tiers on all live workflows', () => {
     const dpSched = resolveFleetLaneBudget({ workflow: 'daily_pulse', env: { GITHUB_EVENT_NAME: 'schedule' } });
-    assert.deepEqual([dpSched.regime, dpSched.lane, dpSched.repoCap, dpSched.megaClusterThreshold, dpSched.maxShards], ['overnight', 'overnight', 20, 200, 20]);
+    assert.deepEqual([dpSched.regime, dpSched.lane, dpSched.repoCap, dpSched.baseCap, dpSched.maxShards], ['overnight', 'overnight', 20, 20, 20]);
     assert.equal(resolveFleetLaneBudget({ workflow: 'creator_sync', triggerSource: 'overnight' }).maxShards, 20);
     for (const wf of ['taxonomy', 'creator_metrics', 'domain_intel']) {
       const b = resolveFleetLaneBudget({ workflow: wf, triggerSource: 'cron' });
       assert.deepEqual([b.regime, b.lane, b.maxShards, b.maxConcurrentRunsPerWorkspace, b.repoCap], ['overnight', 'overnight', 20, 1, 20]);
     }
 
-    // Overnight tail lanes (scheduled_rehunt & related_drain): 20/20 overnight regime + 1 concurrent run/workspace
+    // Overnight tail lanes (scheduled_rehunt & overnight_tail): 20/20 overnight regime + 1 concurrent run/workspace
     const rehunt = resolveFleetLaneBudget({ workflow: 'newborn', runType: 'scheduled_rehunt' });
     assert.deepEqual([rehunt.regime, rehunt.lane, rehunt.maxShards, rehunt.maxConcurrentRunsPerWorkspace], ['overnight', 'overnight_tail', 20, 1]);
-    const drain = resolveFleetLaneBudget({ workflow: 'related_pins', triggerSource: 'related_drain' });
-    assert.deepEqual([drain.regime, drain.lane, drain.maxShards, drain.maxConcurrentRunsPerWorkspace], ['overnight', 'overnight_tail', 20, 1]);
+    const tailBudget = resolveFleetLaneBudget({ workflow: 'related_pins', triggerSource: 'overnight_tail' });
+    assert.deepEqual([tailBudget.regime, tailBudget.lane, tailBudget.maxShards, tailBudget.maxConcurrentRunsPerWorkspace], ['overnight', 'overnight_tail', 20, 1]);
 
     // Fanout lane: 6 shards each (3 simultaneous prongs = 18 <= 20 free-tier cap!)
     const fanSum = ['creator_metrics', 'domain_intel', 'taxonomy']
@@ -54,12 +54,12 @@ describe('137.1 Free-Tier 20-Runner Lane Budgets & PG_POOL_MAX=2 Fleet Parity', 
     assert.equal(fanSum, 18);
     assert.ok(fanSum <= dpSched.repoCap);
 
-    // Daytime interactive lane: 12 default, 16 for mega-cluster (>= 200 keywords) on keyword workflows
-    assert.equal(resolveFleetLaneBudget({ workflow: 'daily_pulse', keywordCount: 199 }).maxShards, 12);
-    assert.equal(resolveFleetLaneBudget({ workflow: 'daily_pulse', keywordCount: 200 }).maxShards, 16);
-    assert.equal(resolveFleetLaneBudget({ workflow: 'newborn', keywordCount: 250 }).maxShards, 16);
-    assert.equal(resolveFleetLaneBudget({ workflow: 'creator_sync', keywordCount: 500 }).maxShards, 12);
-    assert.equal(resolveFleetLaneBudget({ workflow: 'related_pins', triggerSource: 'manual' }).maxShards, 12);
+    // Daytime interactive lane: unified INTERACTIVE_BASE_CAP=20 across all workflows
+    assert.equal(resolveFleetLaneBudget({ workflow: 'daily_pulse', keywordCount: 199 }).maxShards, 20);
+    assert.equal(resolveFleetLaneBudget({ workflow: 'daily_pulse', keywordCount: 200 }).maxShards, 20);
+    assert.equal(resolveFleetLaneBudget({ workflow: 'newborn', keywordCount: 250 }).maxShards, 20);
+    assert.equal(resolveFleetLaneBudget({ workflow: 'creator_sync', keywordCount: 500 }).maxShards, 20);
+    assert.equal(resolveFleetLaneBudget({ workflow: 'related_pins', triggerSource: 'manual' }).maxShards, 20);
 
     // Live workflow audit confirms 9 workflows, 25 DB jobs, and 0 violations
     const audit = verifyWorkflowVaultAndDualModeHygiene(process.cwd());
@@ -152,28 +152,36 @@ describe('137.2 Widened Stagger Persistence, Sequential rehunt_chain & related_d
       [[201, 'workspace_rehunt_active'], [301, 'workspace_daily_quota_reached'], [402, 'workspace_chain_deferred']]
     );
 
-    // related_drain: SQL workspace active-lease guard + trigger_source='related_drain'
-    const drainDispatches = [];
-    const drainSql = createMockSql((q, vals) => {
-      if (/INSERT INTO cluster_seeds/i.test(q)) return (vals.find(Array.isArray) || []).map((pin_id) => ({ pin_id }));
-      if (/FROM campaign_pin_graph_seeds cpgs/i.test(q)) {
-        return [
-          { workspace_id: 4, pin_id: '900000000001', workspace_pin_graph_rules: { max_pages: 15 } },
-          { workspace_id: 4, pin_id: '900000000002', workspace_pin_graph_rules: { max_pages: 15 } }
-        ];
+    // Canonical manual Related Pins dispatch: 90m cluster_seeds active-lease guard & trigger_source='manual'
+    const manualDispatches = [];
+    let leased = false;
+    const manualSql = createMockSql((q, vals) => {
+      if (/INSERT INTO cluster_seeds/i.test(q)) {
+        if (leased) return [];
+        leased = true;
+        return (vals.find(Array.isArray) || []).map((pin_id) => ({ pin_id }));
       }
       return [];
     });
-    const drainRes = await withMockedGlobalFetch(async (_url, init) => {
-      drainDispatches.push(JSON.parse(String(init?.body || '{}')).inputs);
+    const manualRes = await withMockedGlobalFetch(async (_url, init) => {
+      manualDispatches.push(JSON.parse(String(init?.body || '{}')).inputs);
       return new Response(null, { status: 204 });
-    }, () => drainStrandedCampaignGraphSeeds(drainSql, {
-      env: { GITHUB_TOKEN: 'ghp_test_tok', GITHUB_REPOSITORY: 'owner/repo' },
-      source: 'daily_pulse_stage2'
+    }, () => launchManualRelatedSeedDeep(manualSql, {
+      workspaceId: 4,
+      pinIds: ['900000000001', '900000000002'],
+      verifiedPinOwnership: true,
+      env: { GITHUB_TOKEN: 'ghp_test_tok', GITHUB_REPOSITORY: 'owner/repo' }
     }));
-    const drainCandSql = drainSql.calls.find((c) => /FROM campaign_pin_graph_seeds cpgs/i.test(c.sql))?.sql || '';
-    assert.match(drainCandSql, /NOT EXISTS[\s\S]*active_cs\.crawl_lease_until > NOW\(\)/i, 'related_drain must guard against active workspace lease');
-    assert.deepEqual([drainRes.dispatched_count, drainDispatches[0].trigger_source, drainDispatches[0].mode], [1, 'related_drain', 'seed_deep']);
+    const claimSql = manualSql.calls.find((c) => /INSERT INTO cluster_seeds/i.test(c.sql))?.sql || '';
+    assert.match(claimSql, /cluster_seeds\.crawl_lease_until IS NULL[\s\S]*cluster_seeds\.crawl_lease_until < NOW\(\)/i, 'Manual extract must guard active cluster_seeds leases');
+    assert.deepEqual([manualRes.ok, manualRes.seed_count, manualDispatches[0].trigger_source, manualDispatches[0].mode], [true, 2, 'manual', 'seed_deep']);
+    const conflictRes = await launchManualRelatedSeedDeep(manualSql, {
+      workspaceId: 4,
+      pinIds: ['900000000001'],
+      verifiedPinOwnership: true,
+      env: { GITHUB_TOKEN: 'ghp_test_tok', GITHUB_REPOSITORY: 'owner/repo' }
+    });
+    assert.deepEqual([conflictRes.ok, conflictRes.status, conflictRes.code], [false, 409, 'SEED_LEASE_ACTIVE']);
   });
 });
 

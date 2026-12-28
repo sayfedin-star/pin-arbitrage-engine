@@ -86,7 +86,8 @@ describe('61. V6 Phase 1E — Two-Tier Velocity SSOT, 10M+ Ceiling Suppression &
     assert.match(creatorHasFullSweepModeSql(sql, 3, 'cp').text, /workspace_watchlist[\s\S]*folder_competitor_items[\s\S]*full_sweep/i);
 
     const passiveCte = buildWorkspacePinAdmissionAnchorsCteSql(sql, { wid: 3, includePassiveDiscoveryFallback: true }).text;
-    assert.match(passiveCte, /candidate_graph_nodes[\s\S]*competitor_seed_pins/i);
+    assert.match(passiveCte, /candidate_graph_nodes[\s\S]*workspace_creator_tracked_pins[\s\S]*competitor_board_pins/i);
+    assert.equal(passiveCte.includes('competitor_seed_pins'), false);
 
     const latSql = buildWorkspaceDailyVelocityLateralSql(sql).text;
     assert.match(latSql, /is_day1_blocked[\s\S]*NOT ws_gate\.needs_ws_escalation[\s\S]*WHERE ws_gate\.needs_ws_escalation[\s\S]*ORDER BY pdm\.recorded_date DESC[\s\S]*LIMIT 2/i);

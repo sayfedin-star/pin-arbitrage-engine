@@ -4,7 +4,7 @@
  * V6 Parallel Zone-A Guard, Guest Fallback, 4-Tier Guest Resolver & Settings UI Stress Suite:
  *   1. 20-shard parallel `runWorkspaceAuthSession`, `parallel_mode: true`, >1200 volume & `flushAuthTelemetryDelta` batching
  *   2. Global `auth_cooldown_until` immediately on 1st bare 429 or explicit `Retry-After` + 401/3x412 `cookie_health = 'expired'`
- *   3. Active cooldown instant Guest fallback in `fetchLiveRelatedPinsPageOnePreview` (0 cookies)
+ *   3. Active cooldown instant Zero-Cookie Guest fallback in `crawlSeedRelatedPages` (0 cookies)
  *   4. 4-Tier Guest Resolver (`0 -> 1 -> 2 -> 3 -> 4`) & Atomic Same-Day Promotion CTE
  *   5. Session-1 invariants: 9-tag Write-Once, 25 forbidden metadata keys, non-latching `is_repin`, Pidgets `is_missing` guard
  *   6. Settings Studio UI Zone-A markup, strict UTC formatters, `boards.max_boards_per_keyword` & 0 legacy caps/aliases
@@ -22,7 +22,7 @@ import { buildZoneAGuardTelemetry, createWorkspacePinterestAuthHooks, flushAuthT
 import { getSettingsPageHtml } from '../src/ui/settings/index.mjs';
 import { getClientJsAsset } from '../src/ui/client-assets.mjs';
 import { PAE_SHELL_TEXT } from '../src/ui/shell-asset.mjs';
-import { fetchLiveRelatedPinsPageOnePreview } from '../src/modules/related-pins/live-preview.mjs';
+import { crawlSeedRelatedPages } from '../scripts/lib/cluster-intel-pages.mjs';
 import { resolveGuestPinsFourTier } from '../src/modules/pins/guest-pin-resolver.mjs';
 import { persistGuestSerpAndUnresolvedTx } from '../src/modules/keywords/serp-guest-store.mjs';
 import { promoteUnresolvedGuestPinsBatch } from '../src/modules/pins/batch-writer-joins.mjs';
@@ -213,27 +213,30 @@ describe('106. V6 Session 1 Parallel Zone-A Guard, Fallback, 4-Tier Guest & Inva
     assert.equal(exp412.getRow(5).cookie_health, 'expired');
   });
 
-  it('3. Active cooldown causes instant Guest fallback in fetchLiveRelatedPinsPageOnePreview with zero cookies', async () => {
+  it('3. Active cooldown causes instant Zero-Cookie Guest fallback in crawlSeedRelatedPages with zero cookies', async () => {
+    const cooldownMs = Date.now() + 90_000;
     const { sql } = createParallelGuardSql({
       workspace_id: 1,
       cookie_health: 'valid',
-      auth_cooldown_until: new Date(Date.now() + 90_000).toISOString()
+      auth_cooldown_until: new Date(cooldownMs).toISOString()
     });
 
     const previewFetchCalls = [];
     const t0 = performance.now();
-    const [directGuard, livePreview] = await Promise.all([
+    const [directGuard, crawlRes] = await Promise.all([
       runWorkspaceAuthSession(sql, 1, async () => ({ shouldNotRun: true }), { cookieId: 1 }),
-      fetchLiveRelatedPinsPageOnePreview('555111222333', {
-        sql, workspaceId: 1, cookie: 'csrftoken=tok; _pinterest_sess=sess', engineMode: 'seo_pure',
+      crawlSeedRelatedPages({
+        pinId: '555111222333', engineMode: 'personalized', maxPages: 1, usedAuthCookie: true, skipDelay: true,
+        baseHeaders: { Cookie: 'csrftoken=tok; _pinterest_sess=sess; _auth=1' }, guestHeaders: {},
+        seedAuthState: { cooldownUntilMs: cooldownMs },
         fetchImpl: async (url, init) => {
           previewFetchCalls.push({ url: String(url), cookie: init?.headers?.Cookie || init?.headers?.cookie || '' });
           return new Response(JSON.stringify({
             resource_response: {
               data: [{
-                id: '666111222333', title: 'Guest Fallback Pin', domain: 'example.org',
+                id: '666111222333', type: 'pin', title: 'Guest Fallback Pin', domain: 'example.org',
                 link: 'https://example.org/craft',
-                images: { '736x': { url: 'https://i.pinimg.com/736x/aa/bb/cc/aabbccddeeff00112233445566778899.jpg' } }
+                images: { '236x': { url: 'https://i.pinimg.com/236x/aa/bb/cc/aabbccddeeff00112233445566778899.jpg' }, '736x': { url: 'https://i.pinimg.com/736x/aa/bb/cc/aabbccddeeff00112233445566778899.jpg' } }
               }]
             }
           }), { status: 200, headers: { 'content-type': 'application/json' } });
@@ -246,16 +249,16 @@ describe('106. V6 Session 1 Parallel Zone-A Guard, Fallback, 4-Tier Guest & Inva
     assert.equal(directGuard.reason, 'cooldown_active');
     assert.ok(elapsedMs < 500, `Expected instant fallback without lease wait, got ${elapsedMs.toFixed(1)}ms`);
 
-    assert.equal(livePreview.ok, true);
-    assert.equal(livePreview.degraded_fallback, true);
-    assert.equal(livePreview.sourceMode, 'related_modules_guest_fallback');
-    assert.equal(livePreview.matches.length, 1);
-    assert.equal(livePreview.matches[0].pin_id, '666111222333');
+    assert.equal(crawlRes.authCookieUnavailable, true);
+    assert.deepEqual(crawlRes.enginesUsed, ['related_pin_feed']);
+    assert.equal(crawlRes.candidatesMap.size, 1);
+    assert.equal(crawlRes.candidatesMap.has('666111222333'), true);
     assert.equal(previewFetchCalls.length, 1);
+    assert.ok(previewFetchCalls[0].url.includes('RelatedPinFeedResource'), 'Must degrade to Zero-Cookie RelatedPinFeedResource');
     assert.equal(previewFetchCalls[0].cookie, '', 'Guest fallback must send zero cookies');
   });
 
-  it('4. 4-Tier Guest Resolver (0 -> 1 -> 2 -> 3 -> 4), Pidgets deduplication/Semaphore(4) & Same-Day Promotion CTE', async () => {
+  it('4. 4-Tier Guest Resolver (0 -> 1 -> 2 -> 3 -> 4), Pidgets deduplication/Semaphore(2) & Same-Day Promotion CTE', async () => {
     const sigT0 = '10101010101010101010101010101010';
     const sigT2Ump = '20202020202020202020202020202020';
     const sigT2Pop = '30303030303030303030303030303030';
@@ -340,7 +343,7 @@ describe('106. V6 Session 1 Parallel Zone-A Guard, Fallback, 4-Tier Guest & Inva
     assert.equal(res.stats.tier3_pidgets_resolved, 2);
     assert.equal(res.stats.pidgets_creators_queried, 28);
     assert.equal(pidgetsCreatorsCalled.filter((u) => u === 'creator_00').length, 1);
-    assert.ok(maxConcurrentPidgets >= 1 && maxConcurrentPidgets <= 4, `Semaphore(4) violated: ${maxConcurrentPidgets}`);
+    assert.ok(maxConcurrentPidgets >= 1 && maxConcurrentPidgets <= 2, `Semaphore(2) violated: ${maxConcurrentPidgets}`);
 
     const pidgetsResolved = res.resolvedPins.filter((p) => p.resolution_tier === 'tier3_pidgets');
     assert.equal(pidgetsResolved.length, 2);

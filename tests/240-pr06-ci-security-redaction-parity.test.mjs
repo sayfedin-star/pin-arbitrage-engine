@@ -362,9 +362,9 @@ describe('240.3 Permanent Iron Gate G4, DISPATCH_LEASE_TOKEN Event-Path Masking 
       loadWorkflowText('related-pins-crawler.yml'), loadWorkflowText('newborn-hunter.yml'), loadWorkflowText('ci.yml')
     ]);
     assert.equal(/^\s*DISPATCH_LEASE_TOKEN:/m.test(rpYml), false);
-    assert.equal((rpYml.match(/DISPATCH_LEASE_TOKEN="\$\(jq -r '\.inputs\.dispatch_lease_token \/\/ ""' "\$GITHUB_EVENT_PATH"/g) || []).length, 2);
-    assert.equal((rpYml.match(/_mask "\$DISPATCH_LEASE_TOKEN"/g) || []).length, 2);
-    assert.equal((rpYml.match(/\bexport DISPATCH_LEASE_TOKEN\b/g) || []).length, 2);
+    assert.equal((rpYml.match(/DISPATCH_LEASE_TOKEN="\$\(jq -r '\.inputs\.dispatch_lease_token \/\/ ""' "\$GITHUB_EVENT_PATH"/g) || []).length, 3);
+    assert.equal((rpYml.match(/_mask "\$DISPATCH_LEASE_TOKEN"/g) || []).length, 3);
+    assert.equal((rpYml.match(/\bexport DISPATCH_LEASE_TOKEN\b/g) || []).length, 3);
     assert.match(nbYml, /_mask "\$\{NEWBORN_PIN_IDS\}"/);
     assert.match(ciYml, /elif \[ -n "\$\{VPS_DEPLOY_HOOK_URL\}" \]; then\n\s+node scripts\/ci-deploy-webhook\.mjs\n\s+exit 0/);
     assert.match(ciYml, /npx --yes wrangler@4\.177\.0 deploy --config workers\/wake-shield\/wrangler\.toml/);
@@ -412,7 +412,8 @@ describe('240.3 Permanent Iron Gate G4, DISPATCH_LEASE_TOKEN Event-Path Masking 
       ['github.event.inputs.dispatch_lease_token in run-name:', { '.github/workflows/related-pins-crawler.yml': rpYml.replace('run-name: "Related Pins', 'run-name: "${{ github.event.inputs.dispatch_lease_token }} Related Pins') }, G4_LEASE],
       ['bracket github.event.inputs["dispatch_lease_token"] in run-name:', { '.github/workflows/related-pins-crawler.yml': rpYml.replace('run-name: "Related Pins', "run-name: \"${{ github.event.inputs['dispatch_lease_token'] }} Related Pins") }, G4_LEASE],
       ['flow-style env: { ... } dispatch_lease_token leak', { '.github/workflows/related-pins-crawler.yml': rpYml.replace('env:\n  PG_POOL_MAX: \'2\'\n  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true', "env: { PG_POOL_MAX: '2', FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true, LEASE_FLOW: ${{ inputs['dispatch_lease_token'] }} }") }, G4_LEASE],
-      ['crawl-seeds missing _mask "$DISPATCH_LEASE_TOKEN"', { '.github/workflows/related-pins-crawler.yml': rpYml.replace('if [ -n "$DISPATCH_LEASE_TOKEN" ]; then _mask "$DISPATCH_LEASE_TOKEN"; fi', '# dropped mask') }, /related-pins-crawler\.yml \[job:crawl-seeds\]: \[Gate G4\] must read DISPATCH_LEASE_TOKEN/i],
+      ['check-seeds missing _mask "$DISPATCH_LEASE_TOKEN"', { '.github/workflows/related-pins-crawler.yml': rpYml.replace('if [ -n "$DISPATCH_LEASE_TOKEN" ]; then _mask "$DISPATCH_LEASE_TOKEN"; fi', '# dropped mask') }, /related-pins-crawler\.yml \[job:check-seeds\]: \[Gate G4\] must read DISPATCH_LEASE_TOKEN/i],
+      ['crawl-seeds missing _mask "$DISPATCH_LEASE_TOKEN"', { '.github/workflows/related-pins-crawler.yml': (() => { const ci = rpYml.indexOf('\n  crawl-seeds:\n'); return rpYml.slice(0, ci) + rpYml.slice(ci).replace('if [ -n "$DISPATCH_LEASE_TOKEN" ]; then _mask "$DISPATCH_LEASE_TOKEN"; fi', '# dropped mask'); })() }, /related-pins-crawler\.yml \[job:crawl-seeds\]: \[Gate G4\] must read DISPATCH_LEASE_TOKEN/i],
       ['consolidate missing $GITHUB_EVENT_PATH jq read', { '.github/workflows/related-pins-crawler.yml': rpYml.slice(0, rpConsIdx) + rpYml.slice(rpConsIdx).replace('DISPATCH_LEASE_TOKEN="$(jq -r \'.inputs.dispatch_lease_token // ""\' "$GITHUB_EVENT_PATH" 2>/dev/null | tr -d \'\\r\\n\' || true)"', 'DISPATCH_LEASE_TOKEN=""') }, /related-pins-crawler\.yml \[job:consolidate\]: \[Gate G4\] must read DISPATCH_LEASE_TOKEN/i],
       ['newborn-hunter missing NEWBORN_PIN_IDS _mask', { '.github/workflows/newborn-hunter.yml': nbYml.replace('_mask "${NEWBORN_PIN_IDS}"', '# dropped pin mask') }, /newborn-hunter\.yml \[job:hunter-fleet\]: \[Gate G4\] NEWBORN_PIN_IDS must be masked/i]
     ];

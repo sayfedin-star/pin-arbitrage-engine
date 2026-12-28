@@ -282,8 +282,14 @@ export async function runPhase4A1SwitchesAndEgressTests() {
   assert.ok(fleetRes.matrixTasks.length > 0);
   assert.ok(fleetSql.calls.some((c) => /serp_crawl_enabled/i.test(c.sql)));
   assert.ok(fleetSql.calls.some((c) => /velocity_tracking_enabled/i.test(c.sql)));
-  const allSerpAssigned = fleetRes.phase1aMatrixTasks.flatMap((t) => String(t.serp_keyword_ids || '').split(',').filter(Boolean));
-  assert.deepEqual(allSerpAssigned, ['101']);
+  // PR-12 L4: Phase 1A work-stealing activates for workerTotal >= 1, moving serp_keyword_ids into daily_pulse_manifest
+  assert.deepEqual(fleetRes.phase1aMatrixTasks.map((t) => [t.keywords_count, t.serp_keyword_ids]), [[1, '']]);
+  const manifestCall = fleetSql.calls.find((c) => /INSERT INTO trends_cache/i.test(c.sql) && c.values.includes('daily_pulse_manifest'));
+  assert.ok(manifestCall, 'keyword_sweep must persist daily_pulse_manifest');
+  const rawManifest = manifestCall.values[2];
+  const manifestData = typeof rawManifest === 'string' ? JSON.parse(rawManifest) : (rawManifest?.value ?? rawManifest);
+  assert.deepEqual(manifestData.serp_keyword_ids, [101]);
+  assert.deepEqual(manifestData.velocity_keyword_ids, [101, 202]);
   assert.deepEqual([fleetRes.matrixTasks[0].velocity_keyword_ids, 'all_keyword_ids' in fleetRes.matrixTasks[0]], ['101,202', false]);
 
   // 3. keyword-velocity-mode-a queries activeSerpCampaignFilterSql & activeVelocityCampaignFilterSql independently

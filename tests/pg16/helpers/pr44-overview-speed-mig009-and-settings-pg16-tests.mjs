@@ -377,7 +377,8 @@ async function proveGlobalSettingsSsotSymmetryAndCard8Intact(sql) {
     try {
       const retiredKeys = [
         'default_capsule_mode', 'taxonomy_annotation_cooldown_days', 'taxonomy_unmapped_retry_days',
-        'taxonomy_min_annotation_pins', 'empty_annotation_retry_enabled', 'empty_annotation_retry_days'
+        'taxonomy_min_annotation_pins', 'empty_annotation_retry_enabled', 'empty_annotation_retry_days',
+        'watchlist_pins_auto_related_enabled'
       ];
 
       // Symmetric WS1 === WSN GET & PATCH checks
@@ -398,8 +399,9 @@ async function proveGlobalSettingsSsotSymmetryAndCard8Intact(sql) {
         // Retired top-level & retired nested pin_graph_rules keys return HTTP 400 BAD_REQUEST
         const badTop = await app.inject({ method: 'PATCH', url: '/api/workspaces/settings', headers: hdr, payload: { default_capsule_mode: 'raw_capsule' } });
         const badExt = await app.inject({ method: 'PATCH', url: '/api/workspaces/settings', headers: hdr, payload: { taxonomy_annotation_cooldown_days: 30 } });
+        const badWl = await app.inject({ method: 'PATCH', url: '/api/workspaces/settings', headers: hdr, payload: { watchlist_pins_auto_related_enabled: true } });
         const badPgr = await app.inject({ method: 'PATCH', url: '/api/workspaces/settings', headers: hdr, payload: { pin_graph_rules: { match_mode: 'any' } } });
-        assert.deepEqual([badTop.statusCode, badExt.statusCode, badPgr.statusCode], [400, 400, 400]);
+        assert.deepEqual([badTop.statusCode, badExt.statusCode, badWl.statusCode, badPgr.statusCode], [400, 400, 400, 400]);
 
         // Kept Cards 1-4 keys persist cleanly
         const okPatch = await app.inject({
@@ -414,10 +416,9 @@ async function proveGlobalSettingsSsotSymmetryAndCard8Intact(sql) {
             guest_only_discovery: true,
             default_newborn_cadence_days: 14,
             watchlist_sweep_interval_days: 14,
-            watchlist_pins_auto_related_enabled: true,
             taxonomy_refresh_days: 14,
             taxonomy_scope_include_related: false,
-            pin_graph_rules: { linkless_only: true, engine_mode: 'both', min_saves: 250, min_repins: 500, max_pin_age_days: 21 }
+            pin_graph_rules: { linkless_only: true, engine_mode: 'personalized', min_saves: 250, min_repins: 500, max_pin_age_days: 21 }
           }
         });
         assert.equal(okPatch.statusCode, 200, okPatch.body);
@@ -426,7 +427,7 @@ async function proveGlobalSettingsSsotSymmetryAndCard8Intact(sql) {
           [s.max_pin_age_days, s.min_repin_count, s.default_serp_top_n, s.auto_track_serp_creators, s.guest_only_discovery, s.default_newborn_cadence_days, s.taxonomy_refresh_days, s.taxonomy_scope_include_related],
           [45, 2000, 30, false, true, 14, 14, false]
         );
-        assert.deepEqual(s.pin_graph_rules, { linkless_only: true, engine_mode: 'both', min_saves: 250, min_repins: 500, max_pin_age_days: 21 });
+        assert.deepEqual(s.pin_graph_rules, { linkless_only: true, engine_mode: 'personalized', min_saves: 250, min_repins: 500, max_pin_age_days: 21 });
       }
 
       // DB typed taxonomy columns persist cleanly after PATCH

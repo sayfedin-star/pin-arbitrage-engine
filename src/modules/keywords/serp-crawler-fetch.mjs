@@ -92,14 +92,12 @@ export async function fetchSerpSearchPages({
 
     let res;
     try {
-      const reqStartMs = Date.now();
       res = await pinterestFetch(url, {
         zone: activeZone, cookie: useAuthZone ? cleanCookie : '', headers, timeoutMs: 8000,
         ...(useAuthZone ? { deferAuthSuccess: true } : {}),
         ...(fetchAuthHooks ? { authHooks: fetchAuthHooks } : {}),
         ...(signal ? { signal } : {})
       });
-      const reqLatencyMs = Math.max(0, Date.now() - reqStartMs);
       lastHttpStatus = res.status;
 
       if (res.status === 401 || res.status === 412) {
@@ -158,7 +156,7 @@ export async function fetchSerpSearchPages({
         if (page === 1) throw new Error(`Pinterest ${effectiveMode === 'auth' ? 'Auth' : 'Guest'} Search API returned HTTP ${res.status}`);
         paginationAbortedByHttp = true; break;
       }
-      if (useAuthZone) { lastAuthUrl = url; authSuccessPages.push({ status: res.status || 200, url, latencyMs: reqLatencyMs }); }
+      if (useAuthZone) { lastAuthUrl = url; authSuccessPages.push({ status: res.status || 200, url }); }
 
       const data = await readBoundedResponseJson(res, 4 * 1024 * 1024);
       const rr = data?.resource_response || {};
@@ -247,9 +245,9 @@ export async function fetchSerpSearchPages({
     if (typeof authHooks?.onAuthSuccess === 'function') {
       if (typeof authHooks?.onAuthRequestSent === 'function') {
         const lastOk = authSuccessPages[authSuccessPages.length - 1];
-        await authHooks.onAuthSuccess({ status: lastOk?.status || 200, url: lastOk?.url || lastAuthUrl, latencyMs: lastOk?.latencyMs, skipTelemetry: true });
+        await authHooks.onAuthSuccess({ status: lastOk?.status || 200, url: lastOk?.url || lastAuthUrl, skipTelemetry: true });
       } else {
-        for (const pg of authSuccessPages) await authHooks.onAuthSuccess({ status: pg.status, url: pg.url, latencyMs: pg.latencyMs, skipTelemetry: false });
+        for (const pg of authSuccessPages) await authHooks.onAuthSuccess({ status: pg.status, url: pg.url, skipTelemetry: false });
       }
     }
   }

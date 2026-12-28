@@ -63,6 +63,7 @@ export function createZoneASeedAuthState({
   const session = createCookiePoolSession(state.sql, workspaceId, {
     cookieId: resolvedCid,
     cookieSource: src,
+    authLane: 'related_pins',
     ...(cookieHealth != null ? { cookieHealth } : {}),
     ...(cookieCheckedAt !== undefined ? { cookieCheckedAt } : {}),
     ...(cooldownUntilMs !== undefined ? { cooldownUntilMs } : {}),
@@ -90,8 +91,9 @@ export async function fetchWithRetry(url, headers, maxRetries = 3, options = {})
     }
     await sleepAbortable(ms, signal, 'Fetch aborted by caller signal');
   };
-  const isStrictAuth = /RelatedPinFeedResource\/+get/i.test(String(url || ''));
-  const isExplicitZeroCookie = String(options.zone || '').trim().toUpperCase() === 'ZERO_COOKIE';
+  const isStrictAuth = /RelatedModulesResource\/+get/i.test(String(url || ''));
+  const isStrictZero = /RelatedPinFeedResource\/+get/i.test(String(url || ''));
+  const isExplicitZeroCookie = isStrictZero || String(options.zone || '').trim().toUpperCase() === 'ZERO_COOKIE';
   const allowGuest = isStrictAuth ? false : (options.allowGuestFallback !== false);
   const hasExternalAuthHooks = Boolean(!isExplicitZeroCookie && options.authHooks && typeof options.authHooks.onAuthCooldown === 'function');
   const ownsEphemeralSession = !isExplicitZeroCookie && !hasExternalAuthHooks && !options.authState && typeof options.sql === 'function';
@@ -107,6 +109,7 @@ export async function fetchWithRetry(url, headers, maxRetries = 3, options = {})
       const attachedSession = authState._session || createCookiePoolSession(authState.sql, authState.workspaceId, {
         cookieId: authState.cookieId ?? null,
         cookieSource: authState.cookieSource || '',
+        authLane: 'related_pins',
         authState,
         checkSharedGuard: true,
         guardTtlMs: authState.guardTtlMs ?? DEFAULT_GUARD_TTL_MS
@@ -116,6 +119,7 @@ export async function fetchWithRetry(url, headers, maxRetries = 3, options = {})
       ephemeralSession = createCookiePoolSession(options.sql, options.workspaceId, {
         cookieId: options.cookieId ?? null,
         cookieSource: options.cookieSource || '',
+        authLane: 'related_pins',
         checkSharedGuard: true,
         guardTtlMs: options.guardTtlMs ?? DEFAULT_GUARD_TTL_MS
       });
@@ -157,7 +161,7 @@ export async function fetchWithRetry(url, headers, maxRetries = 3, options = {})
       try {
         const ck = isExplicitZeroCookie ? '' : (activeHeaders.Cookie || activeHeaders.cookie || '');
         const res = await pinterestRequestJson(url, {
-          endpointKey: isStrictAuth ? 'related_pin_feed' : (options.endpointKey || ''),
+          endpointKey: isStrictAuth ? 'related_modules' : (isStrictZero ? 'related_pin_feed' : (options.endpointKey || '')),
           zone: isExplicitZeroCookie ? 'ZERO_COOKIE' : (ck ? undefined : 'ZERO_COOKIE'),
           cookie: ck,
           headers: activeHeaders,

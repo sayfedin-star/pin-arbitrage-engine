@@ -245,7 +245,7 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
         resolvedMaxSerpPins: explicitEnvSerpPins !== null ? String(explicitEnvSerpPins) : '',
         resolvedMaxCatalogInspect: maxCatalogInspect
       };
-      const mkSweepExtra = (total) => ({ w, serpChunk, expChunk }) => {
+      const mkSweepExtra = (total, isWorkStealing = false) => ({ w, serpChunk, expChunk }) => {
         const displayLabel = serpChunk.length > 0
           ? formatOpaqueShardLabel({ slot: w + 1, total, count: serpChunk.length, unit: 'kw', extra: topNExtra })
           : (expChunk.length > 0
@@ -254,7 +254,7 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
         return {
           display_label: displayLabel,
           keyword: displayLabel,
-          keyword_id: (isSweepAll && total > 1)
+          keyword_id: (isSweepAll && (total > 1 || isWorkStealing))
             ? null
             : (serpChunk[0]?.id || expChunk[0]?.id || serpTargetRows[0]?.id || velocityTargetRows[0]?.id || expansionTargetRows[0]?.id || null),
           velocity_keywords_count: velocityTargetRows.length,
@@ -263,7 +263,7 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
         };
       };
 
-      const usePhase1AWorkStealing = Boolean(isSweepAll && phase1aWorkerCount > 1 && enableSerpHarvest && serpTargetRows.length > 0);
+      const usePhase1AWorkStealing = Boolean(isSweepAll && phase1aWorkerCount >= 1 && enableSerpHarvest && serpTargetRows.length > 0);
       if (phase1aWorkerCount > 0) {
         phase1aMatrixTasks = buildBoundedShardedTasks({
           ...commonSweepArgs,
@@ -274,7 +274,7 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
           hasExpansionTargets,
           enableSerpHarvest,
           workStealingSerp: usePhase1AWorkStealing,
-          buildExtraFields: mkSweepExtra(phase1aWorkerCount)
+          buildExtraFields: mkSweepExtra(phase1aWorkerCount, usePhase1AWorkStealing)
         });
       }
       if (phase1bWorkerCount > 0) {

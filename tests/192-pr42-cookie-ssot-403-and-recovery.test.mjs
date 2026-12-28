@@ -85,7 +85,7 @@ function createStatefulPoolSql(initialRows = []) {
       return [{
         workspace_id: Number(vals[0] || 2), guest_only_discovery: false,
         auth_max_concurrent_shards_per_cookie: 4,
-        pin_graph_rules: { engine_mode: 'seo_pure', max_pages: 1 }, extraction_targets: {}
+        pin_graph_rules: { engine_mode: 'personalized', max_pages: 1 }, extraction_targets: {}
       }];
     }
     return [];
@@ -185,12 +185,12 @@ describe('192.2 HTTP 403 Without Retry-After Immediate Cooldown & Multi-Cookie F
         }
       });
 
-      const okRes = await router.requestJson('https://www.pinterest.com/resource/RelatedPinFeedResource/get/', { endpointKey: 'related_pin_feed', allowSleepWhenAllCooling: false });
+      const okRes = await router.requestJson('https://www.pinterest.com/resource/RelatedModulesResource/get/', { endpointKey: 'related_modules', allowSleepWhenAllCooling: false });
       assert.deepEqual([okRes.ok, okRes.usedAuthCookie, sleeps.length, seenCookies.length, router.telemetry.cookieFailovers], [true, true, 0, 2, 1]);
       assert.ok(seenCookies[0].includes('pr42_nbA_10') && seenCookies[1].includes('pr42_nbB_20'));
       assert.deepEqual(db.cooldownWrites.map((w) => w.cookieId), [10]);
 
-      // Now cookie 20 ALSO gets rate-limited 403 -> all cooling -> search_pins degrades to Guest, related_pin_feed skips auth-only
+      // Now cookie 20 ALSO gets rate-limited 403 -> all cooling -> search_pins degrades to Guest, related_modules skips auth-only
       const guestSeen = [];
       const all403Router = new NewbornCookieRouter({
         sql: db.sql, workspaceId: 2, shardIndex: 0, aimdController: null,
@@ -203,7 +203,7 @@ describe('192.2 HTTP 403 Without Retry-After Immediate Cooldown & Multi-Cookie F
       });
       const guestRes = await all403Router.requestJson('https://www.pinterest.com/resource/BaseSearchResource/get/', { endpointKey: 'search_pins', allowSleepWhenAllCooling: false });
       assert.deepEqual([guestRes.ok, guestRes.usedGuestFallback, guestSeen[guestSeen.length - 1], all403Router.poolSession.getSlotById(10).expired], [true, true, '', false]);
-      const authOnlySkip = await all403Router.requestJson('https://www.pinterest.com/resource/RelatedPinFeedResource/get/', { endpointKey: 'related_pin_feed', allowSleepWhenAllCooling: false });
+      const authOnlySkip = await all403Router.requestJson('https://www.pinterest.com/resource/RelatedModulesResource/get/', { endpointKey: 'related_modules', allowSleepWhenAllCooling: false });
       assert.deepEqual([authOnlySkip.ok, authOnlySkip.skippedAuthOnly, authOnlySkip.status, authOnlySkip.authRequired], [false, true, 429, false]);
     } finally { resetAllPinterestCircuitBreakers(); globalPinterestAimdController.reset(); }
   });
@@ -264,7 +264,7 @@ describe('192.2 HTTP 403 Without Retry-After Immediate Cooldown & Multi-Cookie F
       await sharedSession.flushTelemetry();
       assert.deepEqual(relDb.flushWrites, [{ count: 1, cookieId: 20, workspaceId: 2 }]);
 
-      // All pool cookies returning rate-limited 403 degrades cleanly to Guest RelatedModulesResource
+      // All pool cookies returning rate-limited 403 degrades cleanly to Guest RelatedPinFeedResource (seo_pure)
       const allCoolReqs = [];
       const allCoolRes = await crawlSeed(
         relDb.sql,
@@ -281,7 +281,7 @@ describe('192.2 HTTP 403 Without Retry-After Immediate Cooldown & Multi-Cookie F
         }
       );
       assert.deepEqual([allCoolRes.totalCandidates, allCoolReqs[allCoolReqs.length - 1].ck], [1, '']);
-      assert.match(allCoolReqs[allCoolReqs.length - 1].url, /RelatedModulesResource/);
+      assert.match(allCoolReqs[allCoolReqs.length - 1].url, /RelatedPinFeedResource/);
     } finally {
       resetAllPinterestCircuitBreakers();
       globalPinterestAimdController.reset();
@@ -311,7 +311,7 @@ describe('192.3 Sticky s.expired / state.degraded / _poolAllExpired Full Recover
         }
       });
 
-      const firstSkip = await router.requestJson('https://www.pinterest.com/resource/RelatedPinFeedResource/get/', { endpointKey: 'related_pin_feed' });
+      const firstSkip = await router.requestJson('https://www.pinterest.com/resource/RelatedModulesResource/get/', { endpointKey: 'related_modules' });
       const s10 = router.poolSession.getSlotById(10);
       const s20 = router.poolSession.getSlotById(20);
       assert.deepEqual([firstSkip.skippedAuthOnly, s10.expired && s20.expired, router.canUseAuthSession, router.effectiveMode], [true, true, false, 'guest_fallback_412']);
@@ -345,7 +345,7 @@ describe('192.3 Sticky s.expired / state.degraded / _poolAllExpired Full Recover
       assert.deepEqual([s20.expired, s20.expiredReason, s20.expiredPersisted, s20.consecutive412Count, s20.consecutive429Count, s20.validatedPersisted, s20.cooldownUntilMs], [false, null, false, 0, 0, true, 0]);
       assert.deepEqual([router.canUseAuthSession, s10.expired || s20.expired, router.effectiveMode], [true, false, 'auth_two_zone']);
 
-      const recoveredRes = await router.requestJson('https://www.pinterest.com/resource/RelatedPinFeedResource/get/', { endpointKey: 'related_pin_feed' });
+      const recoveredRes = await router.requestJson('https://www.pinterest.com/resource/RelatedModulesResource/get/', { endpointKey: 'related_modules' });
       assert.deepEqual([recoveredRes.ok, recoveredRes.usedAuthCookie], [true, true]);
       assert.ok(seenCookies[seenCookies.length - 1].includes('pr42_recA_10'));
 

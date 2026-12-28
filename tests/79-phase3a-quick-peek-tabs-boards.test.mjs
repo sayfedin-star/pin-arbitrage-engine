@@ -465,10 +465,13 @@ describe('79.7 /pin/:id Dual Attribution, "Pidgets" Route Purge & Retired Route 
       assert.equal(mountedRoutes.has('GET /api/workspaces'), true);
       assert.equal(apiRoutes.some((r) => r.includes('/api/internal/db-bridge')), false);
       assert.equal(mountedRoutes.has('POST /api/pins/:pin_id/related-pins/track-batch'), false);
+      assert.equal(mountedRoutes.has('POST /api/pins/:pin_id/related-pins/hydrate'), false);
+      assert.equal(mountedRoutes.has('POST /api/pins/:pin_id/related-pins/crawl'), false);
+      assert.equal(mountedRoutes.has('POST /api/related-pins/extract'), true);
       assert.equal(mountedRoutes.has('POST /api/newborn/fleet-dispatch'), false);
       assert.equal(mountedRoutes.has('GET /api/keywords/trends/popular-pins'), false);
       await tripPinterestCircuitBreaker(env, 'cb test', 60, 'pidgets');
-      const cbRes = await app.inject({ method: 'POST', url: '/api/pins/700000000001/related-pins/hydrate', headers: WS_HEADERS(1), payload: { limit: 10 } });
+      const cbRes = await app.inject({ method: 'POST', url: '/api/pins/700000000001/sync', headers: WS_HEADERS(1), payload: { mode: 'repins' } });
       assert.equal(cbRes.statusCode, 429);
       assert.equal(/pidgets/i.test(String(cbRes.json().message || '')), false);
     } finally {

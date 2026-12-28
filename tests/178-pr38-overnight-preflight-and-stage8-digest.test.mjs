@@ -221,19 +221,19 @@ describe('178.2 Stage 7 notify-fanout Structured $GITHUB_OUTPUT Contract (2xx, C
       const f1 = path.join(dir, 'o1.txt');
       await runNotifyFanoutForTest({
         env: { ...baseEnv, GITHUB_OUTPUT: f1 }, logger: silent,
-        fetchImpl: async () => new Response(JSON.stringify({ ok: true, stage: 'related_pins_drain', cutoff_reached: false, dispatched_count: 3, error_count: 0 }), { status: 200 })
+        fetchImpl: async () => new Response(JSON.stringify({ ok: true, stage: 'newborn_rehunt', dispatched_count: 3, error_count: 0 }), { status: 200 })
       });
       assert.deepEqual(parseKvLines(await readTempFileText(f1)), {
-        http_status: '200', tail_stage: 'related_pins_drain', cutoff_reached: 'false', dispatched_count: '3', error_count: '0', outcome_ok: 'true'
+        http_status: '200', tail_stage: 'newborn_rehunt', dispatched_count: '3', error_count: '0', outcome_ok: 'true'
       });
 
       const f2 = path.join(dir, 'o2.txt');
       await runNotifyFanoutForTest({
         env: { ...baseEnv, GITHUB_OUTPUT: f2 }, logger: silent,
-        fetchImpl: async () => new Response(JSON.stringify({ ok: true, stage: 'cutoff_reached', cutoff_reached: true, dispatched_count: 0, error_count: 0 }), { status: 200 })
+        fetchImpl: async () => new Response(JSON.stringify({ ok: true, stage: 'yielded_to_next_night', dispatched_count: 0, error_count: 0 }), { status: 200 })
       });
       assert.deepEqual(parseKvLines(await readTempFileText(f2)), {
-        http_status: '200', tail_stage: 'cutoff_reached', cutoff_reached: 'true', dispatched_count: '0', error_count: '0', outcome_ok: 'true'
+        http_status: '200', tail_stage: 'yielded_to_next_night', dispatched_count: '0', error_count: '0', outcome_ok: 'true'
       });
 
       const f3 = path.join(dir, 'o3.txt');
@@ -250,12 +250,12 @@ describe('178.2 Stage 7 notify-fanout Structured $GITHUB_OUTPUT Contract (2xx, C
         fetchImpl: makeAbortAwareNeverFetch()
       });
       assert.deepEqual([rTo.ok, parseKvLines(await readTempFileText(f4))], [false, {
-        http_status: '0', tail_stage: '', cutoff_reached: 'false', dispatched_count: '0', error_count: '1', outcome_ok: 'false'
+        http_status: '0', tail_stage: '', dispatched_count: '0', error_count: '1', outcome_ok: 'false'
       }]);
 
       const srv = http.createServer((_req, res) => {
         res.writeHead(502, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ success: false, stage: 'newborn_rehunt', cutoff_reached: false, dispatched_count: 0, error_count: 1 }));
+        res.end(JSON.stringify({ success: false, stage: 'newborn_rehunt', dispatched_count: 0, error_count: 1 }));
       });
       await new Promise((r) => srv.listen(0, '127.0.0.1', r));
       const f5 = path.join(dir, 'o5.txt');
@@ -270,7 +270,7 @@ describe('178.2 Stage 7 notify-fanout Structured $GITHUB_OUTPUT Contract (2xx, C
         });
         assert.equal(status, 1);
         assert.deepEqual(parseKvLines(await readTempFileText(f5)), {
-          http_status: '502', tail_stage: 'newborn_rehunt', cutoff_reached: 'false', dispatched_count: '0', error_count: '1', outcome_ok: 'false'
+          http_status: '502', tail_stage: 'newborn_rehunt', dispatched_count: '0', error_count: '1', outcome_ok: 'false'
         });
       } finally {
         await new Promise((r) => srv.close(r));
@@ -298,7 +298,7 @@ describe('178.3 Stage 0 overnight-preflight.mjs Atomic Same-UTC-Day Guard & Hear
       assert.deepEqual(parseKvLines(await readTempFileText(o1)), {
         should_run: 'true', skip_reason: '', utc_date: '2026-12-23',
         run_started_at: '2026-12-23T01:17:04.000Z', trigger_origin: 'wake_shield_cron', scheduled_for_utc: '2026-12-23T01:17:00.000Z',
-        run_stage2_creator_sync: 'true', run_stage3_taxonomy: 'true',
+        run_stage2_creator_sync: 'true', stage2_has_due: 'false', run_stage3_taxonomy: 'true',
         run_stage4_creator_metrics: 'true', run_stage5_domain_intel: 'true'
       });
       const hb1 = await readOvernightStageHeartbeat(db.sql, { nowMs: tPrimary + 1000 });
@@ -354,7 +354,7 @@ describe('178.4 Stage 8 overnight-digest.mjs Telemetry, Anomalies, Cleanup & SSR
           PREFLIGHT_TRIGGER_ORIGIN: 'wake_shield_cron', PREFLIGHT_SCHEDULED_FOR_UTC: '2026-12-23T01:17:00.000Z', PREFLIGHT_RUN_STARTED_AT: '2026-12-23T01:17:10.000Z',
           STAGE0_RESULT: 'success', STAGE1_RESULT: 'success', STAGE1P2_RESULT: 'skipped', STAGE2_RESULT: 'success', STAGE3_RESULT: 'success',
           STAGE3P2_RESULT: 'skipped', STAGE4_RESULT: 'success', STAGE5_RESULT: 'success', STAGE6_RESULT: 'success', STAGE7_RESULT: 'success',
-          STAGE7_HTTP_STATUS: '200', STAGE7_TAIL_STAGE: 'idle', STAGE7_CUTOFF_REACHED: 'false', STAGE7_DISPATCHED_COUNT: '0', STAGE7_ERROR_COUNT: '0', STAGE7_OUTCOME_OK: 'true',
+          STAGE7_HTTP_STATUS: '200', STAGE7_TAIL_STAGE: 'idle', STAGE7_DISPATCHED_COUNT: '0', STAGE7_ERROR_COUNT: '0', STAGE7_OUTCOME_OK: 'true',
           OVERNIGHT_ALERT_WEBHOOK_URL: 'https://hooks.slack.com/services/T00/B00/cleanToken999', GITHUB_STEP_SUMMARY: sumPath, GITHUB_OUTPUT: outPath
         }
       });
@@ -388,12 +388,12 @@ describe('178.4 Stage 8 overnight-digest.mjs Telemetry, Anomalies, Cleanup & SSR
         PREFLIGHT_TRIGGER_ORIGIN: 'github_schedule', PREFLIGHT_SCHEDULED_FOR_UTC: '2026-12-23T01:17:00.000Z', PREFLIGHT_RUN_STARTED_AT: '2026-12-23T03:17:00.000Z',
         STAGE0_RESULT: 'success', STAGE1_RESULT: 'success', STAGE1P2_RESULT: 'skipped', STAGE2_RESULT: 'failure', STAGE3_RESULT: 'success',
         STAGE3P2_RESULT: 'skipped', STAGE4_RESULT: 'success', STAGE5_RESULT: 'success', STAGE6_RESULT: 'success', STAGE7_RESULT: 'failure',
-        STAGE7_HTTP_STATUS: '502', STAGE7_TAIL_STAGE: 'cutoff_reached', STAGE7_CUTOFF_REACHED: 'true', STAGE7_DISPATCHED_COUNT: '0', STAGE7_ERROR_COUNT: '2', STAGE7_OUTCOME_OK: 'false',
+        STAGE7_HTTP_STATUS: '502', STAGE7_TAIL_STAGE: 'yielded_to_next_night', STAGE7_DISPATCHED_COUNT: '0', STAGE7_ERROR_COUNT: '2', STAGE7_OUTCOME_OK: 'false',
         OVERNIGHT_ALERT_WEBHOOK_URL: 'https://hooks.slack.com/services/T00/B00/secretHookTok88'
       }
     });
     const codes = new Set(anomRes.anomalies.map((a) => a.code));
-    for (const reqCode of ['stage_failure', 'wake_shield_missed_rescue', 'cron_drift_high', 'pidgets_deferred', 'stage7_error', 'stage7_cutoff_reached', 'zero_healthy_cookies', 'cookie_daily_requests_high', 'pg_db_size_spike']) {
+    for (const reqCode of ['stage_failure', 'wake_shield_missed_rescue', 'cron_drift_high', 'pidgets_deferred', 'stage7_error', 'zero_healthy_cookies', 'cookie_daily_requests_high', 'pg_db_size_spike']) {
       assert.ok(codes.has(reqCode), `Missing anomaly code: ${reqCode}`);
     }
     assert.deepEqual([anomRes.severity, anomRes.webhook.sent, anomRes.webhook.attempts, postedHooks.length, postedHooks[0].redirect], ['critical', true, 2, 2, 'error']);

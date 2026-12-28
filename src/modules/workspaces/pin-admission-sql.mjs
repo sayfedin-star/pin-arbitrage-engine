@@ -74,8 +74,6 @@ export async function assertPinSoleOwnerForDestructiveOp(tx, pinId, workspaceId)
       UNION
       SELECT cpgs.workspace_id FROM campaign_pin_graph_seeds cpgs WHERE cpgs.seed_pin_id = ${cleanPinId} AND cpgs.workspace_id <> ${wid}
       UNION
-      SELECT csp.workspace_id FROM competitor_seed_pins csp WHERE csp.pin_id = ${cleanPinId} AND csp.workspace_id <> ${wid}
-      UNION
       ${otherWorkspaceCrawledGraphCandidateLinksSql(tx, wid, cleanPinId)}
     )
     SELECT EXISTS (SELECT 1 FROM caller_links) AS owned,

@@ -342,7 +342,7 @@ describe('227.6 BLOCKER-6 — cluster-intel-runner Unsharded shardTotal = 1 vs E
 
 describe('227.7 BLOCKER-7 — crawlSeed Sibling Failover & Guest Fallback on Transient 1x/2x 412', () => {
   it('fails over to healthy sibling cookie on 1x/2x 412 without expiring slot #1 and falls back cleanly to Guest when all slots 412', async () => {
-    const mkCrawlSql = () => createMockSql((q) => (/FROM workspace_settings/i.test(q) ? [{ workspace_id: 1, guest_only_discovery: false, pin_graph_rules: {} }] : []));
+    const mkCrawlSql = () => createMockSql((q) => (/FROM workspace_settings/i.test(q) ? [{ workspace_id: 1, guest_only_discovery: false, pin_graph_rules: { engine_mode: 'personalized' } }] : []));
     const twoCookies = [
       { id: 1, rawCookie: COOKIE_A, formattedCookie: COOKIE_A, cookieHealth: 'valid', isEnabled: true },
       { id: 2, rawCookie: COOKIE_B, formattedCookie: COOKIE_B, cookieHealth: 'valid', isEnabled: true }
@@ -363,7 +363,7 @@ describe('227.7 BLOCKER-7 — crawlSeed Sibling Failover & Guest Fallback on Tra
       assert.deepEqual([res.totalPagesFetched > 0, res.failed, res.authFailed], [true, false, false]);
       assert.deepEqual([sess1.getSlotById(1).expired, sess1.getSlotById(1).degraded, sess1.getSlotById(1).consecutive412Count], [false, false, idx + 1]);
     }
-    assert.ok(reqLog1.some((r) => r.ck.includes('rt227SessionBeta_222222') && r.url.includes('RelatedPinFeedResource')));
+    assert.ok(reqLog1.some((r) => r.ck.includes('rt227SessionBeta_222222') && r.url.includes('RelatedModulesResource')));
 
     const sess2 = createShardCookiePoolSession({ workspaceId: 1, cookies: twoCookies, shardIndex: 0 });
     const reqLog2 = [];
@@ -378,7 +378,7 @@ describe('227.7 BLOCKER-7 — crawlSeed Sibling Failover & Guest Fallback on Tra
     });
     assert.deepEqual([guestRes.totalPagesFetched > 0, guestRes.failed, guestRes.authFailed], [true, false, false]);
     assert.deepEqual([sess2.getSlotById(1).expired, sess2.getSlotById(2).expired], [false, false]);
-    assert.ok(reqLog2.some((r) => !r.ck && r.url.includes('RelatedModulesResource')));
+    assert.ok(reqLog2.some((r) => !r.ck && r.url.includes('RelatedPinFeedResource')));
   });
 });
 

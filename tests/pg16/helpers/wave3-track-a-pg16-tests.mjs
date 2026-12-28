@@ -440,7 +440,7 @@ export async function runWave3TrackAPg16Tests(sql) {
 
     // 3. Sorted batched UNNEST cluster_seeds inserts
     await resolveSeedsQueue({
-      sql: tx, sqlWithRetry: (fn) => fn(), crawlMode: 'watchlist_pins', workspaceFilterId: ws.id, folderFilterId: null,
+      sql: tx, sqlWithRetry: (fn) => fn(), crawlMode: 'seed_deep', workspaceFilterId: ws.id, folderFilterId: null,
       rawIdsAll: ['983400000000000002', '983400000000000001'], shardIdx: null, shardTot: 1,
       buildTargetPinSeeds: (ids) => ids.map((pin_id) => ({ pin_id }))
     });

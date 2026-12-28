@@ -243,6 +243,17 @@ export function checkActionManifestSecurity(label, actionYml, errors) {
   }
 }
 
+function checkConcurrencyQueueMax(label, concEntries, errors) {
+  const concCancel = concEntries.find(([k]) => k === 'cancel-in-progress')?.[1] || '';
+  const concQueue = concEntries.find(([k]) => k === 'queue')?.[1] || '';
+  const normCancel = unquoteScalar(concCancel).toLowerCase();
+  const normQueue = unquoteScalar(concQueue).toLowerCase();
+  if (normQueue === 'max' && normCancel !== 'false') {
+    errors.push(`${label}: [Gate G4] forbidden concurrency combination queue: max with cancel-in-progress: ${normCancel || 'unset'} (queue: max requires cancel-in-progress: false).`);
+  }
+  return { normCancel, normQueue };
+}
+
 export function checkWorkflowSecurityHardening(fileName, yamlText, jobs, wfHeaderLines, errors) {
   const text = String(yamlText || '');
   checkForbiddenToJsonSerialization(fileName, text, errors);
@@ -269,6 +280,7 @@ export function checkWorkflowSecurityHardening(fileName, yamlText, jobs, wfHeade
   for (const [jobId, jobLines] of jobs.entries()) {
     const { headerLines, steps } = splitJobSteps(jobLines);
     checkEnvEntriesForDispatchLeaseLeak(`${fileName} [job:${jobId}]`, scanYamlSectionEntries(headerLines, 4, 'env'), errors);
+    checkConcurrencyQueueMax(`${fileName} [job:${jobId}]`, scanYamlSectionEntries(headerLines, 4, 'concurrency'), errors);
     for (const stepLines of steps) {
       const stepText = stepLines.join('\n');
       const norm = normalizeStepLines(stepLines);
@@ -291,7 +303,10 @@ export function checkWorkflowSecurityHardening(fileName, yamlText, jobs, wfHeade
 
   const concEntries = scanYamlSectionEntries(wfHeaderLines, 0, 'concurrency');
   const concGroup = concEntries.find(([k]) => k === 'group')?.[1] || '';
-  const concCancel = concEntries.find(([k]) => k === 'cancel-in-progress')?.[1] || '';
+  const { normCancel, normQueue } = checkConcurrencyQueueMax(fileName, concEntries, errors);
+  if (fileName === 'overnight-orchestrator.yml' && (normCancel !== 'false' || normQueue !== 'max')) {
+    errors.push('overnight-orchestrator.yml: concurrency must set cancel-in-progress: false and queue: max.');
+  }
   if (fileName === 'newborn-hunter.yml') {
     if (/inputs\.run_id\b|github\.run_id\b/.test(concGroup)) {
       errors.push('newborn-hunter.yml: concurrency.group must NOT key on inputs.run_id or github.run_id.');
@@ -305,9 +320,8 @@ export function checkWorkflowSecurityHardening(fileName, yamlText, jobs, wfHeade
     if (!/\binputs\.concurrency_scope\s*==\s*'scheduled_rehunt'\s*&&\s*'rehunt'\s*\|\|\s*'manual'/.test(concGroup)) {
       errors.push("newborn-hunter.yml: concurrency.group must separate bounded manual vs rehunt lanes via inputs.concurrency_scope == 'scheduled_rehunt' && 'rehunt' || 'manual'.");
     }
-    if (unquoteScalar(concCancel) !== 'false') {
-      errors.push('newborn-hunter.yml: concurrency must set cancel-in-progress: false.');
-    }
+    if (normCancel !== 'false') errors.push('newborn-hunter.yml: concurrency must set cancel-in-progress: false.');
+    if (normQueue !== 'max') errors.push('newborn-hunter.yml: concurrency must set queue: max.');
     const fleetLines = jobs.get('hunter-fleet');
     if (fleetLines) {
       for (const stepLines of splitJobSteps(fleetLines).steps) {
@@ -326,13 +340,12 @@ export function checkWorkflowSecurityHardening(fileName, yamlText, jobs, wfHeade
     if (!concGroup || DISJOINT_CONCURRENCY_TOKEN_RE.test(concGroup)) {
       errors.push(`${fileName}: concurrency.group must be unified per workflow+ref (no disjoint global-all or per-input splits).`);
     }
-    if (unquoteScalar(concCancel) !== 'false') {
-      errors.push(`${fileName}: concurrency must set cancel-in-progress: false.`);
-    }
+    if (normCancel !== 'false') errors.push(`${fileName}: concurrency must set cancel-in-progress: false.`);
+    if (normQueue !== 'max') errors.push(`${fileName}: concurrency must set queue: max.`);
   }
 
   if (fileName === 'related-pins-crawler.yml') {
-    for (const jobId of ['crawl-seeds', 'consolidate']) {
+    for (const jobId of ['check-seeds', 'crawl-seeds', 'consolidate']) {
       const jLines = jobs.get(jobId);
       if (!jLines) continue;
       const runBlock = extractRunBlocks(jLines.join('\n')).find((b) => /scripts\/cluster-intelligence\.mjs/.test(b.text));

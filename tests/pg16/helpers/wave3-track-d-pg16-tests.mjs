@@ -9,8 +9,8 @@
  *  2. End-to-end PG16 `bulkDismissCampaignTrackedPins` & `promoteNewbornCandidates`:
  *     - Strictly `1x` L3 batched invalidation via `workspace-invalidation.mjs`, Dual-ID narrowed
  *     - Verifies non-canonical `api:overview` edge eviction without widening `folders_ws`/`pins_ws`
- *  3. End-to-end PG16 `hydrateRelatedPinCandidatesPidgets`, `recheckPinAnnotationsZeroCookie`,
- *     `executePostCrawlFanout`, and Two-Tier Cache Epoch isolation under 2,000+ dynamic churn bumps
+ *  3. End-to-end PG16 `recheckPinAnnotationsZeroCookie`, `executePostCrawlFanout`,
+ *     and Two-Tier Cache Epoch isolation under 2,000+ dynamic churn bumps
  *     against live `fetchUniversalPinDossier` cache entries
  */
 
@@ -35,7 +35,6 @@ import {
 } from '../../../src/lib/cache-registry.mjs';
 import { getCachedOrFetch, invalidateEdgeCache } from '../../../src/http/security-and-response.mjs';
 import { trackRelatedPinCandidatesBatch } from '../../../src/modules/pins/related-pin-tracker.mjs';
-import { hydrateRelatedPinCandidatesPidgets } from '../../../src/modules/pins/related-pin-hydrator.mjs';
 import { recheckPinAnnotationsZeroCookie } from '../../../src/modules/pins/annotations-recheck.mjs';
 import { fetchUniversalPinDossier } from '../../../src/modules/pins/dossier-reader.mjs';
 import { bulkDismissCampaignTrackedPins } from '../../../src/modules/keywords/campaign-tracking-dismiss.mjs';
@@ -219,22 +218,7 @@ export async function runWave3TrackDPg16Tests(sql) {
     assert.ok(pinDossierCache.get(keepKey)?.pin_id === keepPinId);
     assert.deepEqual(crossoverCache.get(`ws:${wsA.id}:folder:${fSib.id}`), { f: 'sib' });
 
-    // 4. Live PG16 hydrator, annotations-recheck, post-crawl-fanout, and Two-Tier churn isolation
-    pinDossierCache.set(`ws:${wsA.id}:pin:${seedPinId}:kw:0:r:all:db:1`, { seed: true });
-    pinDossierCache.set(`ws:${wsA.id}:pin:${candIds[10]}:kw:0:r:all:db:1`, { c10: true });
-    const preHydAll = getWorkspaceScopeEpoch(wsA.id, 'all');
-    const hydRes = await hydrateRelatedPinCandidatesPidgets({
-      sql: tx,
-      seedPinId,
-      workspaceId: wsA.id,
-      candidatePinIds: [candIds[10]],
-      fetchPidgetsFn: async () => new Map([[candIds[10], { save_count: 555, repin_count: 45, title: 'PG16 Hydrated' }]])
-    });
-    assert.deepEqual([hydRes.ok, hydRes.hydrated_count], [true, 1]);
-    assert.equal(getWorkspaceScopeEpoch(wsA.id, 'all') - preHydAll, 1);
-    assert.equal(pinDossierCache.get(`ws:${wsA.id}:pin:${candIds[10]}:kw:0:r:all:db:1`), undefined);
-    assert.ok(pinDossierCache.get(keepKey)?.pin_id === keepPinId);
-
+    // 4. Live PG16 annotations-recheck, post-crawl-fanout, and Two-Tier churn isolation
     const preAnnAll = getWorkspaceScopeEpoch(wsA.id, 'all');
     const annRes = await recheckPinAnnotationsZeroCookie({
       sql: tx,

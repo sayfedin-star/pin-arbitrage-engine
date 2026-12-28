@@ -95,11 +95,11 @@ describe('123.1 P1-1: Zone-A Single-Owner AuthHooks (Zero-Cookie Isolation & No 
         assert.equal(cooldownCalls.length, 0, 'ZERO_COOKIE 429s must never poison Auth cooldown');
         assert.equal(router.poolSession.getPrimaryAuthHooks().getState().consecutive429Count, 0);
         assert.equal(isZoneADisabled(), false);
-        const okRes = await r.requestJson('https://www.pinterest.com/resource/RelatedPinFeedResource/get/', { endpointKey: 'related_pin_feed', allowGuestRetry: false, allowSleepWhenAllCooling: false });
+        const okRes = await r.requestJson('https://www.pinterest.com/resource/RelatedModulesResource/get/', { endpointKey: 'related_modules', allowGuestRetry: false, allowSleepWhenAllCooling: false });
         assert.deepEqual([okRes.ok, cooldownCalls.length, isZoneADisabled()], [true, 0, false]);
-        await r.requestJson('https://www.pinterest.com/resource/RelatedPinFeedResource/get/', { endpointKey: 'related_pin_feed', allowGuestRetry: false, allowSleepWhenAllCooling: false });
+        await r.requestJson('https://www.pinterest.com/resource/RelatedModulesResource/get/', { endpointKey: 'related_modules', allowGuestRetry: false, allowSleepWhenAllCooling: false });
         assert.deepEqual([cooldownCalls.length, router.poolSession.getPrimaryAuthHooks().getState().consecutive429Count, Boolean(router.poolSession.getPrimaryAuthHooks().checkLocalSlotReady().cooling)], [1, 1, true]);
-        const blocked = await r.requestJson('https://www.pinterest.com/resource/RelatedPinFeedResource/get/', { endpointKey: 'related_pin_feed', allowGuestRetry: false, allowSleepWhenAllCooling: false });
+        const blocked = await r.requestJson('https://www.pinterest.com/resource/RelatedModulesResource/get/', { endpointKey: 'related_modules', allowGuestRetry: false, allowSleepWhenAllCooling: false });
         assert.deepEqual([blocked.ok, blocked.status, blocked.skippedAuthOnly, idx], [false, 429, true, 4]);
       });
 
@@ -168,7 +168,7 @@ describe('123.1 P1-1: Zone-A Single-Owner AuthHooks (Zero-Cookie Isolation & No 
       assert.equal(cooldownCalls.length, 0, 'Launchpad ZERO_COOKIE 429s must never trip global Auth cooldown');
 
       const data = await fetchWithRetry(
-        'https://www.pinterest.com/resource/RelatedPinFeedResource/get/',
+        'https://www.pinterest.com/resource/RelatedModulesResource/get/',
         { Cookie: '_auth=1; _pinterest_sess=ephemeral_sess_1234567890' },
         1,
         {

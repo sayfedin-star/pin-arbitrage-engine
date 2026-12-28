@@ -109,7 +109,7 @@ function readWorkerRuntimeConfig() {
     mode === 'keyword_sweep' &&
     fleetPhase !== 'phase1b' &&
     enableSerpHarvest &&
-    workerTotal > 1 &&
+    workerTotal >= 1 &&
     !scopedKeywordsEnv &&
     serpKeywordIdsInput.length === 0 &&
     isWildcardTarget(rawTargetKeyword)

@@ -126,7 +126,7 @@ export async function runPhase16VerifierEdgeCaseTests() {
   assert.equal(mixedSettings.discovery.surfaces.pin_serp_capsules.target_pins, 100);
   const foldedMixed = foldWorkspaceTargetsIntoFleetOverrides(mixedOv, wsTargets);
   assert.equal(foldedMixed.discovery.surfaces.pin_serp_capsules.enabled, undefined);
-  assert.equal(foldedMixed.discovery.related_engine_mode, 'seo_pure');
+  assert.equal('related_engine_mode' in (foldedMixed.discovery || {}), false);
   const mixedFleetPlan = planNewbornFleetShards({ keywords: ['boho lamp'], requestedShards: 4, settingsOverrides: mixedOv, workspaceSettings: wsTargets });
   assert.equal(mixedFleetPlan.activity.searchEnabled, false);
   assert.equal(mixedFleetPlan.units.some((u) => u.type === 'pin_serp_capsules'), false);

@@ -299,9 +299,9 @@ describe('18. Phase A W6 Destructive Lock & Zero-Oracle Admission', () => {
 
   it('Zero-Oracle: returns uniform 404 across all pin, domain, and pin-graph-seeds admission routes with zero DB writes', async () => {
     const seedInserts = [];
-    const sql = createMockSql((q) => {
+    const sql = createMockSql((q, vals = []) => {
       if (/FROM workspaces w/i.test(q)) return WORKSPACES_FIXTURE;
-      if (/FROM keyword_folders/i.test(q)) return [{ id: 20, workspace_id: 2, name: 'WS2 Camp', metadata: {} }];
+      if (/FROM keyword_folders/i.test(q)) return vals.some((v) => Number(v) === 20) ? [{ id: 20, workspace_id: 2, name: 'WS2 Camp', metadata: {} }] : [];
       if (/WITH creator_workspaces/i.test(q)) return [{ owned: true, other_workspace_count: 1 }];
       if (/WITH target AS/i.test(q) && /FROM competitor_profiles/i.test(q)) return [{ id: 201, username: 'ws2_chef', owned: true, other_workspace_count: 0, has_full_sweep: true }];
       if (/FROM (?:public\.)?competitor_profiles/i.test(q)) return [{ id: 201, username: 'ws2_chef' }];
@@ -333,9 +333,15 @@ describe('18. Phase A W6 Destructive Lock & Zero-Oracle Admission', () => {
       const rBulk = await app.inject({ method: 'POST', url: '/api/creators/tracked-pins/bulk', headers: WS_HEADERS(2), payload: JSON.stringify({ competitor_id: 201, mode: 'ids', pin_ids: ['999999999901'] }) });
       assert.equal(rBulk.statusCode, 404);
 
-      // Unified Zero-Oracle 404 on POST /api/folders/:id/pin-graph-seeds (P1-03): unowned pins rejected with 0 DB writes
-      const rGraphSeeds = await app.inject({ method: 'POST', url: '/api/folders/20/pin-graph-seeds', headers: WS_HEADERS(2), payload: JSON.stringify({ pin_ids: ['999999999901'] }) });
-      assert.equal(rGraphSeeds.statusCode, 404);
+      // Retired POST /api/folders/:id/pin-graph-seeds returns 405; Option B POST /api/related-pins/extract enforces 404 on standalone & foreign folder, and admits external numeric Pin IDs only when folder_id is owned (hitting 503 without GITHUB_TOKEN, 0 DB writes)
+      const rRetiredSeeds = await app.inject({ method: 'POST', url: '/api/folders/20/pin-graph-seeds', headers: WS_HEADERS(2), payload: JSON.stringify({ pin_ids: ['999999999901'] }) });
+      assert.equal(rRetiredSeeds.statusCode, 405);
+      const rGraphStandalone = await app.inject({ method: 'POST', url: '/api/related-pins/extract', headers: WS_HEADERS(2), payload: JSON.stringify({ pin_ids: ['999999999901'] }) });
+      assert.equal(rGraphStandalone.statusCode, 404);
+      const rGraphForeignFolder = await app.inject({ method: 'POST', url: '/api/related-pins/extract', headers: WS_HEADERS(2), payload: JSON.stringify({ folder_id: 999, pin_ids: ['999999999901'] }) });
+      assert.equal(rGraphForeignFolder.statusCode, 404);
+      const rGraphOwnedFolder = await app.inject({ method: 'POST', url: '/api/related-pins/extract', headers: WS_HEADERS(2), payload: JSON.stringify({ folder_id: 20, pin_ids: ['999999999901'] }) });
+      assert.equal(rGraphOwnedFolder.statusCode, 503);
       assert.equal(seedInserts.length, 0);
       const visQuery = sql.calls.find((c) => /WITH visible_links/i.test(c.sql))?.sql || '';
       const ownedQuery = sql.calls.find((c) => /WITH visible_pins/i.test(c.sql))?.sql || '';
@@ -370,7 +376,9 @@ describe('18. Phase A All 5 Shared-Pin (P_shared) Leak Closures', () => {
     assert.equal(unseededRel.reverse_edges.length, 0);
     assert.equal(unseededRel.seed_status, 'not_seeded');
     const relCteCall = queries.find((q) => /WITH ws_seeds AS/i.test(q));
-    assert.ok(relCteCall && /campaign_pin_graph_seeds/i.test(relCteCall) && /competitor_seed_pins/i.test(relCteCall));
+    assert.ok(
+      relCteCall && /campaign_pin_graph_seeds/i.test(relCteCall) && /workspace_creator_tracked_pins/i.test(relCteCall) && /competitor_board_pins/i.test(relCteCall) && !/competitor_seed_pins/i.test(relCteCall)
+    );
     assert.match(relCteCall, /ON\s+ss\.seed_count\s*>\s*0/i, 'Outgoing candidate_graph_nodes branch must enforce workspace seed_count > 0');
     assert.match(relCteCall, /ss\.has_crawled\s*=\s*TRUE/i, 'Outgoing candidate_graph_nodes branch must enforce strict post-crawl gate');
     assert.equal(/min_csp_created_at|cgn\.extracted_at\s*>=\s*ss\./i.test(relCteCall), false, 'Outgoing candidate_graph_nodes must NOT retain leaky extracted_at >= created_at fallback');

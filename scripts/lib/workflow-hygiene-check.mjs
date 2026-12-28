@@ -112,6 +112,7 @@ function checkSingleWorkflow(fileName, yamlText, errors, stats, { strictHardenin
   if (BUN_LOCK_REF_RE.test(text)) errors.push(`${fileName}: must NEVER reference missing bun.lock.`);
   if (MANUAL_PID_CLEANUP_RE.test(text)) errors.push(`${fileName}: manual tunnel-PID cleanup YAML block is forbidden (handled by setup-db-bridge post).`);
   if (INLINE_CLOUDFLARED_INSTALL_RE.test(text)) errors.push(`${fileName}: duplicated inline cloudflared bash install/cache block is forbidden.`);
+  if (text.includes('/api/watchlist/pins/scheduled-related/trigger')) errors.push(`${fileName}: retired /api/watchlist/pins/scheduled-related/trigger endpoint is forbidden across all workflows.`);
 
   const allowedJobs = ALLOWED_COOKIE_SECRET_JOBS[fileName] || new Set();
   const jobs = splitWorkflowJobs(text);
@@ -207,7 +208,7 @@ function checkSingleWorkflow(fileName, yamlText, errors, stats, { strictHardenin
 
   if (strictHardening) checkWorkflowSecurityHardening(fileName, text, jobs, wfHeaderLines, errors);
   if (strictHardening && fileName === 'ci.yml') checkCiSecurityGates(jobs, text, errors);
-  if (strictHardening) checkStageFailClosedGatesAndFanoutSplit(fileName, jobs, errors);
+  if (strictHardening) checkStageFailClosedGatesAndFanoutSplit(fileName, jobs, errors, wfHeaderLines);
   if (fileName === 'ci.yml') checkCiWorkflow(jobs, text, errors, { strictHardening });
   if (fileName === 'overnight-orchestrator.yml') checkOvernightOrchestratorWorkflow(jobs, text, errors);
   if (WORKER_WORKFLOW_SET.has(fileName) && hasScheduleTrigger(text)) {
@@ -218,7 +219,6 @@ function checkSingleWorkflow(fileName, yamlText, errors, stats, { strictHardenin
     const p1aJob = (jobs.get('phase1a-serp') || []).join('\n');
     const p1bJob = (jobs.get('phase1b-velocity') || []).join('\n');
     if (consJob.includes('/api/newborn/scheduled-rehunt/trigger')) errors.push('keyword-intelligence-velocity.yml [job:consolidate]: retired Step 8 Newborn trigger must be removed (handled by overnight-orchestrator Stage 7).');
-    if (consJob.includes('/api/watchlist/pins/scheduled-related/trigger')) errors.push('keyword-intelligence-velocity.yml [job:consolidate]: retired Step 9 Watchlist related trigger must be removed (handled by overnight-orchestrator Stage 7).');
     if (!/needs\.dispatch\.outputs\.task_count != '0' \|\| inputs\.intake_batch_id != ''/.test(consJob)) {
       errors.push('keyword-intelligence-velocity.yml [job:consolidate]: must run Step 6 fan-out when inputs.intake_batch_id != "" even if task_count == 0.');
     }
@@ -268,12 +268,11 @@ function checkSingleWorkflow(fileName, yamlText, errors, stats, { strictHardenin
   }
   if (strictHardening && fileName === 'related-pins-crawler.yml') {
     const crawlJob = (jobs.get('crawl-seeds') || []).join('\n');
-    const consJob = (jobs.get('consolidate') || []).join('\n');
     if (/^\s*MAX_PAGES:\s*\$\{\{\s*inputs\.max_pages\s*\|\|\s*['"]60['"]\s*\}\}/m.test(crawlJob)) {
       errors.push("related-pins-crawler.yml [job:crawl-seeds]: MAX_PAGES must not hardcode '60' fallback (P1-S5).");
     }
-    if (consJob.includes('Chain-Drain') && (!consJob.includes("inputs.trigger_source == 'overnight_tail'") || !consJob.includes('trigger_source=overnight_tail'))) {
-      errors.push("related-pins-crawler.yml [job:consolidate]: Chain-Drain step must forward overnight_tail trigger_source/source.");
+    if (/\b(?:Chain-Drain|chain_scope_all|watchlist_pins)\b/i.test(text)) {
+      errors.push('related-pins-crawler.yml: retired Chain-Drain step, chain_scope_all input, and watchlist_pins mode are forbidden.');
     }
   }
   if (fileName === 'newborn-hunter.yml') {

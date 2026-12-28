@@ -407,10 +407,13 @@ describe('60. V6 Phase 1D — Zero-Pidgets Dual-SERP, Unified Fan-Out, Cache Epo
     for (const [wf, key, choices] of [
       ['crawler-pipeline.yml', 'crawl_mode', ['sharded_boards', 'discovery', 'refresh', 'pulse_only']],
       ['newborn-hunter.yml', 'mode', ['auto_cycle', 'discovery', 'db_run']],
-      ['related-pins-crawler.yml', 'mode', ['seed_deep', 'watchlist_pins']]
+      ['related-pins-crawler.yml', 'mode', ['seed_deep']],
+      ['related-pins-crawler.yml', 'trigger_source', ['manual']]
     ]) {
       for (const c of choices) assert.equal(validateWorkflowChoiceInputs(wf, { [key]: c }).ok, true);
     }
+    assert.equal(validateWorkflowChoiceInputs('related-pins-crawler.yml', { mode: 'watchlist_pins' }).ok, false);
+    assert.equal(validateWorkflowChoiceInputs('related-pins-crawler.yml', { trigger_source: 'overnight' }).ok, false);
 
     const envGh = { GITHUB_TOKEN: 'ghp_contract_test_token', GITHUB_REPOSITORY: 'owner/repo' };
     let outboundGhCount = 0;

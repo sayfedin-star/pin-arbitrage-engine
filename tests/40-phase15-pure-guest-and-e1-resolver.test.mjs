@@ -61,8 +61,9 @@ describe('40. Phase 1.5 Part 2 — Pure Guest Discovery, Vault Preservation & Ze
   it('persists Pure Guest Discovery + Related Engine Mode across /settings, Fastify wire schemas, Launchpad & Campaign Room 5 without mutating the Vault cookie', async () => {
     assert.equal(DEFAULT_WORKSPACE_SETTINGS.guest_only_discovery, false);
     assert.equal(DEFAULT_WORKSPACE_SETTINGS.pin_graph_rules.engine_mode, 'seo_pure');
-    assert.deepEqual(VALID_RELATED_PIN_ENGINE_MODES, ['seo_pure', 'personalized', 'both']);
-    assert.deepEqual(sanitizeFolderPinGraphRules({ engine_mode: 'both' }), { engine_mode: 'both' });
+    assert.deepEqual(VALID_RELATED_PIN_ENGINE_MODES, ['seo_pure', 'personalized']);
+    assert.deepEqual(sanitizeFolderPinGraphRules({ engine_mode: 'personalized' }), { engine_mode: 'personalized' });
+    assert.throws(() => sanitizeFolderPinGraphRules({ engine_mode: 'both' }), /engine_mode/);
     assert.throws(() => sanitizeFolderPinGraphRules({ engine_mode: 'invalid' }), /engine_mode/);
 
     // Verify Alpine bindings on /settings, /discover, and /campaigns
@@ -107,7 +108,7 @@ describe('40. Phase 1.5 Part 2 — Pure Guest Discovery, Vault Preservation & Ze
     });
     const apiSql = createMockSql((q, vals) => {
       if (q.includes('INSERT INTO workspace_settings')) {
-        const pgRaw = vals[17]?.value ?? vals[17];
+        const pgRaw = vals[16]?.value ?? vals[16];
         storedEngineMode = (typeof pgRaw === 'string' ? JSON.parse(pgRaw) : pgRaw).engine_mode;
         storedGuestOnly = Boolean(vals[5]);
       }
@@ -132,13 +133,13 @@ describe('40. Phase 1.5 Part 2 — Pure Guest Discovery, Vault Preservation & Ze
         method: 'PATCH',
         url: '/api/workspaces/settings',
         headers: { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' },
-        payload: { guest_only_discovery: true, pin_graph_rules: { engine_mode: 'both' } }
+        payload: { guest_only_discovery: true, pin_graph_rules: { engine_mode: 'personalized' } }
       });
       assert.equal(patchRes.statusCode, 200);
       const body = patchRes.json();
       assert.deepEqual(Object.keys(body).sort(), ['cookie_status', 'settings', 'success', 'workspace_id', 'zone_a_guard']);
       assert.equal(body.settings.guest_only_discovery, true);
-      assert.equal(body.settings.pin_graph_rules.engine_mode, 'both');
+      assert.equal(body.settings.pin_graph_rules.engine_mode, 'personalized');
       assert.equal('valid_related_pin_engine_modes' in body, false);
       assert.equal(body.cookie_status.cookie_health, 'valid', 'Toggling Pure Guest must NOT invalidate Vault cookie');
 
@@ -150,13 +151,15 @@ describe('40. Phase 1.5 Part 2 — Pure Guest Discovery, Vault Preservation & Ze
       });
       assert.equal(badGuest.statusCode, 400);
 
-      const badEngine = await app.inject({
-        method: 'PATCH',
-        url: '/api/workspaces/settings',
-        headers: { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' },
-        payload: { pin_graph_rules: { engine_mode: 'bogus' } }
-      });
-      assert.equal(badEngine.statusCode, 400);
+      for (const badMode of ['bogus', 'both']) {
+        const badEngine = await app.inject({
+          method: 'PATCH',
+          url: '/api/workspaces/settings',
+          headers: { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' },
+          payload: { pin_graph_rules: { engine_mode: badMode } }
+        });
+        assert.equal(badEngine.statusCode, 400);
+      }
     } finally {
       await app.close();
     }
@@ -169,12 +172,12 @@ describe('40. Phase 1.5 Part 2 — Pure Guest Discovery, Vault Preservation & Ze
       paths: { boards: { enabled: true, max_boards_per_keyword: 7, max_boards: 2 } }
     });
     assert.equal(ov.discovery.guest_only_discovery, true);
-    assert.equal(ov.discovery.related_engine_mode, 'personalized');
+    assert.equal('related_engine_mode' in ov.discovery, false, 'Deleted related_engine_mode must not be emitted into Newborn overrides');
     assert.equal(ov.discovery.hydration, undefined, 'Dead max_pin_hydrations_per_run must not be emitted');
     assert.equal(ov.discovery.surfaces.fresh_boards.max_boards_per_keyword, 7);
     assert.equal('max_boards' in ov.discovery.surfaces.fresh_boards, false);
     assert.throws(() => buildHuntOverridesFromBody({ guest_only_discovery: 'yes' }), (e) => e.status === 400);
-    assert.throws(() => buildHuntOverridesFromBody({ related_engine_mode: 'bogus' }), (e) => e.status === 400);
+    assert.throws(() => buildHuntOverridesFromBody({ capsule_mode: 'bogus' }), (e) => e.status === 400);
 
     const preflight = await validateNewbornPreflightSurfaces(null, {
       workspaceId: 1,

@@ -63,7 +63,7 @@ export const SURFACES_CATALOG = Object.freeze([
     id: 'ideas_feeds',
     label: 'Idea Page Feed (/ideas/)',
     endpoint: 'InterestResource/get -> BaseSearchResource/get (rs: "ipsf") + Sub-Niche Auto-Pivots + BestPinsFeedAltResource fallback',
-    cookie_zone: 'auth_session',
+    cookie_zone: 'zero_cookie',
     guest_fallback_supported: true,
     default_enabled: true,
     default_max_pages: 12
@@ -192,7 +192,6 @@ export const DEFAULT_NEWBORN_SETTINGS = Object.freeze({
     default_l1_interest: 'all',
     max_board_age_days: 90,
     guest_only_discovery: false,
-    related_engine_mode: 'seo_pure',
     surfaces: {
       growing_trends: { enabled: true, max_pages: 1, limit: 50 },
       zero_query_popular: { enabled: true, max_pages: 1 },

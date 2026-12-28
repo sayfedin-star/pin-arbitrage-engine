@@ -14,6 +14,7 @@ import {
   SOFT_BLOCK_COOLDOWN_LADDER_SEC
 } from '../../lib/cookie-runtime-policy.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
+import { incrementAuthLaneDailySql, normalizeAuthLane } from './auth-lane-telemetry-sql.mjs';
 
 const AUTH_COOLDOWN_MIN_SEC = 15;
 const AUTH_COOLDOWN_DEFAULT_MAX_SEC = 120;
@@ -298,6 +299,10 @@ export async function flushAuthTelemetryDelta(sql, workspaceId, delta = {}) {
       warnSqlErr('Telemetry flush failed', wid, cid, err);
     }
   }
+  const safeLane = normalizeAuthLane(delta.authLane);
+  if (safeLane && flushed > 0) {
+    await incrementAuthLaneDailySql(sql, wid, { authLane: safeLane, deltaSum: flushed, utcDate: delta.utcDate, nowMs: delta.nowMs });
+  }
   return flushed;
 }
 
@@ -382,5 +387,30 @@ export async function casUpdateCookieAimdSql(sql, workspaceId, cookieId, {
     if (isFatalPgSqlError(err)) throw err;
     warnSqlErr('AIMD CAS update failed', wid, cid, err);
     return { ok: false, transient: true, won: false, row: null };
+  }
+}
+
+/** Atomically resets `>= 6h` idle, strike-free (`backoff_strike_count = 0`) pool cookies below `2.0` back to `2.0` RPS. */
+export async function resetIdleAimdCookiePoolTargets(sql, workspaceId = null) {
+  if (typeof sql !== 'function') return { ok: false, skipped: true, resetCount: 0, resetIds: [] };
+  const wid = workspaceId === null || workspaceId === undefined ? null : parseStrictPositiveInt(workspaceId);
+  if (workspaceId !== null && workspaceId !== undefined && !wid) return { ok: false, skipped: true, resetCount: 0, resetIds: [] };
+  try {
+    const wsClause = wid !== null ? sql`workspace_id = ${wid} AND` : sql``;
+    const rows = await sql`
+      UPDATE workspace_cookie_pool
+      SET aimd_target_rps = 2.0, aimd_generation = aimd_generation + 1, updated_at = NOW()
+      WHERE ${wsClause} is_enabled = TRUE AND cookie_health IN ('valid', 'untested')
+        AND aimd_target_rps < 2.0 AND backoff_strike_count = 0
+        AND (auth_cooldown_until IS NULL OR auth_cooldown_until <= NOW())
+        AND GREATEST(COALESCE(updated_at, created_at), COALESCE(cookie_checked_at, created_at), COALESCE(auth_cooldown_until, created_at)) <= NOW() - INTERVAL '6 hours'
+      RETURNING id, aimd_target_rps, aimd_generation;`;
+    const resetRows = Array.isArray(rows) ? rows.filter((r) => Number.isInteger(Number(r?.id)) && Number(r.id) > 0) : [];
+    const resetIds = resetRows.map((r) => Number(r.id));
+    return { ok: true, resetCount: resetIds.length, resetIds, resetRows };
+  } catch (err) {
+    if (isFatalPgSqlError(err)) throw err;
+    warnSqlErr('Idle AIMD auto-reset failed', wid ?? 'all', 'pool', err);
+    return { ok: false, transient: true, resetCount: 0, resetIds: [] };
   }
 }

@@ -195,14 +195,13 @@ export async function deleteHarvestManifestSnapshot(sql, { key = '', country = '
 
 /**
  * Computes a dynamic lane-budgeted shard plan enforcing GitHub Free 20-runner lane caps
- * (`12` cron/interactive, `16` interactive mega-cluster >= 200, `6` fanout).
+ * (`20` overnight/interactive, `6` fanout).
  */
 export function computeDynamicShardPlan(dueCount, {
   maxShards = null,
   triggerSource = '',
   lane = '',
   keywordCount = 0,
-  isMegaCluster = undefined,
   env = process.env
 } = {}) {
   const budget = resolveFleetLaneBudget({
@@ -210,7 +209,6 @@ export function computeDynamicShardPlan(dueCount, {
     lane,
     triggerSource,
     keywordCount,
-    isMegaCluster,
     requestedMaxShards: maxShards,
     env
   });

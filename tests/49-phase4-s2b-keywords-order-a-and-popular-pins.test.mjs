@@ -191,7 +191,7 @@ describe('49B. Unified Master-Detail Keyword Taxonomy Studio, Bulk Related Extra
           });
         }
         if (u === '/api/keywords/55/taxonomy/sync') return okJson({ success: true, queued: true, execution_mode: 'fleet' }, 202);
-        if (u === '/api/keywords/55/related-pins/crawl' || u === '/api/folders/9/pin-graph-seeds') return okJson({ success: true, queued_count: 2, skipped_recent_count: 0, mode: 'fleet' }, 202);
+        if (u === '/api/related-pins/extract') return okJson({ success: true, dispatched: true, seed_count: 2, skipped_leased_count: 0 }, 202);
         return okJson({ success: true, keywords: [{ id: 55, keyword: 'easy lunch ideas', slug: 'easy-lunch-ideas' }, { id: 56, keyword: 'high protein dinner', slug: 'high-protein-dinner' }], folders: [{ id: 9, name: 'Lunch Ops' }] });
       }
     });
@@ -228,15 +228,15 @@ describe('49B. Unified Master-Detail Keyword Taxonomy Studio, Bulk Related Extra
     await kw.taxStudioTriggerSync(false);
     assert.ok(reqs.some((r) => r.url === '/api/keywords/55/taxonomy/sync' && r.method === 'POST'));
 
-    // Top bulk toolbar [Extract Related Pins] + [Clear] -> Wave-1 SSOT (campaign route when activeFolderId set, keyword route when standalone)
+    // Top bulk toolbar [Extract Related Pins] + [Clear] -> PR-12 single canonical POST /api/related-pins/extract
     kw.selectedPinIds = ['501000000001', '502000000002'];
     await kw.extractSelectedPinsRelated();
-    assert.ok(reqs.some((r) => r.url === '/api/folders/9/pin-graph-seeds' && r.body.pin_ids.length === 2));
+    assert.ok(reqs.some((r) => r.url === '/api/related-pins/extract' && r.body.folder_id === 9 && r.body.pin_ids.length === 2));
     assert.equal(kw.selectedPinIds.length, 0);
     kw.activeFolderId = null;
     kw.selectedPinIds = ['503000000003', '504000000004'];
     await kw.extractSelectedPinsRelated();
-    assert.ok(reqs.some((r) => r.url === '/api/keywords/55/related-pins/crawl' && r.body.pin_ids.length === 2));
+    assert.ok(reqs.some((r) => r.url === '/api/related-pins/extract' && r.body.folder_id === undefined && r.body.pin_ids.includes('503000000003') && r.body.pin_ids.length === 2));
     assert.equal(kw.selectedPinIds.length, 0);
 
     // Searchable Switch Keyword lists ALL keywords with canonical /keywords/:slug href

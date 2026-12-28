@@ -191,7 +191,7 @@ export async function refreshNewbornLaunchpadFeed(sql, options = {}) {
       return null;
     });
     if (pool && Array.isArray(pool.cookies) && pool.cookies.length > 0) {
-      poolSession = createShardCookiePoolSession({ sql, workspaceId: wid, cookies: pool.cookies, shardIndex: 0 });
+      poolSession = createShardCookiePoolSession({ sql, workspaceId: wid, cookies: pool.cookies, shardIndex: 0, authLane: routerOptions?.authLane || 'newborn_hunt' });
     }
   }
   const router = new NewbornCookieRouter({

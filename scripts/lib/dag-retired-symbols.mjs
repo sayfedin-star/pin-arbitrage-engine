@@ -5,7 +5,8 @@
  * Declarative Acorn AST retired-symbol guard walking string/template literals
  * (exempting `scripts/migrations/*.sql`, comments/JSDoc, and explicit `allowRegclassCheck` entries).
  *
- * Enforces all 25 retired symbols (10 V6-001 tables + 15 PR-08 V6-014 dropped table/columns),
+ * Enforces all 32 retired symbols (10 V6-001 tables + 15 PR-08 V6-014 dropped table/columns
+ * + 7 PR-12 retired V6-018 table/column & Stage-7 cutoff symbols),
  * applying lexical per-scope Acorn AST SQL-context tracking (`sql`/`tx`/`db`/`.noRetry`/`sp`/
  * `reservedConn`, `buildSqlOrFrag`, `execComposedSql`, `sqlFrag`, `fragSqlAdapter`, `shardModSql`,
  * `makeRawSqlFragment`, `.unsafe`, and `postgres.js` dynamic identifier calls) to colliding
@@ -51,7 +52,15 @@ const RETIRED_SYMBOL_REGISTRY = Object.freeze([
   Object.freeze({ symbol: 'min_save_count', kind: 'column', retiredIn: 'V6-014', allowRegclassCheck: false, sqlContextOnly: true }),
   Object.freeze({ symbol: 'watchlist_pins_related_limit', kind: 'column', retiredIn: 'V6-014', allowRegclassCheck: false, sqlContextOnly: true }),
   Object.freeze({ symbol: 'newborn_max_daily_campaigns', kind: 'column', retiredIn: 'V6-014', allowRegclassCheck: false, sqlContextOnly: true }),
-  Object.freeze({ symbol: 'extraction_targets', kind: 'column', retiredIn: 'V6-014', allowRegclassCheck: false, sqlContextOnly: true })
+  Object.freeze({ symbol: 'extraction_targets', kind: 'column', retiredIn: 'V6-014', allowRegclassCheck: false, sqlContextOnly: true }),
+  // PR-12 retired V6-018 table/column & Stage-7 morning cutoff symbols
+  Object.freeze({ symbol: 'competitor_seed_pins', kind: 'table', retiredIn: 'V6-018', allowRegclassCheck: true, sqlContextOnly: false }),
+  Object.freeze({ symbol: 'watchlist_pins_auto_related_enabled', kind: 'column', retiredIn: 'V6-018', allowRegclassCheck: false, sqlContextOnly: true }),
+  Object.freeze({ symbol: 'DEFAULT_OVERNIGHT_TAIL_CUTOFF_UTC', kind: 'symbol', retiredIn: 'PR-12', allowRegclassCheck: false, sqlContextOnly: false }),
+  Object.freeze({ symbol: 'parseOvernightTailCutoffUtc', kind: 'symbol', retiredIn: 'PR-12', allowRegclassCheck: false, sqlContextOnly: false }),
+  Object.freeze({ symbol: 'evaluateOvernightTailCutoff', kind: 'symbol', retiredIn: 'PR-12', allowRegclassCheck: false, sqlContextOnly: false }),
+  Object.freeze({ symbol: 'STAGE7_CUTOFF_REACHED', kind: 'symbol', retiredIn: 'PR-12', allowRegclassCheck: false, sqlContextOnly: false }),
+  Object.freeze({ symbol: 'stage7_cutoff_reached', kind: 'symbol', retiredIn: 'PR-12', allowRegclassCheck: false, sqlContextOnly: false })
 ]);
 
 function escapeRegex(str) {

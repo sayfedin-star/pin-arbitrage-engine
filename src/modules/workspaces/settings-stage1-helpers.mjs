@@ -7,7 +7,7 @@
 
 import { parseStrictFiniteNumber } from '../../lib/validators.mjs';
 
-export const VALID_RELATED_PIN_ENGINE_MODES = Object.freeze(['seo_pure', 'personalized', 'both']);
+export const VALID_RELATED_PIN_ENGINE_MODES = Object.freeze(['seo_pure', 'personalized']);
 const VALID_EMPTY_ANNOTATION_RETRY_DAYS = Object.freeze([3, 7, 10, 14]);
 
 export const WORKSPACE_OPERATIONAL_DEFAULTS = Object.freeze({
@@ -37,8 +37,8 @@ export const DEFAULT_WORKSPACE_PIN_GRAPH_RULES = Object.freeze({
   linkless_only: false,
   engine_mode: 'seo_pure',
   min_saves: 100,
-  min_repins: 1500,
-  max_pin_age_days: 30
+  min_repins: 0,
+  max_pin_age_days: 0
 });
 
 const DEFAULT_PIN_GRAPH_RULES = Object.freeze({
@@ -191,8 +191,8 @@ export function normalizeWorkspacePinGraphRules(raw = {}, base = DEFAULT_WORKSPA
     linkless_only: linklessOnly,
     engine_mode: engineMode,
     min_saves: clampSettingsInt(src.min_saves, fallback.min_saves ?? 100, 0, 10_000_000),
-    min_repins: clampSettingsInt(src.min_repins, fallback.min_repins ?? 1500, 0, 10_000_000),
-    max_pin_age_days: clampSettingsInt(src.max_pin_age_days, fallback.max_pin_age_days ?? 30, 1, 3650)
+    min_repins: clampSettingsInt(src.min_repins, fallback.min_repins ?? 0, 0, 10_000_000),
+    max_pin_age_days: clampSettingsInt(src.max_pin_age_days, fallback.max_pin_age_days ?? 0, 0, 3650)
   };
 }
 
@@ -221,8 +221,6 @@ function assertPlainSettingsObject(val, fieldName) {
 export function assertWorkspaceSettingsPatchObjects(patch = {}) {
   assertPlainSettingsObject(patch.pin_graph_rules, 'pin_graph_rules');
 }
-
-export const DEFAULT_OVERNIGHT_TAIL_CUTOFF_UTC = '08:00';
 
 /**
  * Canonical Zero-VPS-Egress SSOT execution-mode resolver.
@@ -255,45 +253,4 @@ export function resolveEffectiveExecutionMode({
   const directAllowed = String(nodeEnv || '').trim().toLowerCase() === 'test'
     || String(directFlag || '').trim() === '1';
   return (directAllowed && clean === 'direct') ? 'direct' : 'fleet';
-}
-
-function parseOvernightTailCutoffUtc(raw, fallback = DEFAULT_OVERNIGHT_TAIL_CUTOFF_UTC) {
-  const tryParse = (val) => {
-    const m = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(String(val ?? '').trim());
-    if (!m) return null;
-    const hour = Number(m[1]);
-    const minute = Number(m[2]);
-    return {
-      hour,
-      minute,
-      minutesOfDay: hour * 60 + minute,
-      label: `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`
-    };
-  };
-  return tryParse(raw) || tryParse(fallback) || { hour: 8, minute: 0, minutesOfDay: 480, label: '08:00' };
-}
-
-/**
- * Evaluates whether the current UTC clock has reached or passed the configurable Morning Cutoff
- * (`env.OVERNIGHT_TAIL_CUTOFF_UTC`, default `'08:00'`).
- */
-export function evaluateOvernightTailCutoff({ env = process.env, nowMs = Date.now(), cutoffUtc = null } = {}) {
-  const effEnv = (env && typeof env === 'object') ? env : process.env;
-  const raw = cutoffUtc
-    ?? (Object.prototype.hasOwnProperty.call(effEnv, 'OVERNIGHT_TAIL_CUTOFF_UTC')
-      ? effEnv.OVERNIGHT_TAIL_CUTOFF_UTC
-      : process.env.OVERNIGHT_TAIL_CUTOFF_UTC)
-    ?? DEFAULT_OVERNIGHT_TAIL_CUTOFF_UTC;
-  const parsed = parseOvernightTailCutoffUtc(raw, DEFAULT_OVERNIGHT_TAIL_CUTOFF_UTC);
-  const dt = new Date(Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now());
-  const utcHour = dt.getUTCHours();
-  const utcMinute = dt.getUTCMinutes();
-  const currentMinutes = utcHour * 60 + utcMinute;
-  return {
-    past_cutoff: currentMinutes >= parsed.minutesOfDay,
-    cutoff_utc: parsed.label,
-    cutoff_minutes: parsed.minutesOfDay,
-    current_utc: `${String(utcHour).padStart(2, '0')}:${String(utcMinute).padStart(2, '0')}`,
-    current_minutes: currentMinutes
-  };
 }

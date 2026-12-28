@@ -153,8 +153,7 @@ async function runStage0({ mode, workspaceId, folderId, keywordId, clusterId, co
       }
       const effectiveDue = Number(persistedCount || plan.globalDueCount || 0);
       const baseShardPlan = computeDynamicShardPlan(Math.max(1, effectiveDue), {
-        triggerSource, keywordCount: Math.max(1, effectiveDue),
-        isMegaCluster: mode === 'cluster_sync' || Boolean(clusterId), env: process.env
+        triggerSource, keywordCount: Math.max(1, effectiveDue), env: process.env
       });
       const overnightSync = (triggerSource === 'overnight' || effectiveDue > 0)
         ? await syncStage0OvernightHeartbeatOrCap(sql, {
@@ -170,7 +169,6 @@ async function runStage0({ mode, workspaceId, folderId, keywordId, clusterId, co
     const shardPlan = computeDynamicShardPlan(dueCount, {
       triggerSource,
       keywordCount: dueCount,
-      isMegaCluster: mode === 'cluster_sync' || Boolean(clusterId),
       maxShards: collected.overnightSync?.capped ? collected.overnightSync.maxShards : null,
       env: process.env
     });

@@ -292,7 +292,7 @@ export async function runDiscoverySurfacePaths({
       surfacesExecuted.push('ideas_feeds');
       if (useStage0Pivots) {
         pathTasks.push(runPathGuard(() => runStage0PivotsIdeasPath({
-          chunkPivots, surfacesCfg, effectiveSignal, funnel, guestE1Queue, e1RootBySeedQuery, ingestCandidate, runZoneABurst,
+          router, chunkPivots, surfacesCfg, effectiveSignal, funnel, guestE1Queue, e1RootBySeedQuery, ingestCandidate,
           workItemTracker, isBudgetAbortError, isHalted: () => Boolean(signal?.aborted || discoveryHalted || checkBudgetStop())
         })));
       } else {
@@ -309,10 +309,10 @@ export async function runDiscoverySurfacePaths({
               const preFromWork = keywordPayloads instanceof Map ? (keywordPayloads.get(rootTerm)?.interest || null) : null;
               const preResolvedInterest = preFromWork || ((state.runIdeaPage?.found && state.runIdeaPage.term === rootTerm) ? state.runIdeaPage : null);
               const localIdeaE1 = [];
-              const idRes = await runZoneABurst((activeRouter) => harvestIdeasHubSurface(activeRouter, interestTerm, {
+              const idRes = await harvestIdeasHubSurface(router, interestTerm, {
                 maxPages: surfacesCfg.ideas_feeds.max_pages, targetPins: surfacesCfg.ideas_feeds.target_pins ?? null,
                 preResolvedInterest, coveredSearchQueries, collectGuestE1: localIdeaE1, signal: effectiveSignal
-              }));
+              });
               for (const e1 of localIdeaE1) {
                 const e1Seed = String(e1?.seed_query || '').trim().toLowerCase();
                 if (rootTerm && e1Seed && !e1RootBySeedQuery.has(e1Seed)) e1RootBySeedQuery.set(e1Seed, rootTerm);

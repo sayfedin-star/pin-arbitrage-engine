@@ -83,7 +83,6 @@ function projectWorkspaceSettingsRow(row, wid, fallback = null) {
     watchlist_daily_metrics_enabled: pickBool('watchlist_daily_metrics_enabled', true),
     watchlist_full_sweep_enabled: pickBool('watchlist_full_sweep_enabled', true),
     watchlist_sweep_interval_days: normalizeWatchlistSweepInterval(row.watchlist_sweep_interval_days, fb.watchlist_sweep_interval_days ?? 7),
-    watchlist_pins_auto_related_enabled: pickBool('watchlist_pins_auto_related_enabled', false),
     auth_max_concurrent_shards_per_cookie: authMaxShards,
     retention_enabled: pickBool('retention_enabled', false),
     retention_days: clampInt(row.retention_days, fb.retention_days ?? 95, 30, 3650),
@@ -101,7 +100,6 @@ async function selectWorkspaceSettingsRow(sql, wid, { forUpdate = false } = {}) 
       auto_track_serp_creators, guest_only_discovery, default_newborn_cadence_days,
       taxonomy_refresh_days, taxonomy_scope_include_related,
       watchlist_daily_metrics_enabled, watchlist_full_sweep_enabled, watchlist_sweep_interval_days,
-      watchlist_pins_auto_related_enabled,
       auth_max_concurrent_shards_per_cookie, retention_enabled, retention_days, capture_promoted_ads,
       pin_graph_rules, updated_at
     FROM workspace_settings
@@ -209,7 +207,6 @@ export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
     const watchlistDailyMetricsEnabled = parseOptionalBoolean(patch, 'watchlist_daily_metrics_enabled', current.watchlist_daily_metrics_enabled ?? true);
     const watchlistFullSweepEnabled = parseOptionalBoolean(patch, 'watchlist_full_sweep_enabled', current.watchlist_full_sweep_enabled ?? true);
     const watchlistSweepIntervalDays = normalizeWatchlistSweepInterval(patch.watchlist_sweep_interval_days, current.watchlist_sweep_interval_days);
-    const watchlistPinsAutoRelatedEnabled = parseOptionalBoolean(patch, 'watchlist_pins_auto_related_enabled', current.watchlist_pins_auto_related_enabled ?? false);
     const hasAuthMaxShardsPatch = Object.prototype.hasOwnProperty.call(patch, 'auth_max_concurrent_shards_per_cookie');
     const authMaxConcurrentShardsPerCookie = hasAuthMaxShardsPatch
       ? (patch.auth_max_concurrent_shards_per_cookie === null
@@ -230,14 +227,14 @@ export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
         auto_track_serp_creators, guest_only_discovery, default_newborn_cadence_days,
         taxonomy_refresh_days, taxonomy_scope_include_related,
         watchlist_daily_metrics_enabled, watchlist_full_sweep_enabled, watchlist_sweep_interval_days,
-        watchlist_pins_auto_related_enabled, auth_max_concurrent_shards_per_cookie,
+        auth_max_concurrent_shards_per_cookie,
         retention_enabled, retention_days, capture_promoted_ads, pin_graph_rules, updated_at
       ) VALUES (
         ${wid}, ${maxPinAgeDays}, ${minRepinCount}, ${defaultSerpTopN},
         ${autoTrackSerpCreators}, ${guestOnlyDiscovery}, ${defaultNewbornCadenceDays},
         ${taxonomyRefreshDays}, ${taxonomyScopeIncludeRelated},
         ${watchlistDailyMetricsEnabled}, ${watchlistFullSweepEnabled}, ${watchlistSweepIntervalDays},
-        ${watchlistPinsAutoRelatedEnabled}, ${authMaxConcurrentShardsPerCookie},
+        ${authMaxConcurrentShardsPerCookie},
         ${retentionEnabled}, ${retentionDays}, ${capturePromotedAds}, ${jsonbParam(tx, pinGraphRules)}, NOW()
       )
       ON CONFLICT (workspace_id) DO UPDATE SET
@@ -252,7 +249,6 @@ export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
         watchlist_daily_metrics_enabled = EXCLUDED.watchlist_daily_metrics_enabled,
         watchlist_full_sweep_enabled = EXCLUDED.watchlist_full_sweep_enabled,
         watchlist_sweep_interval_days = EXCLUDED.watchlist_sweep_interval_days,
-        watchlist_pins_auto_related_enabled = EXCLUDED.watchlist_pins_auto_related_enabled,
         auth_max_concurrent_shards_per_cookie = EXCLUDED.auth_max_concurrent_shards_per_cookie,
         retention_enabled = EXCLUDED.retention_enabled,
         retention_days = EXCLUDED.retention_days,
@@ -264,7 +260,6 @@ export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
         auto_track_serp_creators, guest_only_discovery, default_newborn_cadence_days,
         taxonomy_refresh_days, taxonomy_scope_include_related,
         watchlist_daily_metrics_enabled, watchlist_full_sweep_enabled, watchlist_sweep_interval_days,
-        watchlist_pins_auto_related_enabled,
         auth_max_concurrent_shards_per_cookie, retention_enabled, retention_days, capture_promoted_ads,
         pin_graph_rules, updated_at;
     `;
@@ -302,7 +297,6 @@ export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
         watchlist_daily_metrics_enabled: watchlistDailyMetricsEnabled,
         watchlist_full_sweep_enabled: watchlistFullSweepEnabled,
         watchlist_sweep_interval_days: watchlistSweepIntervalDays,
-        watchlist_pins_auto_related_enabled: watchlistPinsAutoRelatedEnabled,
         auth_max_concurrent_shards_per_cookie: authMaxConcurrentShardsPerCookie,
         retention_enabled: retentionEnabled,
         retention_days: retentionDays,
