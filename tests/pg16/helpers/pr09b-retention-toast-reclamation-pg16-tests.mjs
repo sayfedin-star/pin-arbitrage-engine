@@ -19,6 +19,7 @@ import { createSqlClient, jsonbParam, runInSavepoint } from '../../../src/db/cli
 import { collectDiskTelemetry } from '../../../src/db/disk-telemetry.mjs';
 import { invalidateWorkspaceCaches } from '../../../src/lib/cache-registry.mjs';
 import { RETENTION_LOCK_CLASS_ID } from '../../../src/modules/system/retention-locks.mjs';
+import { readWorkspacePromotedAdsTelemetry } from '../../../src/modules/system/promoted-reclamation.mjs';
 import { runTelemetryRetentionPruner } from '../../../src/modules/system/retention-pruner.mjs';
 import { prunePinsDailyMetricsBatch } from '../../../src/modules/system/retention-pruner-pdm-queries.mjs';
 import { pruneKeywordPopularPinsHistoryBatch, pruneCompetitorHistorySnapshotsBatch } from '../../../src/modules/system/retention-pruner-shared-queries.mjs';
@@ -132,13 +133,20 @@ async function proveCatalogToastDeadTupleAndStorageIsolation(sql, databaseUrl) {
 
     const [ksppMeta] = await sql`SELECT pg_total_relation_size('public.keyword_serp_promoted_pins'::regclass)::bigint AS rel_bytes, COUNT(*)::int AS total_rows FROM public.keyword_serp_promoted_pins;`;
     const expEst = (n) => Math.round(Number(ksppMeta.rel_bytes) * (n / Math.max(n, Number(ksppMeta.total_rows))));
+    const promCap = [];
+    await readWorkspacePromotedAdsTelemetry(createExplainRecorder(sql, promCap), ws1);
+    const promExp = await runWarmedCapturedExplain(sql, promCap[0], { warmup: 1, samples: 3 });
+    const [promNodes, hasRel] = [[], (n, rel) => Boolean(n && typeof n === 'object' && (n['Relation Name'] === rel || (Array.isArray(n.Plans) && n.Plans.some((c) => hasRel(c, rel)))))];
+    const walkProm = (n) => { if (!n || typeof n !== 'object') return; promNodes.push(n); if (Array.isArray(n.Plans)) n.Plans.forEach(walkProm); };
+    walkProm(promExp.bestPlan?.Plan);
+    assert.ok(promNodes.some((n) => n['Relation Name'] === 'pg_class' || n['Index Name'] === 'pg_class_oid_index'), 'promoted telemetry must read pg_class.reltuples');
+    const fbInitPlans = promNodes.filter((n) => /^InitPlan\b/.test(String(n['Subplan Name'] || '')) && hasRel(n, 'keyword_serp_promoted_pins'));
+    assert.ok(fbInitPlans.length === 1 && Number(fbInitPlans[0]['Actual Loops'] || 0) === 0, 'fallback COUNT(*) InitPlan must stay never-executed (Actual Loops=0) post-ANALYZE');
     const routeSql = createSqlClient(databaseUrl, { max: 4, applicationName: 'pae-pg16-pr09b-storage' });
     const app = makeTestApp({ sql: routeSql });
     try {
-      const [r1, r2] = [
-        await app.inject({ method: 'GET', url: '/api/workspaces/storage', headers: makeWsHeaders(ws1) }),
-        await app.inject({ method: 'GET', url: '/api/workspaces/storage', headers: makeWsHeaders(ws2) })
-      ];
+      const r1 = await app.inject({ method: 'GET', url: '/api/workspaces/storage', headers: makeWsHeaders(ws1) });
+      const r2 = await app.inject({ method: 'GET', url: '/api/workspaces/storage', headers: makeWsHeaders(ws2) });
       assert.deepEqual([r1.statusCode, r2.statusCode], [200, 200]);
       const [b1, b2] = [r1.json(), r2.json()];
       assert.deepEqual([Object.keys(b1).sort(), Object.keys(b2).sort(), b1.workspace_id, b2.workspace_id], [['disk', 'success', 'workspace_id'], ['disk', 'success', 'workspace_id'], ws1, ws2]);
@@ -146,16 +154,12 @@ async function proveCatalogToastDeadTupleAndStorageIsolation(sql, databaseUrl) {
       assert.deepEqual(b2.disk.promoted_ads, { capture_enabled: true, residual_rows: 2, phantom_campaign_count: 2, estimated_bytes: expEst(2) });
       assert.ok(b1.disk.promoted_ads.estimated_bytes > b2.disk.promoted_ads.estimated_bytes);
       assert.equal(Object.hasOwn(await collectDiskTelemetry({ sql: routeSql }), 'promoted_ads'), false, '0 cross-tenant bleed into collectDiskTelemetry cache');
-    } finally {
-      await app.close();
-      await routeSql.end({ timeout: 5 }).catch(() => {});
-    }
+    } finally { await app.close(); await routeSql.end({ timeout: 5 }).catch(() => {}); }
   } finally {
     if (pinIds.length > 0) await sql`DELETE FROM public.universal_master_pins WHERE pin_id = ANY(${pinIds}::text[]);`.catch(() => {});
     if (kwIds.length > 0) await sql`DELETE FROM public.tracked_keywords WHERE id = ANY(${kwIds}::int[]);`.catch(() => {});
     await sql`DELETE FROM public.workspaces WHERE id = ANY(${[ws1, ws2]}::int[]);`.catch(() => {});
-    invalidateWorkspaceCaches(ws1);
-    invalidateWorkspaceCaches(ws2);
+    invalidateWorkspaceCaches(ws1); invalidateWorkspaceCaches(ws2);
   }
 }
 
@@ -292,6 +296,16 @@ async function proveClassCAndClassBPlansAndParity(sql) {
       const [kspDry] = await deleteDisplacedSerpPositionsBatch(sp, { workspaceId: ws1, retentionDays: 60, lim: 5000, dryRun: true });
       const kspApp = await deleteDisplacedSerpPositionsBatch(sp, { workspaceId: ws1, retentionDays: 60, lim: 5000, dryRun: false });
       assert.deepEqual([kspDry.cnt, kspApp.length], [4, 4]);
+      throw ROLLBACK_SENTINEL;
+    }), (e) => e === ROLLBACK_SENTINEL);
+
+    await assert.rejects(() => runInSavepoint(tx, 'pr09b_low_work_mem_multibatch', async (sp) => {
+      await sp`SET LOCAL work_mem = '64kB';`;
+      const mbDry = await runTelemetryRetentionPruner(sp, { workspaceId: ws1, retentionDays: 60, batchSize: 15, dryRun: true });
+      const mbApp = await runTelemetryRetentionPruner(sp, { workspaceId: ws1, retentionDays: 60, batchSize: 15, dryRun: false });
+      assert.deepEqual([mbDry.pins_daily_metrics, mbApp.pins_daily_metrics, mbDry.keyword_popular_pins_history, mbApp.keyword_popular_pins_history], [82, 82, 145, 145]);
+      const [[remP], [remK]] = [await prunePinsDailyMetricsBatch(sp, { workspaceId: ws1, retentionDays: 60, lim: 5000, dryRun: true }), await pruneKeywordPopularPinsHistoryBatch(sp, { workspaceId: ws1, retentionDays: 60, lim: 5000, dryRun: true })];
+      assert.deepEqual([remP.affected_count, remK.affected_count], [0, 0], '0 eligible rows skipped across multi-batch keyset scan at work_mem=64kB');
       throw ROLLBACK_SENTINEL;
     }), (e) => e === ROLLBACK_SENTINEL);
 
@@ -442,10 +456,7 @@ async function proveAdvisoryLocksAndPromotedReclamation(sql, databaseUrl) {
       assert.equal(busyRes.statusCode, 200, busyRes.body);
       assert.deepEqual([busyRes.json().deleted_count, busyRes.json().reclamation_mode, busyRes.json().vacuum_status], [4, 'vacuumed_busy', 'completed']);
       assert.ok(busyMs < 2500, `vacuumed_busy must fail-fast on 55P03, took ${busyMs.toFixed(1)}ms`);
-    } finally {
-      releaseHold();
-      await holdTx;
-    }
+    } finally { releaseHold(); await holdTx; }
 
     await seedAds(ws1, f1.id, 'trunc_', 5);
     assert.ok(Number((await sql`SELECT pg_relation_size('public.keyword_serp_promoted_pins'::regclass)::bigint AS b;`)[0].b) > 0);

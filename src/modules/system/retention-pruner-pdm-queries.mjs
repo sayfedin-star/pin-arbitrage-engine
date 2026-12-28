@@ -98,7 +98,7 @@ export function prunePinsDailyMetricsBatch(sql, {
           ORDER BY pdm.recorded_date ASC, pdm.pin_id ASC
           OFFSET 0
         ) cand
-        WHERE cand.pin_id IN (SELECT tp.pin_id FROM ws_target_pins tp)
+        WHERE ((SELECT jsonb_object_agg(tp.pin_id, true) FROM ws_target_pins tp WHERE tp.pin_id IS NOT NULL) -> cand.pin_id) IS NOT NULL
         LIMIT ${lim}
       )
     `

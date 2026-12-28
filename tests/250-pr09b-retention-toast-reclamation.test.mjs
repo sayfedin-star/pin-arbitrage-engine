@@ -140,17 +140,16 @@ describe('250.2 GET /api/workspaces/storage 3-Key Envelope & Cross-Workspace Iso
       assert.notDeepEqual(b1.disk.promoted_ads, b2.disk.promoted_ads);
       assert.deepEqual([b1.disk.top_tables[0].toast_bytes, b1.disk.top_tables[0].dead_tuples], [5_000_000, 95]);
 
-      const rawSnap = await collectDiskTelemetry({ sql, env: {} });
-      assert.equal(hasOwn(rawSnap, 'promoted_ads'), false);
+      const promSql = sql.calls.find((c) => /WITH ws_promoted AS/i.test(c.sql))?.sql || '';
+      assert.match(promSql, /pc\.reltuples FROM pg_catalog\.pg_class pc[\s\S]*WHEN wp\.est_total_rows > 0 THEN ROUND\(wp\.est_total_rows\)::bigint[\s\S]*ELSE \(SELECT COUNT\(\*\)::bigint FROM public\.keyword_serp_promoted_pins\)/i);
+      assert.equal(hasOwn(await collectDiskTelemetry({ sql, env: {} }), 'promoted_ads'), false);
 
       const healthRes = await app.inject({ method: 'GET', url: '/api/health', headers: { 'x-api-key': TEST_API_KEY } });
       assert.equal(healthRes.statusCode, 200, healthRes.body);
       const hb = healthRes.json();
       assert.equal(hasOwn(hb.disk, 'promoted_ads'), false, '/api/health must omit promoted_ads');
       assert.deepEqual([hb.disk.top_tables[0].toast_bytes, hb.disk.top_tables[0].dead_tuples, dbSizeQueries], [5_000_000, 95, 1]);
-    } finally {
-      await app.close();
-    }
+    } finally { await app.close(); }
   });
 });
 
@@ -264,10 +263,12 @@ describe('250.3 Class A Dry-Run Parity, 7d vs 30d Promoted TTL & Class B/C SQL C
         assert.match(q, new RegExp(`ARRAY_AGG\\(DISTINCT ${spec.anchor}\\.recorded_date\\)[\\s\\S]*?AS protected_dates`, 'i'));
         assert.match(q, new RegExp(`JOIN ${spec.evalCte} ${spec.alias}[\\s\\S]*?NOT \\(c\\.recorded_date = ANY\\(${spec.alias}\\.protected_dates\\)\\)`, 'i'));
       }
-      if (spec.offset0) assert.match(w1Live.sql, /ORDER BY[\s\S]*?OFFSET 0\s*\) cand/i);
+      if (spec.offset0) {
+        assert.match(w1Live.sql, /ORDER BY[\s\S]*?OFFSET 0\s*\) cand[\s\S]*?WHERE \(\(SELECT jsonb_object_agg\(/i);
+        assert.equal(/cand\.(?:pin_id|keyword_id)\s+IN\s*\(\s*SELECT/i.test(w1Live.sql), false, `${spec.name}: 0 spill-reordering Semi-Join on cand`);
+      }
       if (spec.name === 'pdm') {
-        assert.equal(/(?:pin_id|seed_pin_id|entity_key)::text/i.test(gLive.sql), false);
-        assert.equal(/(?:pin_id|seed_pin_id|entity_key)::text/i.test(w1Live.sql), false);
+        assert.deepEqual([/(?:pin_id|seed_pin_id|entity_key)::text/i.test(gLive.sql), /(?:pin_id|seed_pin_id|entity_key)::text/i.test(w1Live.sql)], [false, false]);
         assert.match(w1Live.sql, /ww\.entity_key::varchar\(64\) AS pin_id/i);
       }
     }

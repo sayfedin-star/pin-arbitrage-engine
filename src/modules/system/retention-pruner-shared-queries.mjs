@@ -99,7 +99,7 @@ export function pruneKeywordPopularPinsHistoryBatch(sql, {
           ORDER BY kpph.recorded_date ASC, kpph.keyword_id ASC, kpph.country ASC, kpph.slot_rank ASC
           OFFSET 0
         ) cand
-        WHERE cand.keyword_id IN (SELECT tk.keyword_id FROM ws_target_keywords tk)
+        WHERE ((SELECT jsonb_object_agg(tk.keyword_id::text, true) FROM ws_target_keywords tk WHERE tk.keyword_id IS NOT NULL) -> (cand.keyword_id::text)) IS NOT NULL
         LIMIT ${lim}
       )
     `

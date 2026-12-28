@@ -1,7 +1,7 @@
 /**
  * src/modules/system/promoted-reclamation.mjs
  *
- * Layer-4 Workspace Promoted-Ads Residual Telemetry & Non-Blocking PK-Indexed Reclamation (`<= 220 NL`, 0 SCCs).
+ * Layer-4 Workspace Promoted-Ads Residual Telemetry & Non-Blocking PK-Indexed Reclamation (`<= 418 NL`, 0 SCCs).
  * Deletes rows via `keyword_serp_promoted_pins_pkey` `(workspace_id, keyword_id, ad_identity_key)`,
  * synchronizes `folder_summary_stats`, attempts non-blocking `LOCK TABLE ... NOWAIT` + `TRUNCATE`
  * when globally empty, and falls back to bounded post-commit `VACUUM (ANALYZE)` outside any tx.
@@ -71,7 +71,12 @@ export async function readWorkspacePromotedAdsTelemetry(sql, workspaceId) {
   try {
     const rows = await querySql`
       WITH ws_promoted AS (
-        SELECT COUNT(*)::int AS residual_rows
+        SELECT
+          COUNT(*)::int AS residual_rows,
+          COALESCE(
+            (SELECT pc.reltuples FROM pg_catalog.pg_class pc WHERE pc.oid = 'public.keyword_serp_promoted_pins'::regclass),
+            -1
+          ) AS est_total_rows
         FROM public.keyword_serp_promoted_pins
         WHERE workspace_id = ${wid}
       )
@@ -89,7 +94,16 @@ export async function readWorkspacePromotedAdsTelemetry(sql, workspaceId) {
           WHEN wp.residual_rows <= 0 THEN 0::bigint
           ELSE ROUND(
             pg_total_relation_size('public.keyword_serp_promoted_pins'::regclass)::numeric
-            * (wp.residual_rows::numeric / GREATEST(wp.residual_rows, (SELECT COUNT(*)::bigint FROM public.keyword_serp_promoted_pins))::numeric)
+            * (
+              wp.residual_rows::numeric
+              / GREATEST(
+                wp.residual_rows,
+                CASE
+                  WHEN wp.est_total_rows > 0 THEN ROUND(wp.est_total_rows)::bigint
+                  ELSE (SELECT COUNT(*)::bigint FROM public.keyword_serp_promoted_pins)
+                END
+              )::numeric
+            )
           )::bigint
         END AS estimated_bytes
       FROM ws_promoted wp;
