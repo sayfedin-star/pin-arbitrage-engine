@@ -5,6 +5,7 @@
  * Concurrency Controller for Pinterest Origins (abortable queue, zero L3/L4 imports).
  */
 
+import { WWW_AUTH_AIMD_PROFILE } from '../../lib/cookie-runtime-policy.mjs';
 import { PINTEREST_HOSTS, resolveCanonicalPinterestHost } from '../../lib/pinterest-hosts.mjs';
 import { sleepAbortable } from '../../utils.mjs';
 
@@ -26,7 +27,7 @@ const WIDGETS_P95_RECOVER_MS = 800;
 const DEFAULT_HOST_PROFILES = Object.freeze({
   [WIDGETS_HOST]: Object.freeze({ start: 2, min: 1, max: 2 }),
   [DEFAULT_HOST]: Object.freeze({ start: 4, min: 1, max: 8 }),
-  [WWW_AUTH_HOST]: Object.freeze({ start: 1, min: 1, max: 1 }),
+  [WWW_AUTH_HOST]: WWW_AUTH_AIMD_PROFILE,
   [PINTEREST_HOSTS.TRENDS]: Object.freeze({ start: 2, min: 1, max: 4 }),
   [PINTEREST_HOSTS.API]: Object.freeze({ start: 2, min: 1, max: 4 })
 });
@@ -333,20 +334,29 @@ class AimdConcurrencyController {
     const now = Number(effNow());
     const prevSlot = this._nextSlotMs.get(slotKey) || 0;
     const waitMs = Math.max(0, prevSlot - now);
-    this._nextSlotMs.set(slotKey, Math.max(now, prevSlot) + intervalMs);
+    const reservedUntil = Math.max(now, prevSlot) + intervalMs;
+    this._nextSlotMs.set(slotKey, reservedUntil);
     if (this._nextSlotMs.size > 64) {
       for (const [k, ts] of this._nextSlotMs.entries()) if (ts <= now && k !== slotKey) this._nextSlotMs.delete(k);
     }
 
     if (waitMs > 0) {
       const effSleep = typeof sleepFn === 'function' ? sleepFn : this._sleepFn;
-      if (typeof effSleep === 'function') {
-        await effSleep(waitMs, signal);
-      } else {
-        const allowWallClockSleep = Boolean(enableHostPacing !== undefined ? enableHostPacing : this.enableHostPacing);
-        if (allowWallClockSleep) {
-          await sleepAbortable(waitMs, signal);
+      try {
+        if (typeof effSleep === 'function') {
+          await effSleep(waitMs, signal);
+        } else {
+          const allowWallClockSleep = Boolean(enableHostPacing !== undefined ? enableHostPacing : this.enableHostPacing);
+          if (allowWallClockSleep) {
+            await sleepAbortable(waitMs, signal);
+          }
         }
+      } catch (err) {
+        if (this._nextSlotMs.get(slotKey) === reservedUntil) {
+          if (prevSlot > 0) this._nextSlotMs.set(slotKey, prevSlot);
+          else this._nextSlotMs.delete(slotKey);
+        }
+        throw err;
       }
     }
     return waitMs;
