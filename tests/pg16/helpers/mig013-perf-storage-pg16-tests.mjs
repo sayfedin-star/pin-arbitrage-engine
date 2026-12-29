@@ -225,7 +225,7 @@ async function proveMig013DdlBackfillsTriggerAndStorage(sql) {
     const promoByWs = new Map(promoRows.map((r) => [Number(r.workspace_id), r.is_active_latest]));
     assert.deepEqual([promoByWs.get(wsOff), promoByWs.get(wsOn)], [false, true]);
 
-    // TOAST autovacuum strictly on 4 tables, heap autovacuum on 3 small tables, fillfactor=95 on pit
+    // TOAST autovacuum strictly on 5 tables, heap autovacuum on 3 small tables, fillfactor=95 on pit
     const toastOpts = await sql`
       SELECT m.relname, t.reloptions
       FROM pg_class m JOIN pg_namespace n ON n.oid = m.relnamespace JOIN pg_class t ON t.oid = m.reltoastrelid
@@ -233,11 +233,12 @@ async function proveMig013DdlBackfillsTriggerAndStorage(sql) {
     `;
     const expectedToast = {
       newborn_runs: ['autovacuum_vacuum_scale_factor=0.05', 'autovacuum_vacuum_threshold=5'],
+      phase1b_work_batches: ['autovacuum_vacuum_scale_factor=0.05', 'autovacuum_vacuum_threshold=10'],
       trends_cache: ['autovacuum_vacuum_scale_factor=0.05', 'autovacuum_vacuum_threshold=20'],
       universal_master_pins: ['autovacuum_vacuum_scale_factor=0.02', 'autovacuum_vacuum_threshold=50'],
       workspace_newborn_pins: ['autovacuum_vacuum_scale_factor=0.05', 'autovacuum_vacuum_threshold=10']
     };
-    assert.deepEqual(toastOpts.map((r) => r.relname), Object.keys(expectedToast), 'ONLY the 4 TOAST-bearing tables may set toast.autovacuum_*');
+    assert.deepEqual(toastOpts.map((r) => r.relname), Object.keys(expectedToast), 'ONLY the 5 TOAST-bearing tables may set toast.autovacuum_*');
     for (const r of toastOpts) {
       for (const opt of expectedToast[r.relname]) assert.ok((r.reloptions || []).includes(opt), `${r.relname} TOAST missing ${opt}`);
     }

@@ -3,7 +3,7 @@
  *
  * PR #39 Track B Behavioral Regression Suite — Part 2 (`<= 490 NL`, 0 `node:fs`, 0 public IPv4):
  *  1. Phase 1B pool strictly folder-scoped `campaign_dismissed_pins` exclusion in
- *     `fetchCampaignTrackedPinsForWorker` & `fetchNewbornInboxPinsForWorker`.
+ *     `discoverOrderedDueVelocityPins`.
  *  2. Phase 1A chunked `ANY($1::int[])` RTT batch-preload (`ownerWorkspaces`, `maxSerpTopN`,
  *     `keywordCrawlContext`, `ignoredPins`), standalone `crawlKeywordSERP` compatibility,
  *     and Target #1 dead `syncKeywordTopNIntoCampaigns` deletion (keeping `resolveKeywordMaxSerpTopN`).
@@ -20,11 +20,8 @@ import {
   preloadPhase1AShardData,
   runPhase1ASerpHarvestForKeyword
 } from '../scripts/lib/keyword-velocity-db.mjs';
-import {
-  fetchCampaignTrackedPinsForWorker,
-  fetchNewbornInboxPinsForWorker,
-  runPhase1ASerpBatch
-} from '../scripts/lib/keyword-velocity-pools.mjs';
+import { discoverOrderedDueVelocityPins } from '../scripts/lib/phase1b-due-pins-sql.mjs';
+import { runPhase1ASerpBatch } from '../scripts/lib/keyword-velocity-pools.mjs';
 import { crawlKeywordSERP } from '../src/modules/keywords/serp-crawler.mjs';
 import { initializeFolderKeywordNewbornScheduleTx } from '../src/modules/newborn/cadence-store.mjs';
 import { computeNextNewbornRehuntAt } from '../src/modules/newborn/settings-schedule.mjs';
@@ -52,23 +49,32 @@ function makePgFatalErr(code = '42703', msg = 'column "missing" does not exist')
 
 describe('183.1 Phase 1B Pool Strictly Folder-Scoped campaign_dismissed_pins Exclusion', () => {
   it('filters campaign_tracked_pins and folder-linked workspace_newborn_pins strictly by (workspace_id, folder_id, pin_id)', async () => {
-    const sql = createMockSql(() => []);
-    await fetchCampaignTrackedPinsForWorker(sql, { workerIndex: 2, workerTotal: 20, workspaceId: 3, folderId: 19 });
-    await fetchNewbornInboxPinsForWorker(sql, { workerIndex: 2, workerTotal: 20, workspaceId: 3, folderId: 19 });
+    const folderSql = createMockSql(() => []);
+    await discoverOrderedDueVelocityPins(folderSql, { mode: 'folder_pin_partition', workspaceId: 3, folderId: 19 });
 
-    assert.equal(sql.calls.length, 2);
-    const ctpQ = sql.calls[0].sql;
-    const wnpQ = sql.calls[1].sql;
+    const ctpCall = folderSql.calls.find((c) => /FROM\s+campaign_tracked_pins\s+ctp/i.test(c.sql));
+    const wnpFolderCall = folderSql.calls.find((c) => /FROM\s+workspace_newborn_pins\s+wnp/i.test(c.sql));
+    assert.ok(ctpCall && wnpFolderCall, 'folder_pin_partition must query both campaign_tracked_pins and workspace_newborn_pins');
 
     assert.match(
-      ctpQ,
+      ctpCall.sql,
       /NOT EXISTS\s*\(\s*SELECT 1 FROM campaign_dismissed_pins cdp\s+WHERE cdp\.workspace_id = ctp\.workspace_id\s+AND cdp\.folder_id = ctp\.folder_id\s+AND cdp\.pin_id = ctp\.pin_id\s*\)/i,
-      'fetchCampaignTrackedPinsForWorker must enforce strictly folder-scoped campaign_dismissed_pins exclusion'
+      'discoverOrderedDueVelocityPins must enforce strictly folder-scoped campaign_dismissed_pins exclusion on ctp'
     );
     assert.match(
-      wnpQ,
+      wnpFolderCall.sql,
+      /NOT EXISTS\s*\(\s*SELECT 1 FROM campaign_dismissed_pins cdp\s+WHERE cdp\.workspace_id = wnp\.workspace_id\s+AND cdp\.folder_id = \$\d+\s+AND cdp\.pin_id = wnp\.pin_id\s*\)/i,
+      'discoverOrderedDueVelocityPins folder_pin_partition must enforce folder-scoped dismissal on wnp'
+    );
+
+    const globalSql = createMockSql(() => []);
+    await discoverOrderedDueVelocityPins(globalSql, { mode: 'keyword_sweep', workspaceId: 3 });
+    const wnpGlobalCall = globalSql.calls.find((c) => /FROM\s+workspace_newborn_pins\s+wnp/i.test(c.sql));
+    assert.ok(wnpGlobalCall, 'keyword_sweep must query workspace_newborn_pins');
+    assert.match(
+      wnpGlobalCall.sql,
       /\(\s*wnp\.folder_id IS NULL\s+OR NOT EXISTS\s*\(\s*SELECT 1 FROM campaign_dismissed_pins cdp\s+WHERE cdp\.workspace_id = wnp\.workspace_id\s+AND cdp\.folder_id = wnp\.folder_id\s+AND cdp\.pin_id = wnp\.pin_id\s*\)\s*\)/i,
-      'fetchNewbornInboxPinsForWorker must preserve unfoldered pins (folder_id IS NULL) and enforce folder-scoped dismissal otherwise'
+      'discoverOrderedDueVelocityPins keyword_sweep must preserve unfoldered pins (folder_id IS NULL) and enforce folder-scoped dismissal otherwise'
     );
   });
 });

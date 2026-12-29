@@ -1,8 +1,8 @@
 /**
  * scripts/lib/keyword-velocity-pools.mjs
  *
- * Sharded Standalone Pin Pool Queries & Shared Phase 1A/1B Execution Primitives
- * for the 20-Runner Daily Velocity Fleet (Modes A / B / C).
+ * Shared Phase 1A SERP Execution, Work-Stealing Workspace Summaries & Stage-1 Expansion
+ * Primitives for the 20-Runner Daily Velocity Fleet (Modes A / B / C).
  */
 
 import crypto from 'node:crypto';
@@ -12,17 +12,12 @@ import {
   normalizeManualShardsPerCookie,
   resolveEffectiveZoneAShardCap
 } from '../../src/lib/cookie-runtime-policy.mjs';
-import { activeSerpCampaignFilterSql, activeVelocityCampaignFilterSql, shardModSql, trackedCreatorPinWatchlistGuardSql } from '../../src/lib/sql-guards.mjs';
-import { liveMasterPinPredicateSql } from '../../src/lib/live-pin-sql.mjs';
-import {
-  buildCampaignNotDismissedPinSql,
-  buildNewbornNotDismissedPinSql
-} from '../../src/modules/workspaces/campaign-dismissals-sql.mjs';
+import { activeSerpCampaignFilterSql } from '../../src/lib/sql-guards.mjs';
 import { Semaphore, sleepAbortable } from '../../src/utils.mjs';
 import { crawlKeywordSERP } from '../../src/modules/keywords/serp-crawler.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { redactText } from '../../src/lib/ci-redaction.mjs';
-import { clampInt, toPositiveIntOrNull } from './fleet-matrix.mjs';
+import { toPositiveIntOrNull } from './fleet-matrix.mjs';
 import { runSettledFatalSafe } from './fleet-runner.mjs';
 import { runStage1ExpansionSlice } from './keyword-fleet-expansion.mjs';
 import { fetchIntakeCapsuleModeByKeywordId } from './keyword-fleet-dispatch-config.mjs';
@@ -30,158 +25,9 @@ import {
   classifyFatalSerpSqlError, createPhase1AShardContextCache,
   preloadPhase1AShardData, releaseKeywordCrawlLease, runPhase1ASerpHarvestForKeyword
 } from './keyword-velocity-db.mjs';
-import { PHASE1B_SOFT_WALL_CLOCK_MS, inspectAndFlushVelocitySlice, shouldFailVelocitySliceExit } from './keyword-velocity-phase1b.mjs';
-import { resolvePhase1BForceFlags, phase1bDuePinPredicateSql } from './keyword-velocity-hydrate.mjs';
-
-export { PHASE1B_SOFT_WALL_CLOCK_MS, inspectAndFlushVelocitySlice, shouldFailVelocitySliceExit };
 
 const isTestEnv = () => typeof process !== 'undefined' && (process.env?.NODE_ENV === 'test' || Boolean(process.env?.NODE_TEST_CONTEXT));
 const staggeredShardCaches = new WeakSet();
-
-function normalizePoolShard({
-  workerIndex = 0, workerTotal = 20, folderId = null, workspaceId = null, shardSalt = null, activeBuckets = null
-} = {}) {
-  const wTotal = Math.max(1, Number(workerTotal) || 20);
-  const wIdx = clampInt(workerIndex, 0, 0, wTotal - 1);
-  const shardOpts = shardSalt ? { shardSalt, activeBuckets } : null;
-  return { wIdx, wTotal, cleanFolderId: toPositiveIntOrNull(folderId), cleanWid: toPositiveIntOrNull(workspaceId), shardOpts };
-}
-
-function standaloneSkinnyKeyColsSql(targetSql) {
-  return targetSql`NULL::int AS keyword_id, NULL::int AS rank_position, NULL::int AS last_known_rank, NULL::int AS guest_rank_position, NULL::int AS last_known_guest_rank`;
-}
-
-function resolvePoolDueSql(targetSql, opts = {}) {
-  const { bypassSameDaySkip } = resolvePhase1BForceFlags(opts);
-  return phase1bDuePinPredicateSql(targetSql, {
-    alias: 'ump', bypassSameDaySkip,
-    targetUtcDate: opts?.targetUtcDate || null,
-    emptyAnnotationRetryEnabled: opts?.emptyAnnotationRetryEnabled ?? true,
-    emptyAnnotationRetryDays: opts?.emptyAnnotationRetryDays ?? 7
-  });
-}
-
-export async function fetchCampaignTrackedPinsForWorker(targetSql, opts = {}) {
-  if (!targetSql || typeof targetSql !== 'function') return [];
-  const { wIdx, wTotal, cleanFolderId, cleanWid, shardOpts } = normalizePoolShard(opts);
-  const folderCondSql = cleanFolderId !== null ? targetSql`AND ctp.folder_id = ${cleanFolderId}` : targetSql``;
-  const widCondSql = cleanWid !== null ? targetSql`AND ctp.workspace_id = ${cleanWid} AND kf.workspace_id = ${cleanWid}` : targetSql``;
-  try {
-    return await targetSql`
-      SELECT DISTINCT ON (ctp.pin_id)
-        ctp.pin_id, ${standaloneSkinnyKeyColsSql(targetSql)},
-        COALESCE(ump.last_scraped_at, ctp.added_at) AS crawled_at, ctp.added_at AS updated_at,
-        FALSE AS is_displaced, TRUE AS is_campaign_tracked
-      FROM campaign_tracked_pins ctp
-      JOIN keyword_folders kf ON kf.id = ctp.folder_id AND kf.workspace_id = ctp.workspace_id
-      JOIN universal_master_pins ump ON ump.pin_id = ctp.pin_id
-      WHERE ctp.is_active = TRUE AND ctp.pin_id ~ '^[0-9]{10,30}$'
-        AND ${liveMasterPinPredicateSql(targetSql, 'ump')} ${resolvePoolDueSql(targetSql, opts)}
-        AND ${activeVelocityCampaignFilterSql(targetSql, 'kf')}
-        AND ${buildCampaignNotDismissedPinSql(targetSql, { workspaceIdExpr: 'ctp.workspace_id', folderIdExpr: 'ctp.folder_id', pinIdExpr: 'ctp.pin_id' })}
-        AND ${shardModSql(targetSql, 'ctp.pin_id', wIdx, wTotal, shardOpts)} ${folderCondSql} ${widCondSql}
-      ORDER BY ctp.pin_id ASC, ctp.added_at DESC;`;
-  } catch (err) {
-    console.error('[keyword-velocity-crawler] fetchCampaignTrackedPinsForWorker SQL error:', err?.message || err);
-    throw err;
-  }
-}
-
-export async function fetchWatchlistPinsForWorker(targetSql, opts = {}) {
-  if (!targetSql || typeof targetSql !== 'function') return [];
-  const { wIdx, wTotal, cleanWid, shardOpts } = normalizePoolShard(opts);
-  const widCondSql = cleanWid !== null ? targetSql`AND ww.workspace_id = ${cleanWid}` : targetSql``;
-  try {
-    return await targetSql`
-      SELECT DISTINCT ON (ww.entity_key)
-        ww.entity_key AS pin_id, ${standaloneSkinnyKeyColsSql(targetSql)},
-        COALESCE(ump.last_scraped_at, ww.created_at) AS crawled_at, ww.updated_at AS updated_at,
-        FALSE AS is_displaced, TRUE AS is_watchlist_pin
-      FROM workspace_watchlist ww
-      LEFT JOIN workspace_settings ws ON ws.workspace_id = ww.workspace_id
-      JOIN universal_master_pins ump ON ump.pin_id = ww.entity_key
-      WHERE ww.entity_type = 'pin' AND ww.is_paused = FALSE
-        AND COALESCE(ws.watchlist_daily_metrics_enabled, TRUE) = TRUE
-        AND ww.entity_key ~ '^[0-9]{10,30}$'
-        AND ${liveMasterPinPredicateSql(targetSql, 'ump')} ${resolvePoolDueSql(targetSql, opts)}
-        AND ${shardModSql(targetSql, 'ww.entity_key', wIdx, wTotal, shardOpts)} ${widCondSql}
-      ORDER BY ww.entity_key ASC, ww.updated_at DESC;`;
-  } catch (err) {
-    console.error('[keyword-velocity-crawler] fetchWatchlistPinsForWorker SQL error:', err?.message || err);
-    throw err;
-  }
-}
-
-export async function fetchNewbornInboxPinsForWorker(targetSql, workerIndexOrOpts = 0, workerTotalArg = 20, extraOpts = {}) {
-  if (!targetSql || typeof targetSql !== 'function') return [];
-  const isObj = workerIndexOrOpts !== null && typeof workerIndexOrOpts === 'object';
-  const mergedOpts = isObj
-    ? workerIndexOrOpts
-    : { workerIndex: workerIndexOrOpts, workerTotal: workerTotalArg, ...(extraOpts && typeof extraOpts === 'object' ? extraOpts : {}) };
-  const { wIdx, wTotal, cleanFolderId, cleanWid, shardOpts } = normalizePoolShard(mergedOpts);
-  const folderCondSql = cleanFolderId !== null ? targetSql`AND wnp.folder_id = ${cleanFolderId}` : targetSql``;
-  const widCondSql = cleanWid !== null ? targetSql`AND wnp.workspace_id = ${cleanWid}` : targetSql``;
-  try {
-    return await targetSql`
-      SELECT DISTINCT ON (wnp.pin_id)
-        wnp.pin_id, ${standaloneSkinnyKeyColsSql(targetSql)},
-        COALESCE(ump.last_scraped_at, wnp.first_seen_at) AS crawled_at, wnp.updated_at AS updated_at,
-        FALSE AS is_displaced, TRUE AS is_newborn_inbox_pin
-      FROM workspace_newborn_pins wnp
-      JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
-      LEFT JOIN keyword_folders kf ON kf.id = wnp.folder_id AND kf.workspace_id = wnp.workspace_id
-      WHERE wnp.stage IN ('discovered', 'watchlist', 'promoted') AND wnp.pin_id ~ '^[0-9]{10,30}$'
-        AND ${liveMasterPinPredicateSql(targetSql, 'ump')} ${resolvePoolDueSql(targetSql, mergedOpts)}
-        AND (wnp.folder_id IS NULL OR ${activeVelocityCampaignFilterSql(targetSql, 'kf')})
-        AND ${buildNewbornNotDismissedPinSql(targetSql, { wnpAlias: 'wnp' })}
-        AND ${shardModSql(targetSql, 'wnp.pin_id', wIdx, wTotal, shardOpts)} ${folderCondSql} ${widCondSql}
-      ORDER BY wnp.pin_id ASC, wnp.updated_at DESC;`;
-  } catch (err) {
-    console.error('[keyword-velocity-crawler] fetchNewbornInboxPinsForWorker SQL error:', err?.message || err);
-    throw err;
-  }
-}
-
-export async function fetchCreatorTrackedPinsForWorker(targetSql, opts = {}) {
-  if (!targetSql || typeof targetSql !== 'function') return [];
-  const { wIdx, wTotal, cleanWid, shardOpts } = normalizePoolShard(opts);
-  const widCondSql = cleanWid !== null ? targetSql`AND wctp.workspace_id = ${cleanWid}` : targetSql``;
-  return await targetSql`
-    SELECT DISTINCT ON (wctp.pin_id)
-      wctp.pin_id, ${standaloneSkinnyKeyColsSql(targetSql)},
-      COALESCE(ump.last_scraped_at, wctp.enrolled_at) AS crawled_at, wctp.enrolled_at AS updated_at,
-      FALSE AS is_displaced, TRUE AS is_creator_tracked_pin
-    FROM public.workspace_creator_tracked_pins wctp
-    INNER JOIN public.competitor_profiles cp ON cp.id = wctp.competitor_id
-    JOIN universal_master_pins ump ON ump.pin_id = wctp.pin_id
-    WHERE wctp.is_active = TRUE AND wctp.pin_id ~ '^[0-9]{10,30}$'
-      AND ${liveMasterPinPredicateSql(targetSql, 'ump')} ${resolvePoolDueSql(targetSql, opts)}
-      AND ${trackedCreatorPinWatchlistGuardSql(targetSql, { wctpAlias: 'wctp', cpAlias: 'cp' })}
-      AND ${shardModSql(targetSql, 'wctp.pin_id', wIdx, wTotal, shardOpts)} ${widCondSql}
-    ORDER BY wctp.pin_id ASC, wctp.enrolled_at DESC;`;
-}
-
-export async function fetchFullSweepWatchlistBoardPinsForWorker(targetSql, opts = {}) {
-  if (!targetSql || typeof targetSql !== 'function') return [];
-  const { wIdx, wTotal, cleanWid, shardOpts } = normalizePoolShard(opts);
-  const widCondSql = cleanWid !== null ? targetSql`AND ww.workspace_id = ${cleanWid}` : targetSql``;
-  return await targetSql`
-    SELECT DISTINCT ON (cbp.pin_id)
-      cbp.pin_id, ${standaloneSkinnyKeyColsSql(targetSql)},
-      COALESCE(ump.last_scraped_at, cbp.discovered_at) AS crawled_at, cbp.discovered_at AS updated_at,
-      FALSE AS is_displaced, TRUE AS is_full_sweep_board_pin
-    FROM competitor_board_pins cbp
-    JOIN competitor_profiles cp ON cp.id = cbp.competitor_id
-    JOIN workspace_watchlist ww ON ww.entity_type = 'creator' AND ww.entity_key = cp.username
-    LEFT JOIN workspace_settings ws ON ws.workspace_id = ww.workspace_id
-    JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
-    WHERE ww.is_paused = FALSE AND ww.sweep_mode = 'full_sweep'
-      AND COALESCE(ws.watchlist_daily_metrics_enabled, TRUE) = TRUE
-      AND cbp.pin_id ~ '^[0-9]{10,30}$'
-      AND ${liveMasterPinPredicateSql(targetSql, 'ump')} ${resolvePoolDueSql(targetSql, opts)}
-      AND ${shardModSql(targetSql, 'cbp.pin_id', wIdx, wTotal, shardOpts)} ${widCondSql}
-    ORDER BY cbp.pin_id ASC, cbp.discovered_at DESC;`;
-}
 
 /**
  * Loads active Phase 1A workspace pool/policy summaries (`auth_max_concurrent_shards_per_cookie`

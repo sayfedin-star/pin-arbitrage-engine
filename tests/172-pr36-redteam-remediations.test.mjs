@@ -243,11 +243,11 @@ describe('172.2 [P1-2] Headerless-429 & x-pinterest-rate-limited Fallback (creat
           resetAll();
           const out = await withMockedGlobalFetch(async () => sc.mkRes(), invoke);
           assert.deepEqual([out.ok, out.status, out.rate_limited], [false, 429, true], `${sc.label}:${name}`);
-          assert.ok(out.retryAfter >= 10 && out.retryAfter <= 15, `${sc.label}:${name} expected ~15s, got ${out.retryAfter}`);
+          assert.ok(out.retryAfter >= 595 && out.retryAfter <= 600, `${sc.label}:${name} expected ~600s, got ${out.retryAfter}`);
 
           const outOpen = await withMockedGlobalFetch(async () => okJson({ data: [] }), invoke);
           assert.deepEqual([outOpen.ok, outOpen.status, outOpen.rate_limited], [false, 429, true], `${sc.label}:${name}:open`);
-          assert.ok(outOpen.retryAfter >= 10 && outOpen.retryAfter <= 15, `${sc.label}:${name}:open got ${outOpen.retryAfter}`);
+          assert.ok(outOpen.retryAfter >= 595 && outOpen.retryAfter <= 600, `${sc.label}:${name}:open got ${outOpen.retryAfter}`);
         }
       }
 
@@ -401,9 +401,32 @@ describe('172.4 [P2-3] Manifest Invalid nowMs Guard & Mode B/C transientDeferred
     const [origLog, origWarn] = [console.log, console.warn];
     const [modeBLogs, modeCLogs] = [[], []];
     try {
+      const makeQueueSql = (pins, extraHandler) => {
+        const seededQueue = [];
+        let seededDone = false;
+        const byId = new Map(pins.map((p) => [p.pin_id, p]));
+        return createMockSql((q, vals) => {
+          if (/FROM public\.phase1b_work_batches WHERE run_key = \$1 AND batch_no = -1/i.test(q) && /lease_expired/i.test(q)) return seededDone ? [{ status: 'seeded', lease_expired: false }] : [];
+          if (/ON CONFLICT \(run_key, batch_no\) DO UPDATE/i.test(q)) return [{ batch_id: 999, lease_token: vals[5] }];
+          if (/batch_no = -1 AND status = 'seeding'[\s\S]*FOR UPDATE/i.test(q)) return [{ batch_id: 999 }];
+          if (/INSERT INTO public\.phase1b_work_batches[\s\S]*jsonb_to_recordset/i.test(q)) { seededQueue.push(...(unwrapJsonb(vals[4]) || [])); return []; }
+          if (/SET status = 'seeded'/i.test(q)) { seededDone = true; return []; }
+          if (/UPDATE public\.phase1b_work_batches\s+SET\s+(?:status = '(?:completed|failed)'|pin_ids =|lease_until =)/i.test(q)) return [{ batch_id: 1 }];
+          if (/FOR UPDATE OF wb SKIP LOCKED/i.test(q)) {
+            const next = seededQueue.shift();
+            if (!next) return [];
+            return [{ batch_id: next.batch_no + 1, run_key: vals[0], batch_no: next.batch_no, priority_tier: next.priority_tier, pin_ids: next.pin_ids, lease_token: vals[2], attempt_count: 1, requeue_count: 0 }];
+          }
+          if (/FROM universal_master_pins ump/i.test(q) && /WHERE ump\.pin_id = ANY/i.test(q)) {
+            const ids = vals.find(Array.isArray) || [];
+            return ids.map((id) => byId.get(id)).filter(Boolean);
+          }
+          return extraHandler(q, vals);
+        });
+      };
       console.warn = () => {};
       console.log = (...a) => modeBLogs.push(a.join(' '));
-      const modeBSql = createMockSql((q) => {
+      const modeBSql = makeQueueSql([cachedPin, deferredPin], (q) => {
         if (/FROM tracked_keywords tk/i.test(q)) return [{ id: 11, keyword: 'oak desk', category: 'home' }];
         if (/FROM keyword_serp_positions ksp/i.test(q)) return [cachedPin, deferredPin];
         return [];
@@ -419,9 +442,9 @@ describe('172.4 [P2-3] Manifest Invalid nowMs Guard & Mode B/C transientDeferred
       assert.ok(modeBLogs.some((l) => /\[pidgets-deferred:\s*1\]/.test(l)), 'Mode B summary must log [pidgets-deferred: 1]');
 
       console.log = (...a) => modeCLogs.push(a.join(' '));
-      const modeCSql = createMockSql((q) => {
+      const modeCSql = makeQueueSql([cachedPin, deferredPin], (q) => {
         if (/FROM keyword_folders/i.test(q)) return [{ id: 5, name: 'Desks', description: '', serp_crawl_enabled: true, velocity_tracking_enabled: true, workspace_id: 1 }];
-        if (/WITH scoped_folder_ksp AS MATERIALIZED/i.test(q)) return [cachedPin, deferredPin];
+        if (/FROM keyword_serp_positions ksp/i.test(q)) return [cachedPin, deferredPin];
         return [];
       });
       await withMockedGlobalFetch(async () => new Response('Bad Request', { status: 400 }), () => runFolderPinPartitionMode({

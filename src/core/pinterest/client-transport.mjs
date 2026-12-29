@@ -335,12 +335,22 @@ export function buildBaseXhrHeaders({ sourceUrl = '/', handler = 'www/index.js',
   });
 }
 
+function readResponseHeaderCaseInsensitive(res, lowerName) {
+  const headers = res?.headers;
+  if (!headers || typeof headers !== 'object') return null;
+  if (typeof headers.get === 'function') return headers.get(lowerName) ?? null;
+  for (const [k, v] of Object.entries(headers)) {
+    if (String(k).toLowerCase() === lowerName) return v ?? null;
+  }
+  return null;
+}
+
 export function extractRetryAfterHeader(res) {
-  const retryAfter = res?.headers?.get?.('retry-after');
+  const retryAfter = readResponseHeaderCaseInsensitive(res, 'retry-after');
   if (retryAfter !== null && retryAfter !== undefined && String(retryAfter).trim() !== '') {
     return retryAfter;
   }
-  const xRetryAfter = res?.headers?.get?.('x-retry-after');
+  const xRetryAfter = readResponseHeaderCaseInsensitive(res, 'x-retry-after');
   if (xRetryAfter !== null && xRetryAfter !== undefined && String(xRetryAfter).trim() !== '') {
     return xRetryAfter;
   }
@@ -348,7 +358,10 @@ export function extractRetryAfterHeader(res) {
 }
 
 export function isPinterestRateLimitedHeader(res) {
-  return String(res?.headers?.get?.('x-pinterest-rate-limited') ?? '').trim().toLowerCase() === 'true';
+  const raw = readResponseHeaderCaseInsensitive(res, 'x-pinterest-rate-limited');
+  if (raw === null || raw === undefined) return false;
+  const normalized = String(raw).trim().toLowerCase();
+  return normalized === 'true' || normalized === '1';
 }
 
 export function randomJitterMs(min = 2500, max = 4000) {

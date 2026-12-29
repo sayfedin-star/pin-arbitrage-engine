@@ -4,7 +4,7 @@
  * PR-09B Offline Behavioral Suite (`<= 490 NL`, LF-only, 0 BOM, 0 public IPv4):
  *  1. `collectDiskTelemetry` TOAST/dead-tuple mapping, 2-query singleflight cache & fatal `42P01` rethrow.
  *  2. `GET /api/workspaces/storage` 3-key envelope, `WS1 !== WS2` `promoted_ads` & zero bleed to `/api/health`.
- *  3. Class A 7-counter dryRun/live parity, 7d vs 30d promoted TTL, Class B 2-branch `UNION ALL` & Class C SQL contracts.
+ *  3. Class A 8-counter dryRun/live parity, 24h phase1b_work_batches TTL, 7d vs 30d promoted TTL, Class B 2-branch `UNION ALL` & Class C SQL contracts.
  *  4. `/settings` UI Storage & Retention parity + SSR/Alpine template audit.
  *  5. Unified per-workspace & cross-process advisory locks + non-blocking `clear-promoted` modes (`0` retries on `55P03`).
  */
@@ -154,7 +154,7 @@ describe('250.2 GET /api/workspaces/storage 3-Key Envelope & Cross-Workspace Iso
 });
 
 describe('250.3 Class A Dry-Run Parity, 7d vs 30d Promoted TTL & Class B/C SQL Contracts', () => {
-  it('enforces 1:1 global dryRun vs live parity across all 7 Class A counters, 0 dryRun writes, Purged log guard & total math', async () => {
+  it('enforces 1:1 global dryRun vs live parity across all 8 Class A counters (incl. 24h phase1b_work_batches), 0 dryRun writes, Purged log guard & total math', async () => {
     const makeRows = (n) => Array.from({ length: n }, (_, i) => ({ id: i + 1 }));
     const makeParitySql = (trendsCount = 11) => createMockSql((q) => {
       if (/candidate_pdm/i.test(q)) return [{ affected_count: 10, scanned_count: 10, last_recorded_date: null, last_pin_id: null }];
@@ -169,6 +169,7 @@ describe('250.3 Class A Dry-Run Parity, 7d vs 30d Promoted TTL & Class B/C SQL C
       if (/tracked_keywords/i.test(q) && /intake_ws_/i.test(q)) return /SELECT COUNT\(\*\)::int AS cnt/i.test(q) ? [{ cnt: 4 }] : makeRows(4);
       if (/keyword_serp_guest_unresolved/i.test(q)) return /COALESCE\(SUM\(d\.cnt\),\s*0\)::int AS cnt/i.test(q) ? [{ cnt: 9 }] : makeRows(9);
       if (/keyword_serp_promoted_pins/i.test(q)) return /COALESCE\(SUM\(d\.cnt\),\s*0\)::int AS cnt/i.test(q) ? [{ cnt: 13 }] : makeRows(13);
+      if (/phase1b_work_batches/i.test(q)) return /SELECT COUNT\(\*\)::int AS cnt/i.test(q) ? [{ cnt: 6 }] : makeRows(6);
       if (/FROM competitor_profiles cp/i.test(q)) return /cp\.id = ANY\(/i.test(q) ? [] : [{ id: 101 }, { id: 102 }, { id: 103 }];
       if (/keyword_serp_daily_history/i.test(q)) return /AS cnt/i.test(q) ? [{ cnt: 6 }] : makeRows(6);
       if (/keyword_expansions/i.test(q)) return /AS cnt/i.test(q) ? [{ cnt: 4 }] : makeRows(4);
@@ -191,14 +192,14 @@ describe('250.3 Class A Dry-Run Parity, 7d vs 30d Promoted TTL & Class B/C SQL C
 
     const expectedClassA = {
       trends_cache: 11, pinterest_interest_taxonomy: 7, workspace_keywords_intake_batches: 5,
-      tracked_keywords_intake_meta: 4, keyword_serp_guest_unresolved: 9, keyword_serp_promoted_pins: 13, orphaned_creators: 3
+      tracked_keywords_intake_meta: 4, keyword_serp_guest_unresolved: 9, keyword_serp_promoted_pins: 13, phase1b_work_batches: 6, orphaned_creators: 3
     };
     assert.deepEqual(dryRes.classes.class_a, expectedClassA);
     assert.deepEqual(liveRes.classes.class_a, expectedClassA);
     assert.deepEqual(dryRes.classes, liveRes.classes);
     assert.deepEqual(dryRes.totals, liveRes.totals);
     assert.equal(dryRes.totals.class_a + dryRes.totals.class_b + dryRes.totals.class_c, dryRes.totals.total);
-    assert.deepEqual([dryRes.totals.class_a, dryRes.totals.class_b, dryRes.totals.class_c, dryRes.totals.total, dryRes.totals.nullified], [52, 20, 20, 92, 5]);
+    assert.deepEqual([dryRes.totals.class_a, dryRes.totals.class_b, dryRes.totals.class_c, dryRes.totals.total, dryRes.totals.nullified], [58, 20, 20, 98, 5]);
     assert.deepEqual([
       dryRunOut.logs.some((l) => l.includes('Purged ')),
       liveRunOut.logs.some((l) => l.includes('Purged 11 expired trends cache entries.')),

@@ -36,6 +36,10 @@ import {
   deleteInactivePromotedPinsBatch
 } from './retention-pruner-class-a-queries.mjs';
 import {
+  PHASE1B_WORK_BATCHES_RETENTION_HOURS,
+  deleteStalePhase1BWorkBatchesBatch
+} from './retention-pruner-class-a-ephemeral-queries.mjs';
+import {
   loadRetentionEnabledWorkspaces,
   loadWorkspaceRetentionPolicy,
   deleteKeywordSerpDailyHistoryBatch,
@@ -55,6 +59,7 @@ const RETENTION_DEFAULTS = Object.freeze({
   defaultRetentionDays: 95,
   ephemeralSerpTtlDays: EPHEMERAL_SERP_RETENTION_DAYS,
   disabledPromotedSerpTtlDays: DISABLED_PROMOTED_SERP_RETENTION_DAYS,
+  phase1bWorkBatchesTtlHours: PHASE1B_WORK_BATCHES_RETENTION_HOURS,
   orphanCreatorBatchSize: 200,
   orphanCreatorMaxBatches: 50,
   timeBudgetMs: 60_000,
@@ -217,6 +222,7 @@ export async function runTelemetryRetentionPruner(sql, options = {}) {
     keyword_serp_positions: 0,
     keyword_serp_guest_unresolved: 0,
     keyword_serp_promoted_pins: 0,
+    phase1b_work_batches: 0,
     orphaned_creators: 0,
     workspace_newborn_pins_last_run_nullified: 0,
     newborn_runs: 0,
@@ -234,7 +240,8 @@ export async function runTelemetryRetentionPruner(sql, options = {}) {
   const disabledTtlDays = RETENTION_DEFAULTS.disabledPromotedSerpTtlDays;
   const classALanes = [
     batchLane('keyword_serp_promoted_pins', (lim) => deleteInactivePromotedPinsBatch(sql, { workspaceId: targetWorkspaceId, ttlDays, disabledTtlDays, lim, dryRun })),
-    batchLane('keyword_serp_guest_unresolved', (lim) => deleteDisplacedGuestUnresolvedBatch(sql, { workspaceId: targetWorkspaceId, ttlDays, lim, dryRun }))
+    batchLane('keyword_serp_guest_unresolved', (lim) => deleteDisplacedGuestUnresolvedBatch(sql, { workspaceId: targetWorkspaceId, ttlDays, lim, dryRun })),
+    batchLane('phase1b_work_batches', (lim) => deleteStalePhase1BWorkBatchesBatch(sql, { workspaceId: targetWorkspaceId, ttlHours: RETENTION_DEFAULTS.phase1bWorkBatchesTtlHours, lim, dryRun }))
   ];
   if (!isWorkspaceScoped) {
     classALanes.unshift(
@@ -358,6 +365,7 @@ export async function runTelemetryRetentionPruner(sql, options = {}) {
     tracked_keywords_intake_meta: counts.tracked_keywords_intake_meta,
     keyword_serp_guest_unresolved: counts.keyword_serp_guest_unresolved,
     keyword_serp_promoted_pins: counts.keyword_serp_promoted_pins,
+    phase1b_work_batches: counts.phase1b_work_batches,
     orphaned_creators: counts.orphaned_creators
   };
   const classB = {

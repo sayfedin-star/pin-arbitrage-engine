@@ -10,7 +10,7 @@
  *  4. K1 `membership_union AS MATERIALIZED` (`R2-S3-P1-06`) + single-pass `listFolderCreatorsWithDiscovery` (`S-01`)
  *  5. Fleet accelerations (`S2-SP-1..8` & `S4 Speedup-2/3/4`): pushed `hasTargets`, single-scan
  *     history baselines, sorted batched `UNNEST` `cluster_seeds`, single-lateral intake dispatch,
- *     and `idx_wnp_active_mod20` / bare-workspace pool predicates.
+ *     and bare-workspace pool predicates.
  */
 
 import { describe, it } from 'node:test';
@@ -46,7 +46,7 @@ import {
 import { loadCreatorHistoryBaselinesBatch } from '../scripts/lib/creator-profile-metrics-queries.mjs';
 import { resolveSeedsQueue } from '../scripts/lib/cluster-intel-seeds-queue.mjs';
 import { fetchIntakeBatchKeywordsForDispatch } from '../scripts/lib/keyword-fleet-dispatch-queries.mjs';
-import { fetchNewbornInboxPinsForWorker } from '../scripts/lib/keyword-velocity-pools.mjs';
+import { discoverOrderedDueVelocityPins } from '../scripts/lib/phase1b-due-pins-sql.mjs';
 import { resolveAssignedAccountIds } from '../scripts/lib/creator-velocity-worker-slices.mjs';
 import { createMockSql } from './helpers/mock-harness.mjs';
 
@@ -316,9 +316,11 @@ describe('114.4 — Fleet Query Speedups (S2-SP-1..8 & S4 Speedup-2/3/4)', () =>
     assert.equal(intakeOut.velocityTargetRows.length, 0);
 
     const poolSql = createMockSql(() => []);
-    await fetchNewbornInboxPinsForWorker(poolSql, { workerIndex: 3, workerTotal: 20, workspaceId: 2 });
-    assert.match(poolSql.calls[0].sql, /wnp\.stage\s+IN\s*\('discovered',\s*'watchlist',\s*'promoted'\)/i);
-    assert.match(poolSql.calls[0].sql, /AND\s+wnp\.workspace_id\s*=\s*\$/i);
+    await discoverOrderedDueVelocityPins(poolSql, { mode: 'keyword_sweep', workspaceId: 2 });
+    const wnpCall = poolSql.calls.find((c) => /FROM\s+workspace_newborn_pins\s+wnp/i.test(c.sql));
+    assert.ok(wnpCall, 'discoverOrderedDueVelocityPins must query workspace_newborn_pins');
+    assert.match(wnpCall.sql, /wnp\.stage\s+IN\s*\('discovered',\s*'watchlist',\s*'promoted'\)/i);
+    assert.match(wnpCall.sql, /wnp\.workspace_id\s*=\s*\$/i);
 
     const sliceSql = createMockSql(() => []);
     await resolveAssignedAccountIds(sliceSql, { mode: 'creator_sweep', folderIdInput: null, workspaceIdInput: 2, workerIndex: 0, workerTotal: 4 });

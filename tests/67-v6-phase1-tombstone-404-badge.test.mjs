@@ -21,11 +21,7 @@ import { calculateRollingGainsFromSnapshots } from '../src/lib/math-rolling-gain
 import { isRepinHydrationJump } from '../src/lib/math-hydration.mjs';
 import { buildCreatorPhase2FreshnessClause } from '../scripts/lib/creator-velocity-velocity.mjs';
 import { processCreatorCatalogPin } from '../scripts/lib/creator-velocity-pin-refresh.mjs';
-import {
-  fetchCampaignTrackedPinsForWorker,
-  fetchWatchlistPinsForWorker,
-  fetchNewbornInboxPinsForWorker
-} from '../scripts/lib/keyword-velocity-pools.mjs';
+import { discoverOrderedDueVelocityPins } from '../scripts/lib/phase1b-due-pins-sql.mjs';
 import { enrichCandidatesWithPinMetrics } from '../scripts/lib/cluster-intel-enrichment.mjs';
 import { runMultiAccountBatchWorker } from '../scripts/lib/creator-velocity-worker-slices.mjs';
 import { runNewbornFleetDispatch } from '../scripts/lib/newborn-fleet-dispatch.mjs';
@@ -138,12 +134,11 @@ describe('Phase 1 Track 4: Tombstone Preservation, 404 Badge, Queue Quarantine &
     assert.equal(httpCalls, 0, 'forceRefresh=true must still make 0 HTTP calls for tombstoned pins');
     assert.equal(collectors.masterPinsToSync.length, 0);
 
-    await fetchCampaignTrackedPinsForWorker(mockSql, { workerIndex: 0, workerTotal: 20, workspaceId: 1 });
-    await fetchWatchlistPinsForWorker(mockSql, { workerIndex: 0, workerTotal: 20, workspaceId: 1 });
-    await fetchNewbornInboxPinsForWorker(mockSql, { workerIndex: 0, workerTotal: 20, workspaceId: 1 });
-    assert.equal(mockSql.calls.length, 3);
-    for (const c of mockSql.calls) {
-      assert.match(c.sql, /ump\.pin_status\s*=\s*'live'/i, 'All 3 standalone velocity pools must exclude tombstoned pins');
+    await discoverOrderedDueVelocityPins(mockSql, { mode: 'keyword_sweep', workspaceId: 1 });
+    const poolCalls = mockSql.calls.filter((c) => /FROM (?:campaign_tracked_pins|workspace_watchlist|workspace_newborn_pins|public\.workspace_creator_tracked_pins|competitor_board_pins)\b/i.test(c.sql));
+    assert.equal(poolCalls.length, 5);
+    for (const c of poolCalls) {
+      assert.match(c.sql, /ump\.pin_status\s*=\s*'live'/i, 'All standalone velocity pools must exclude tombstoned pins');
     }
 
     assert.equal(

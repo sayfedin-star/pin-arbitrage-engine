@@ -88,7 +88,11 @@ export function createCookiePoolSession(sqlOrOpts = null, workspaceIdArg = null,
   const maxCumulativeWaitMs = Math.min(DEFAULT_MAX_CUMULATIVE_COOLDOWN_WAIT_MS, pacer.maxCumulativeCooldownWaitMs);
   const cooldownCoordinator = createCooldownWaitCoordinator({ maxCumulativeWaitMs, nowFn: effectiveNowFn, sleepImpl });
 
-  const isExternalBreakerOpen = (now) => Boolean(authCircuitBreaker && (authCircuitBreaker.isOpen?.(now) || authCircuitBreaker.isOpen?.()));
+  const isExternalBreakerOpen = (now) => Boolean(authCircuitBreaker && (
+    typeof authCircuitBreaker.isOpen === 'function'
+      ? authCircuitBreaker.isOpen(now)
+      : (authCircuitBreaker.state === 'OPEN' && (authCircuitBreaker.getRemainingCooldownMs?.(now) ?? 0) > 0)
+  ));
   const recordExternalBreakerTrip = (cidRaw, now) => {
     const cid = Number(cidRaw);
     if (!Number.isInteger(cid) || cid <= 0 || !authCircuitBreaker) return;
@@ -185,7 +189,7 @@ export function createCookiePoolSession(sqlOrOpts = null, workspaceIdArg = null,
       return { switched: false, resetBreaker: false, cookieId: Number.isInteger(cid) ? cid : null };
     }
     const breaker = authCircuitBreaker;
-    const wasOpen = Boolean(isExternalBreakerOpen(now) || breaker?.state === 'OPEN' || breaker?.state === 'HALF_OPEN');
+    const wasOpen = Boolean(isExternalBreakerOpen(now) || breaker?.state === 'HALF_OPEN');
     if (wasOpen && lastActiveCookieId !== null) recordExternalBreakerTrip(lastActiveCookieId, now);
     if ((trippedExternalBreakerUntil.get(slot.id) || 0) > now) return { switched: false, resetBreaker: false, cookieId: slot.id };
     if (wasOpen || Number(breaker?.consecutiveFailures || 0) > 0) breaker?.reset?.();

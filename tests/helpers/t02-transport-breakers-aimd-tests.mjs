@@ -79,7 +79,7 @@ export async function runHostCircuitBreakerIsolationTests() {
 
     // Lower clamp: 1s -> 5_000ms
     detBreaker.trip('HTTP 429', now, '1');
-    assert.equal(detBreaker.getState().state, 'OPEN');
+    assert.equal(detBreaker.getState(now).state, 'OPEN');
     assert.equal(detBreaker.openUntil, now + 5_000);
 
     // Upper clamp: 600s -> 180_000ms
@@ -104,7 +104,7 @@ export async function runHostCircuitBreakerIsolationTests() {
     globalPidgetsCircuitBreaker.reset();
     globalPidgetsCircuitBreaker.recordFailure(429, now, '600');
     assert.deepEqual(
-      [globalPidgetsCircuitBreaker.getState().state, globalPidgetsCircuitBreaker.getState().consecutiveFailures, globalPidgetsCircuitBreaker.openUntil],
+      [globalPidgetsCircuitBreaker.getState(now).state, globalPidgetsCircuitBreaker.getState(now).consecutiveFailures, globalPidgetsCircuitBreaker.openUntil],
       ['OPEN', 1, now + 600_000],
       'Pidgets breaker must trip immediately on 1st 429 honoring 600s Retry-After'
     );

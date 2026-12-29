@@ -191,18 +191,6 @@ class CircuitBreaker {
     return (ts - this.probeStartedAt) < this.probeTimeoutMs;
   }
 
-  /**
-   * Expires an active OPEN cooldown latch so the next caller enters HALF_OPEN probe state
-   * via `canExecute()` without resetting `consecutiveTrips` or trip escalation history.
-   */
-  allowCooldownProbe(now = null) {
-    if (this.state !== 'OPEN') return false;
-    const ts = (typeof now === 'number' && Number.isFinite(now)) ? now : this._now();
-    this.openUntil = this.openUntil > 0 ? Math.min(this.openUntil, ts) : ts;
-    if (this.openedAt !== null) this.activeCooldownMs = Math.max(0, this.openUntil - this.openedAt);
-    return true;
-  }
-
   canExecute(now = null) {
     const ts = (typeof now === 'number' && Number.isFinite(now)) ? now : this._now();
     if (this.state === 'OPEN') {
@@ -294,7 +282,7 @@ class CircuitBreaker {
     );
     const isCountableFailure = Boolean(isRateLimitOrForbidden || isServerOutage || isExplicitReason || isNetworkAbort);
 
-    if (this.state === 'OPEN') {
+    if (this.state === 'OPEN' && ts < this._getOpenDeadline()) {
       const retryAfterMs = this._parseRetryAfterMs(effectiveRetryAfter, ts);
       if (retryAfterMs !== null) {
         this.openUntil = Math.min(ts + this.maxCooldownMs, Math.max(this.openUntil || 0, ts + retryAfterMs));
@@ -317,7 +305,7 @@ class CircuitBreaker {
           : ((isNetworkAbort || error) ? { status: 0, isRateLimit: false } : {})))
     };
 
-    if (this.state === 'HALF_OPEN') {
+    if (this.state === 'HALF_OPEN' || this.state === 'OPEN') {
       this.probeInFlight = false;
       this.probeStartedAt = 0;
       this._activeProbeToken = null;
@@ -359,9 +347,13 @@ class CircuitBreaker {
     return Math.max(0, this._getEffectiveTimeoutMs() - (ts - this.openedAt));
   }
 
-  getState() {
+  getState(now = null) {
+    const ts = (typeof now === 'number' && Number.isFinite(now)) ? now : this._now();
+    const remainingCooldownMs = this.getRemainingCooldownMs(ts);
+    const isOpenNow = this.state === 'OPEN' && remainingCooldownMs > 0;
+    const effectiveState = (this.state === 'OPEN' && !isOpenNow) ? 'HALF_OPEN' : this.state;
     return {
-      name: this.name, host: this.host, state: this.state,
+      name: this.name, host: this.host, state: effectiveState, isOpen: isOpenNow, remainingCooldownMs,
       probeInFlight: this.probeInFlight, probeStartedAt: this.probeStartedAt, probeToken: this._activeProbeToken,
       consecutiveFailures: this.consecutiveFailures, consecutiveTrips: this.consecutiveTrips,
       openedAt: this.openedAt, openUntil: this.openUntil, activeCooldownMs: this._getEffectiveTimeoutMs(),
@@ -382,7 +374,7 @@ export function createPinterestAuthCircuitBreaker(options = {}) {
 export const globalPinterestAuthCircuitBreaker = createPinterestAuthCircuitBreaker();
 
 export const globalPidgetsCircuitBreaker = new CircuitBreaker({
-  name: 'pinterest-pidgets', host: 'pidgets', failureThreshold: 5, baseCooldownMs: 15_000,
+  name: 'pinterest-pidgets', host: 'pidgets', failureThreshold: 5, baseCooldownMs: 600_000,
   maxCooldownMs: 600_000, maxRetryAfterMs: 600_000, immediateTripOn429: true
 });
 

@@ -11,13 +11,9 @@ import {
   fetchPinFromPinterest,
   fetchPinFromPinResource,
   fetchPinHybrid,
-  fetchPinsBatchFromPidgets
+  fetchPinsBatchFromPidgets,
+  globalPinterestCircuitBreaker
 } from '../../src/core/pinterest/index.mjs';
-import {
-  FLEET_PIDGETS_CONCURRENCY,
-  FLEET_PIDGETS_PACE_MIN_MS,
-  FLEET_PIDGETS_PACE_MAX_MS
-} from '../../src/core/pinterest/pin-pidgets-cooldown.mjs';
 import { Semaphore } from '../../src/utils.mjs';
 import {
   parseIntEnv,
@@ -133,12 +129,8 @@ async function inspectPin(pin, kw, options = {}) {
   if (fetchRes?.ok && resolvedHybridPin) {
     detail = resolvedHybridPin;
     pinResourceChecked = Boolean(
-      fetchRes.fastPath === true ||
-      fetchRes.pinResourceChecked === true ||
-      detail.pin_resource_checked === true ||
-      detail._pin_resource_checked === true ||
-      detail._source === 'PinResource' ||
-      detail.source === 'pin_resource_fast_path'
+      fetchRes.fastPath === true || fetchRes.pinResourceChecked === true || detail.pin_resource_checked === true ||
+      detail._pin_resource_checked === true || detail._source === 'PinResource' || detail.source === 'pin_resource_fast_path'
     );
     const hasLinkedInDetail = Boolean(
       detail.has_linked_annotations ||
@@ -156,24 +148,18 @@ async function inspectPin(pin, kw, options = {}) {
           : null;
         if (resourcePin && typeof resourcePin === 'object') {
           pinResourceChecked = true;
-          if (
-            Array.isArray(resourcePin.annotations) &&
-            resourcePin.annotations.length > 0 &&
-            (resourcePin.has_linked_annotations || !Array.isArray(detail.annotations) || detail.annotations.length === 0)
-          ) {
+          const resLinks = Array.isArray(resourcePin.annotations_with_links) ? resourcePin.annotations_with_links : [];
+          if (Array.isArray(resourcePin.annotations) && resourcePin.annotations.length > 0 &&
+            (resourcePin.has_linked_annotations || !Array.isArray(detail.annotations) || detail.annotations.length === 0)) {
             detail = {
               ...detail,
               annotations: resourcePin.annotations,
               tags: resourcePin.tags || detail.tags,
-              annotations_with_links: resourcePin.annotations_with_links || detail.annotations_with_links || [],
-              has_linked_annotations: Boolean(resourcePin.has_linked_annotations || (Array.isArray(resourcePin.annotations_with_links) && resourcePin.annotations_with_links.length > 0))
+              annotations_with_links: resLinks.length > 0 ? resLinks : (detail.annotations_with_links || []),
+              has_linked_annotations: Boolean(resourcePin.has_linked_annotations || resLinks.length > 0)
             };
-          } else if (Array.isArray(resourcePin.annotations_with_links) && resourcePin.annotations_with_links.length > 0) {
-            detail = {
-              ...detail,
-              annotations_with_links: resourcePin.annotations_with_links,
-              has_linked_annotations: true
-            };
+          } else if (resLinks.length > 0) {
+            detail = { ...detail, annotations_with_links: resLinks, has_linked_annotations: true };
           }
         }
       } catch (_) {}
@@ -204,32 +190,18 @@ async function inspectPin(pin, kw, options = {}) {
   if (!detail && !isDead) {
     const outcome = failureOutcome || classifyInspectPinOutcome(fetchRes, fetchError);
     const isCircuitOpen = fetchRes?.circuit_open === true || fetchRes?.circuitOpen === true;
-    if (
-      outcome.isRateLimited ||
-      outcome.isTransient ||
-      fetchRes?.isTransient === true ||
-      isCircuitOpen ||
-      Number(fetchRes?.status) === 403 ||
-      signal?.aborted
-    ) {
+    if (outcome.isRateLimited || outcome.isTransient || fetchRes?.isTransient === true || isCircuitOpen || Number(fetchRes?.status) === 403 || signal?.aborted) {
       options.onTransientError?.({
-        pinId: pin?.pin_id ?? null,
-        status: fetchRes?.status ?? null,
-        rateLimited: Boolean(outcome.isRateLimited || isCircuitOpen)
+        pinId: pin?.pin_id ?? null, status: fetchRes?.status ?? null,
+        rateLimited: Boolean(outcome.isRateLimited || isCircuitOpen), circuitOpen: isCircuitOpen
       });
     }
     return null;
   }
-  return buildInspectedPinRecord(
-    pin,
-    detail,
-    {
-      fetchRes, fetchError, isDead, pinResourceChecked, nonTransientDeepAttempt,
-      nowMs: options.nowMs ?? Date.now(), targetUtcDate: options.targetUtcDate ?? null,
-      pidgetsPin: options.pidgetsPin ?? null
-    },
-    kw
-  );
+  return buildInspectedPinRecord(pin, detail, {
+    fetchRes, fetchError, isDead, pinResourceChecked, nonTransientDeepAttempt,
+    nowMs: options.nowMs ?? Date.now(), targetUtcDate: options.targetUtcDate ?? null, pidgetsPin: options.pidgetsPin ?? null
+  }, kw);
 }
 
 /**
@@ -240,83 +212,81 @@ async function inspectPin(pin, kw, options = {}) {
 export async function inspectPinsConcurrently(pins, kw, label = 'Worker', options = {}) {
   if (!pins || pins.length === 0) {
     if (options.statsOut && typeof options.statsOut === 'object') {
-      options.statsOut.deadlineSkipped = 0;
-      options.statsOut.deadlineHit = false;
-      options.statsOut.pidgetsTransientSkipCount = 0;
-      options.statsOut.deepTransientSkipCount = 0;
-      options.statsOut.sameDayAttemptSkippedCount = 0;
-      options.statsOut.stampedStubCount = 0;
+      Object.assign(options.statsOut, {
+        deadlineSkipped: 0, deadlineHit: false, pidgetsTransientSkipCount: 0,
+        deepTransientSkipCount: 0, sameDayAttemptSkippedCount: 0, stampedStubCount: 0
+      });
+      if ('deferredPinIds' in options.statsOut || 'terminalSkippedCount' in options.statsOut) {
+        Object.assign(options.statsOut, {
+          terminalSkippedCount: 0, pidgetsRateLimited: false, pidgetsWafBlocked: false,
+          pidgetsBreakerOpen: false, deepRateLimited: false, wwwBreakerOpen: false, deferredPinIds: []
+        });
+      }
     }
     return [];
   }
   const sem = new Semaphore(CONCURRENCY);
   const enrichedPins = [];
-  let completedCount = 0;
-  let pidgetsHitCount = 0;
-  let deepFallbackCount = 0;
-  let cacheHitCount = 0;
-  let sameDayAttemptSkippedCount = 0;
-  let stampedStubCount = 0;
-  let deadlineSkippedCount = 0;
+  const deferredPinSet = new Set();
+  let completedCount = 0, pidgetsHitCount = 0, deepFallbackCount = 0, cacheHitCount = 0;
+  let sameDayAttemptSkippedCount = 0, stampedStubCount = 0, deadlineSkippedCount = 0, terminalSkippedCount = 0;
   const total = pins.length;
   const nowMs = options.nowMs ?? Date.now();
-  const deadlineMs = Number.isFinite(Number(options.deadlineMs)) && Number(options.deadlineMs) > 0
-    ? Number(options.deadlineMs)
-    : null;
+  const deadlineMs = Number.isFinite(Number(options.deadlineMs)) && Number(options.deadlineMs) > 0 ? Number(options.deadlineMs) : null;
   const isPastDeadline = () => Boolean(deadlineMs && Date.now() >= deadlineMs);
   const batchPidgetsFn = typeof options.batchPidgetsFn === 'function' ? options.batchPidgetsFn : fetchPinsBatchFromPidgets;
 
   const pinDecisions = pins.map((p) => {
     const guard = evaluateHydrationGuard(p, nowMs, options);
-    return {
-      pin: p, guard,
-      isSplitLanePidgets: isSplitLaneDeepPidgetsCandidate(p, guard),
-      sameDayAttemptSkipped: isSameDayUnhydratableSkip(p, nowMs, options)
-    };
+    return { pin: p, guard, isSplitLanePidgets: isSplitLaneDeepPidgetsCandidate(p, guard), sameDayAttemptSkipped: isSameDayUnhydratableSkip(p, nowMs, options) };
   });
 
   const pidgetsCandidateIds = [];
   for (const { pin, guard, isSplitLanePidgets, sameDayAttemptSkipped } of pinDecisions) {
     const pid = String(pin?.pin_id || '').trim();
-    if (!sameDayAttemptSkipped && (guard.lane === 'pidgets' || isSplitLanePidgets) && /^\d{10,30}$/.test(pid)) {
-      pidgetsCandidateIds.push(pid);
-    }
+    if (!sameDayAttemptSkipped && (guard.lane === 'pidgets' || isSplitLanePidgets) && /^\d{10,30}$/.test(pid)) pidgetsCandidateIds.push(pid);
   }
 
   let pidgetsMap = new Map();
-  let pidgetsTransientSkipCount = 0;
-  let deepTransientSkipCount = 0;
-  const isTestRuntime = process.env.NODE_ENV === 'test' || Boolean(process.env.NODE_TEST_CONTEXT);
-  const useCooldownRecovery = options.pidgetsCooldownRecovery !== undefined
-    ? Boolean(options.pidgetsCooldownRecovery)
-    : !isTestRuntime;
+  let pidgetsTransientSkipCount = 0, deepTransientSkipCount = 0;
+  let pidgetsRateLimited = false, pidgetsWafBlocked = false, deepRateLimited = false;
+  let pidgetsBreakerOpen = Boolean(options.circuitBreaker?.isOpen?.());
+  let wwwBreakerOpen = Boolean(globalPinterestCircuitBreaker.isOpen());
   if (pidgetsCandidateIds.length > 0 && !options.signal?.aborted && !isPastDeadline()) {
     try {
       const batchRes = await batchPidgetsFn(pidgetsCandidateIds, {
-        concurrency: FLEET_PIDGETS_CONCURRENCY,
-        cooldownRecovery: useCooldownRecovery,
-        paceMinMs: options.pidgetsPaceMinMs ?? (isTestRuntime ? 0 : FLEET_PIDGETS_PACE_MIN_MS),
-        paceMaxMs: options.pidgetsPaceMaxMs ?? (isTestRuntime ? 0 : FLEET_PIDGETS_PACE_MAX_MS),
-        ...(options.pidgetsCooldownState ? { cooldownState: options.pidgetsCooldownState } : {}),
         ...(options.signal ? { signal: options.signal } : {}),
-        ...(deadlineMs !== null ? { deadlineMs } : {})
+        ...(deadlineMs !== null ? { deadlineMs } : {}),
+        ...(options.circuitBreaker !== undefined ? { circuitBreaker: options.circuitBreaker } : {})
       });
       if (batchRes instanceof Map) {
         pidgetsMap = batchRes;
         if (batchRes.rateLimited === true) {
+          pidgetsRateLimited = true;
           for (const cid of pidgetsCandidateIds) {
-            if (!pidgetsMap.has(cid)) {
-              pidgetsMap.set(cid, { pin_id: cid, is_missing: false, is_transient_error: true, rate_limited: true });
-            }
+            if (!pidgetsMap.has(cid)) pidgetsMap.set(cid, { pin_id: cid, is_missing: false, is_transient_error: true, rate_limited: true });
+          }
+        }
+        for (const entry of pidgetsMap.values()) {
+          if (entry?.is_transient_error === true) {
+            if (entry.rate_limited === true) pidgetsRateLimited = true;
+            if (Number(entry.status) === 403) pidgetsWafBlocked = true;
           }
         }
       }
+      if (options.circuitBreaker?.isOpen?.()) pidgetsBreakerOpen = true;
     } catch (pErr) {
       // Strict Pidgets purity: NEVER fall through to www.pinterest.com PinResource on Pidgets 429 or batch failure.
       console.warn(`  [!] ${label}: Stage-1 Pidgets 50x pre-pass transient failure (deferring ${pidgetsCandidateIds.length} candidate(s) with 0 PinResource fallback): ${pErr.message}`);
+      const errStatus = Number(pErr?.status) || 0;
+      const errBreakerOpen = pErr?.code === 'CIRCUIT_BREAKER_OPEN' || pErr?.name === 'CircuitBreakerOpenError';
+      const errRateLimited = errStatus === 429 || errBreakerOpen;
+      if (errRateLimited) pidgetsRateLimited = true;
+      if (errStatus === 403) pidgetsWafBlocked = true;
+      if (errBreakerOpen || options.circuitBreaker?.isOpen?.()) pidgetsBreakerOpen = true;
       for (const cid of pidgetsCandidateIds) {
         if (!pidgetsMap.has(cid)) {
-          pidgetsMap.set(cid, { pin_id: cid, is_missing: false, is_transient_error: true, rate_limited: Number(pErr?.status) === 429 || pErr?.code === 'CIRCUIT_BREAKER_OPEN' });
+          pidgetsMap.set(cid, { pin_id: cid, is_missing: false, is_transient_error: true, rate_limited: errRateLimited, status: errStatus });
         }
       }
     }
@@ -325,9 +295,10 @@ export async function inspectPinsConcurrently(pins, kw, label = 'Worker', option
   console.log(`  [*] ${label}: Inspecting ${total} pins (Stage-1 Pidgets candidates: ${pidgetsCandidateIds.length}, Concurrency: ${CONCURRENCY}, Hub Batch: ${BATCH_SIZE})...`);
 
   const pool = pinDecisions.map(({ pin: p, guard, isSplitLanePidgets, sameDayAttemptSkipped }) => sem.run(async () => {
-    if (options.signal?.aborted) return;
+    const pid = String(p?.pin_id || '').trim();
+    if (options.signal?.aborted) { if (pid) deferredPinSet.add(pid); return; }
     try {
-      if (guard.lane === 'deleted') return;
+      if (guard.lane === 'deleted') { terminalSkippedCount++; return; }
       if (sameDayAttemptSkipped) {
         sameDayAttemptSkippedCount++;
         const cachedRec = buildCachedCarryoverRecord(p, kw, {
@@ -355,7 +326,7 @@ export async function inspectPinsConcurrently(pins, kw, label = 'Worker', option
         return;
       }
 
-      const pidgetsPin = (guard.lane === 'pidgets' || isSplitLanePidgets) ? pidgetsMap.get(String(p.pin_id)) : undefined;
+      const pidgetsPin = (guard.lane === 'pidgets' || isSplitLanePidgets) ? pidgetsMap.get(pid) : undefined;
       if (guard.lane === 'pidgets' && canSatisfyPinFromPidgets(p, pidgetsPin, nowMs, options)) {
         pidgetsHitCount++;
         enrichedPins.push(buildPidgetsEnrichedPin(p, pidgetsPin, kw));
@@ -364,33 +335,42 @@ export async function inspectPinsConcurrently(pins, kw, label = 'Worker', option
 
       if (isPastDeadline()) {
         deadlineSkippedCount += 1;
+        if (pid) deferredPinSet.add(pid);
         return;
       }
 
       if (guard.lane === 'pidgets' && pidgetsPin?.is_transient_error === true) {
         pidgetsTransientSkipCount++;
+        if (pidgetsPin.rate_limited === true) pidgetsRateLimited = true;
+        if (Number(pidgetsPin.status) === 403) pidgetsWafBlocked = true;
+        if (pid) deferredPinSet.add(pid);
         return;
       }
 
       deepFallbackCount++;
+      let pinHadDeepTransient = false;
       const enriched = await inspectPin(p, kw, {
         ...options,
         skipGuard: true,
         nowMs,
         ...(isSplitLanePidgets && pidgetsPin ? { pidgetsPin } : {}),
         onTransientError: (info) => {
+          pinHadDeepTransient = true;
           deepTransientSkipCount++;
+          if (info?.rateLimited) deepRateLimited = true;
+          if (info?.circuitOpen) wwwBreakerOpen = true;
           options.onTransientError?.(info);
         }
       });
       if (enriched) {
-        if (enriched.scrape_failed === true && enriched.extra_meta?.hydration_attempted_utc) {
-          stampedStubCount++;
-        }
+        if (enriched.scrape_failed === true && enriched.extra_meta?.hydration_attempted_utc) stampedStubCount++;
         enrichedPins.push(enriched);
+      } else if (pinHadDeepTransient || options.signal?.aborted) {
+        if (pid) deferredPinSet.add(pid);
       }
     } catch (err) {
       console.warn(`    [!] Pin #${p.pin_id} inspect error:`, err.message);
+      if (options.signal?.aborted || isPastDeadline()) { if (pid) deferredPinSet.add(pid); }
     } finally {
       completedCount++;
       if (completedCount % 50 === 0 || completedCount === total) {
@@ -400,13 +380,21 @@ export async function inspectPinsConcurrently(pins, kw, label = 'Worker', option
   }));
 
   await Promise.allSettled(pool);
+  if (globalPinterestCircuitBreaker.isOpen()) wwwBreakerOpen = true;
+  if (options.circuitBreaker?.isOpen?.()) pidgetsBreakerOpen = true;
   if (options.statsOut && typeof options.statsOut === 'object') {
-    options.statsOut.deadlineSkipped = deadlineSkippedCount;
-    options.statsOut.deadlineHit = deadlineSkippedCount > 0;
-    options.statsOut.pidgetsTransientSkipCount = pidgetsTransientSkipCount;
-    options.statsOut.deepTransientSkipCount = deepTransientSkipCount;
-    options.statsOut.sameDayAttemptSkippedCount = sameDayAttemptSkippedCount;
-    options.statsOut.stampedStubCount = stampedStubCount;
+    const orderedDeferred = [];
+    const seenDeferred = new Set();
+    for (const p of pins) {
+      const pid = String(p?.pin_id || '').trim();
+      if (pid && deferredPinSet.has(pid) && !seenDeferred.has(pid)) { seenDeferred.add(pid); orderedDeferred.push(pid); }
+    }
+    Object.assign(options.statsOut, {
+      deadlineSkipped: deadlineSkippedCount, deadlineHit: deadlineSkippedCount > 0,
+      pidgetsTransientSkipCount, deepTransientSkipCount, sameDayAttemptSkippedCount, stampedStubCount,
+      terminalSkippedCount, pidgetsRateLimited, pidgetsWafBlocked, pidgetsBreakerOpen,
+      deepRateLimited, wwwBreakerOpen, deferredPinIds: orderedDeferred
+    });
   }
   return enrichedPins;
 }

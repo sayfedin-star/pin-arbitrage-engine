@@ -11,7 +11,7 @@
 
 import assert from 'node:assert/strict';
 
-export const EXPECTED_V6_BASE_TABLE_COUNT = 45;
+export const EXPECTED_V6_BASE_TABLE_COUNT = 46;
 
 const EXPLAIN_TIMING_OFF_OPTS = 'ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON';
 const VALID_REGCLASS_RE = /^(?:[a-z_][a-z0-9_]*\.)?[a-z_][a-z0-9_]*$/i;

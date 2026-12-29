@@ -20,7 +20,7 @@ import { executeUmpUpsertBatchSql } from '../src/modules/pins/repository-upsert-
 import { applyLiveTombstoneOverrides } from '../src/modules/pins/tombstone.mjs';
 import { handleQuickPeekPinTrack } from '../src/modules/creators/quick-peek-track.mjs';
 import { processCreatorCatalogPin } from '../scripts/lib/creator-velocity-pin-refresh.mjs';
-import { buildPhase1BDuePinPredicateSql, countDueVelocityPins, queryDueVelocityMod20Buckets } from '../scripts/lib/keyword-velocity-due-sql.mjs';
+import { buildPhase1BDuePinPredicateSql, countDueVelocityPins } from '../scripts/lib/keyword-velocity-due-sql.mjs';
 import { flushToUnifiedPostgres } from '../scripts/lib/keyword-velocity-flush.mjs';
 import { buildInspectedPinRecord } from '../scripts/lib/keyword-velocity-inspect-record.mjs';
 import { inspectPinsConcurrently } from '../scripts/lib/keyword-velocity-inspect.mjs';
@@ -270,9 +270,7 @@ describe('232.4 [V-08 + P2 #9] C8 Midnight UTC Rollover Consistency & Flush Conc
     const predAnchored = buildPhase1BDuePinPredicateSql(dueSql, { alias: 'ump', targetUtcDate: '2026-12-25' }).text;
     assert.match(predAnchored, /COALESCE\(ump\.metadata->>'hydration_attempted_utc',\s*''\) >= '2026-12-25'/i);
     await countDueVelocityPins(dueSql, { todayUtcIso: '2026-12-25', velocityKeywordIds: [7] });
-    await queryDueVelocityMod20Buckets(dueSql, { todayUtcIso: '2026-12-25', velocityKeywordIds: [7] });
     assert.match(dueSql.calls[0].sql, /COALESCE\(ump\.metadata->>'hydration_attempted_utc',\s*''\) < \$\d+/i);
-    assert.match(dueSql.calls[1].sql, /COALESCE\(ump\.metadata->>'hydration_attempted_utc',\s*''\) < \$\d+/i);
 
     // 4. P2 #9: flushToUnifiedPostgres strips hydration_attempted_utc from ingestPinsBatch payload so guarded stampHydrationAttemptedUtcTx is sole writer
     const flushSql = createMockSql(() => []);
@@ -400,17 +398,33 @@ describe('232.5 [P2 #1 + Wave 1B C8] Stamped-Stub Telemetry, Distinct Multi-Pass
 
     // Mode A, Mode B, Mode C step summaries: 0 contradictory "Cached: 0 (Same-Day UTC Skip: ...)"
     await withTempSyntheticRepo('pae-232-modes-', { 'a.md': '', 'b.md': '', 'c.md': '' }, async (dir) => {
-      const mkModeSql = (pinId) => createMockSql((q) => {
-        if (/FROM universal_master_pins ump/i.test(q) && /WHERE ump\.pin_id = ANY/i.test(q)) {
-          return [{ pin_id: pinId, save_count: null, is_hydrated: false, metadata: { hydration_attempted_utc: '2026-12-25' } }];
-        }
-        if (/FROM tracked_keywords tk/i.test(q)) return [{ id: 7, keyword: 'oak shelf', category: 'Home' }];
-        if (/FROM keyword_folders WHERE id =/i.test(q)) return [{ id: 14, name: 'Wood', serp_crawl_enabled: false, velocity_tracking_enabled: true, workspace_id: 1 }];
-        if (/FROM keyword_serp_positions ksp/i.test(q) || /WITH scoped_folder_ksp/i.test(q)) {
-          return [{ pin_id: pinId, keyword_id: 7, rank_position: 1, is_displaced: false }];
-        }
-        return [];
-      });
+      const mkModeSql = (pinId) => {
+        let seededRows = [];
+        let seededDone = false;
+        let claimedOnce = false;
+        return createMockSql((q, vals) => {
+          if (/FROM public\.phase1b_work_batches WHERE run_key = \$1 AND batch_no = -1/i.test(q) && /lease_expired/i.test(q)) return seededDone ? [{ status: 'seeded', lease_expired: false }] : [];
+          if (/ON CONFLICT \(run_key, batch_no\) DO UPDATE/i.test(q)) return [{ batch_id: 999, lease_token: vals[5] }];
+          if (/batch_no = -1 AND status = 'seeding'[\s\S]*FOR UPDATE/i.test(q)) return [{ batch_id: 999 }];
+          if (/INSERT INTO public\.phase1b_work_batches[\s\S]*jsonb_to_recordset/i.test(q)) { seededRows = unwrapJson(vals[4]) || []; return []; }
+          if (/SET status = 'seeded'/i.test(q)) { seededDone = true; return []; }
+          if (/UPDATE public\.phase1b_work_batches\s+SET\s+(?:status = '(?:completed|failed)'|pin_ids =|lease_until =)/i.test(q)) return [{ batch_id: 1 }];
+          if (/FOR UPDATE OF wb SKIP LOCKED/i.test(q)) {
+            if (claimedOnce || seededRows.length === 0) return [];
+            claimedOnce = true;
+            return [{ batch_id: 1, run_key: vals[0], batch_no: 0, priority_tier: seededRows[0].priority_tier, pin_ids: seededRows[0].pin_ids, lease_token: vals[2], attempt_count: 1, requeue_count: 0 }];
+          }
+          if (/FROM universal_master_pins ump/i.test(q) && /WHERE ump\.pin_id = ANY/i.test(q)) {
+            return [{ pin_id: pinId, save_count: null, is_hydrated: false, metadata: { hydration_attempted_utc: '2026-12-25' } }];
+          }
+          if (/FROM tracked_keywords tk/i.test(q)) return [{ id: 7, keyword: 'oak shelf', category: 'Home' }];
+          if (/FROM keyword_folders WHERE id =/i.test(q)) return [{ id: 14, name: 'Wood', serp_crawl_enabled: false, velocity_tracking_enabled: true, workspace_id: 1 }];
+          if (/FROM keyword_serp_positions ksp/i.test(q)) {
+            return [{ pin_id: pinId, keyword_id: 7, rank_position: 1, is_displaced: false }];
+          }
+          return [];
+        });
+      };
       const [aPath, bPath, cPath] = [path.join(dir, 'a.md'), path.join(dir, 'b.md'), path.join(dir, 'c.md')];
       await runGlobalKeywordSweepMode({
         sql: mkModeSql('232500000001'),

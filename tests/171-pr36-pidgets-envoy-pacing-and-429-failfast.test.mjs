@@ -114,7 +114,7 @@ describe('171.2 Circuit Breaker — Pidgets Immediate 429 600s Cooldown & Host I
       // 1. Pidgets: 1st 429 trips immediately with consecutiveFailures=1 and full 600s cooldown
       globalPidgetsCircuitBreaker.recordFailure(429, t0, '600');
       assert.deepEqual(
-        [globalPidgetsCircuitBreaker.getState().state, globalPidgetsCircuitBreaker.getState().consecutiveFailures, globalPidgetsCircuitBreaker.openUntil],
+        [globalPidgetsCircuitBreaker.getState(t0).state, globalPidgetsCircuitBreaker.getState(t0).consecutiveFailures, globalPidgetsCircuitBreaker.openUntil],
         ['OPEN', 1, t0 + 600_000]
       );
       assert.equal(globalPidgetsCircuitBreaker.getRemainingCooldownMs(t0 + 10_000), 590_000);
@@ -123,10 +123,10 @@ describe('171.2 Circuit Breaker — Pidgets Immediate 429 600s Cooldown & Host I
       globalPidgetsCircuitBreaker.reset();
       for (let i = 0; i < 4; i++) {
         globalPidgetsCircuitBreaker.recordFailure(i % 2 === 0 ? 503 : null, i % 2 === 0 ? t0 : { now: t0, error: Object.assign(new Error('timed out'), { name: 'TimeoutError' }) });
-        assert.equal(globalPidgetsCircuitBreaker.getState().state, 'CLOSED', `Failure ${i + 1}/5 must stay CLOSED`);
+        assert.equal(globalPidgetsCircuitBreaker.getState(t0).state, 'CLOSED', `Failure ${i + 1}/5 must stay CLOSED`);
       }
       globalPidgetsCircuitBreaker.recordFailure(502, t0);
-      assert.deepEqual([globalPidgetsCircuitBreaker.getState().state, globalPidgetsCircuitBreaker.getState().consecutiveFailures], ['OPEN', 5]);
+      assert.deepEqual([globalPidgetsCircuitBreaker.getState(t0).state, globalPidgetsCircuitBreaker.getState(t0).consecutiveFailures], ['OPEN', 5]);
 
       // 3. Prod jitter on immediateTripOn429 breaker NEVER shrinks below authoritative Retry-After
       const prodPidgetsCb = new BreakerCtor({
@@ -421,7 +421,7 @@ describe('171.5 Full retryAfter Propagation Across All Downstream Pidgets Caller
           return { ok: false, status: 429, retryAfter: 'not-a-number', breakerRecorded: true, data: null };
         }
       });
-      assert.ok(preBadHdr.rateLimited && preBadHdr.retryAfter >= 40 && preBadHdr.retryAfter <= 45, `Expected ~45s fallback, got ${preBadHdr.retryAfter}`);
+      assert.ok(preBadHdr.rateLimited && preBadHdr.retryAfter >= 595 && preBadHdr.retryAfter <= 600, `Expected ~600s fallback, got ${preBadHdr.retryAfter}`);
 
       resetAll();
       const preThrown = await pretriageCandidatesWithPidgets(['930000000022'], {
@@ -475,7 +475,7 @@ describe('171.5 Full retryAfter Propagation Across All Downstream Pidgets Caller
         resetAll();
         await withMockedGlobalFetch(async (u) => (String(u).includes('widgets.pinterest.com') ? new Response('Too Many Requests', { status: 429, headers: { 'x-retry-after': '540' } }) : new Response('<rss><channel></channel></rss>', { status: 200 })), async () => {
           const lpRes = await app.inject({ method: 'GET', url: '/api/creators/chef_preview/latest-pins', headers: wsHeaders });
-          assert.deepEqual([lpRes.statusCode, lpRes.headers['retry-after'], lpRes.headers['x-circuit-breaker'], lpRes.json().retry_after], [429, '540', 'OPEN', 540]);
+          assert.deepEqual([lpRes.statusCode, lpRes.headers['retry-after'], lpRes.headers['x-circuit-breaker'], lpRes.json().retry_after], [429, '600', 'OPEN', 600]);
           assert.equal((await app.inject({ method: 'POST', url: '/api/pins/930000000000/related-pins/hydrate', headers: wsHeaders, payload: {} })).statusCode, 404);
         });
       } finally {

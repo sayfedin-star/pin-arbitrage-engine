@@ -22,7 +22,6 @@ import { buildDailyPulseManifestKey, saveDailyPulseManifestSnapshot } from './ke
 import { dispatchFolderPinPartitionMode, resolvePhase1ACookieAwareCap } from './keyword-fleet-dispatch-folder-queries.mjs';
 import { computePhase1BWorkloadPlan } from './keyword-fleet-dispatch-config.mjs';
 import { countDueVelocityPins, resetDailyPulseScopeResumeBudget } from './keyword-fleet-resume.mjs';
-import { queryDueVelocityMod20Buckets } from './keyword-velocity-due-sql.mjs';
 import {
   clampSerpTopN, parseOptionalWorkspaceId, ensureKeywordRow, resolveStage0ExpansionConfig,
   resolveKeywordCampaignSwitches, fetchActiveSerpKeywords, fetchActiveVelocityKeywords, fetchIntakeBatchKeywordsForDispatch
@@ -354,20 +353,8 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
           payload = EXCLUDED.payload, expires_at = EXCLUDED.expires_at, updated_at = NOW();
       `;
     } else {
-      let shardSalt = null;
-      let dueMod20Buckets = null;
-      if (!enableSerpHarvest && !forceRefresh && matrixTasks.length > 1) {
-        shardSalt = `retry_${manifestKey.slice(-16).replace(/[^a-zA-Z0-9_-]/g, '')}`;
-        dueMod20Buckets = await queryDueVelocityMod20Buckets(sql, {
-          todayUtcIso, workspaceId: manifestPayload.workspaceId, folderId: manifestPayload.folderId,
-          targetKeyword: isSweepAll ? '' : commaKeywords.join(','), intakeBatchId: manifestPayload.intakeBatchId,
-          velocityKeywordIds: manifestPayload.velocityKeywordIds, forceRefresh: false
-        });
-      }
       await saveDailyPulseManifestSnapshot(sql, {
-        key: manifestKey, mode, ...manifestPayload, targetUtcDate: todayUtcIso,
-        ...(shardSalt ? { shardSalt } : {}),
-        ...(Array.isArray(dueMod20Buckets) && dueMod20Buckets.length > 0 ? { dueMod20Buckets } : {})
+        key: manifestKey, mode, ...manifestPayload, targetUtcDate: todayUtcIso
       });
     }
   }

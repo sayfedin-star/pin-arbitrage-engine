@@ -210,7 +210,8 @@ export function buildUnifiedSyncList(candidatePins, enrichedPins, defaultKeyword
       cp.is_displaced === true ||
       hasFolderPositions
     );
-    const resolvedFallbackKwId = hasSerpSignal ? (cp.keyword_id || defaultKeywordId || null) : null;
+    const explicitKeywordId = toPositiveIntOrNull(cp.keyword_id) ?? toPositiveIntOrNull(defaultKeywordId);
+    const resolvedFallbackKwId = explicitKeywordId;
     const baseMethod = cp.creation_method || cp.method || cp.metadata?.creation_method || cp.metadata?.method || 'pinterest_platform';
     const isCached = enriched ? Boolean(enriched.from_hydration_cache) : true;
     const wasLiveScraped = enriched ? Boolean(!enriched.from_hydration_cache && !enriched.scrape_failed) : false;
@@ -236,7 +237,7 @@ export function buildUnifiedSyncList(candidatePins, enrichedPins, defaultKeyword
     const basePin = enriched ? {
       ...enriched,
       is_newborn_inbox_pin: Boolean(cp.is_newborn_inbox_pin || enriched.is_newborn_inbox_pin),
-      keyword_id: hasSerpSignal ? (enriched.keyword_id || resolvedFallbackKwId) : null,
+      keyword_id: hasSerpSignal ? (toPositiveIntOrNull(enriched.keyword_id) ?? resolvedFallbackKwId) : resolvedFallbackKwId,
       rank_position: baseAuthRank,
       guest_rank_position: baseGuestRank,
       last_known_rank: baseLastRank,

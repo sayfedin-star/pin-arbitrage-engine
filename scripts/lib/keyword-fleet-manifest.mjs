@@ -26,15 +26,6 @@ export function buildDailyPulseManifestKey({ mode = 'keyword_sweep', workspaceId
   return `daily-pulse:${String(mode || 'keyword_sweep')}:${scopeTag}:${Date.now()}:${crypto.randomBytes(6).toString('hex')}`.slice(0, 255);
 }
 
-function normalizeMod20BucketList(buckets) {
-  const clean = Array.from(new Set(
-    (Array.isArray(buckets) ? buckets : [])
-      .map((b) => Number(b))
-      .filter((b) => Number.isInteger(b) && b >= 0 && b < 20)
-  )).sort((a, b) => a - b);
-  return clean.length > 0 ? clean : null;
-}
-
 export async function saveDailyPulseManifestSnapshot(sql, {
   key = '',
   mode = 'keyword_sweep',
@@ -44,19 +35,13 @@ export async function saveDailyPulseManifestSnapshot(sql, {
   serpKeywordIds = [],
   velocityKeywordIds = [],
   expansionKeywordIds = [],
-  targetUtcDate = null,
-  shardSalt = null,
-  dueMod20Buckets = null
+  targetUtcDate = null
 } = {}) {
   const cleanKey = String(key || '').trim().slice(0, 255);
   if (typeof sql !== 'function' || !cleanKey) return '';
-  const cleanSalt = typeof shardSalt === 'string' && /^[a-zA-Z0-9_:-]{1,80}$/.test(shardSalt.trim())
-    ? shardSalt.trim()
-    : null;
   const cleanTargetUtcDate = /^\d{4}-\d{2}-\d{2}$/.test(String(targetUtcDate || '').trim())
     ? String(targetUtcDate).trim()
     : null;
-  const cleanBuckets = normalizeMod20BucketList(dueMod20Buckets);
   const payload = {
     version: 1,
     mode: String(mode || 'keyword_sweep'),
@@ -67,8 +52,6 @@ export async function saveDailyPulseManifestSnapshot(sql, {
     velocity_keyword_ids: normalizePositiveIdList(velocityKeywordIds),
     expansion_keyword_ids: normalizePositiveIdList(expansionKeywordIds),
     ...(cleanTargetUtcDate ? { target_utc_date: cleanTargetUtcDate } : {}),
-    ...(cleanSalt ? { shard_salt: cleanSalt } : {}),
-    ...(cleanBuckets ? { due_mod20_buckets: cleanBuckets } : {}),
     transient_deferred_count: 0,
     created_at: new Date().toISOString()
   };
@@ -98,9 +81,6 @@ export async function loadDailyPulseManifestSnapshot(sql, manifestKey = '') {
   const payload = parseJsonObject(rows?.[0]?.payload, { fallback: null });
   if (!payload) return null;
   const rawDeferred = Number(payload.transient_deferred_count);
-  const cleanSalt = typeof payload.shard_salt === 'string' && /^[a-zA-Z0-9_:-]{1,80}$/.test(payload.shard_salt.trim())
-    ? payload.shard_salt.trim()
-    : null;
   const cleanTargetUtcDate = /^\d{4}-\d{2}-\d{2}$/.test(String(payload.target_utc_date || '').trim())
     ? String(payload.target_utc_date).trim()
     : null;
@@ -113,8 +93,6 @@ export async function loadDailyPulseManifestSnapshot(sql, manifestKey = '') {
     velocityKeywordIds: normalizePositiveIdList(payload.velocity_keyword_ids),
     expansionKeywordIds: normalizePositiveIdList(payload.expansion_keyword_ids),
     targetUtcDate: cleanTargetUtcDate,
-    shardSalt: cleanSalt,
-    dueMod20Buckets: normalizeMod20BucketList(payload.due_mod20_buckets),
     softWallClockHit: Boolean(payload.soft_wall_clock_hit === true),
     phase1aSoftWallClockHit: Boolean(payload.phase1a_soft_wall_clock_hit === true),
     transientDeferredCount: Number.isFinite(rawDeferred) && rawDeferred > 0 ? Math.trunc(rawDeferred) : 0

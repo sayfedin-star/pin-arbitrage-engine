@@ -12,7 +12,11 @@ import { withDbRetry } from '../../src/db/client.mjs';
 import { activeVelocityCampaignFilterSql } from '../../src/lib/sql-guards.mjs';
 import { WORKSPACE_OPERATIONAL_DEFAULTS } from '../../src/modules/workspaces/settings-helpers.mjs';
 import { toPositiveIntOrNull } from './fleet-matrix.mjs';
-import { buildPhase1BDuePinPredicateSql } from './keyword-velocity-due-sql.mjs';
+import {
+  buildActiveVelocityWsKeywordExistsSql,
+  buildPhase1BDuePinPredicateSql,
+  normalizeDueTargetTerms
+} from './keyword-velocity-due-sql.mjs';
 
 export function resolvePhase1BForceFlags(options = {}) {
   const rawForce = String(process.env.FORCE_REFRESH ?? '').trim().toLowerCase();
@@ -60,35 +64,27 @@ function hydrateUmpColsSql(hydrateSql) {
 
 function buildChunkSerpKeywordsCteSql(hydrateSql, { skinnyPinIds, cleanWid, cleanFolderId, cleanKwIds, cleanTerms }) {
   const notIgnoredSql = hydrateSql`NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ksp.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)`;
+  const tkJoinSql = cleanTerms.length > 0 ? hydrateSql`JOIN tracked_keywords tk ON tk.id = ksp.keyword_id` : hydrateSql``;
+  const termsFilterSql = cleanTerms.length > 0 ? hydrateSql`AND LOWER(tk.keyword) = ANY(${cleanTerms})` : hydrateSql``;
+  const kwFilterSql = cleanKwIds.length > 0 ? hydrateSql`AND ksp.keyword_id = ANY(${cleanKwIds}::int[])` : hydrateSql``;
   if (cleanFolderId !== null) {
-    const tkJoinSql = cleanTerms.length > 0 ? hydrateSql`JOIN tracked_keywords tk ON tk.id = ksp.keyword_id` : hydrateSql``;
-    const termsFilterSql = cleanTerms.length > 0 ? hydrateSql`AND LOWER(tk.keyword) = ANY(${cleanTerms})` : hydrateSql``;
-    const kwFilterSql = (cleanTerms.length === 0 && cleanKwIds.length > 0) ? hydrateSql`AND ksp.keyword_id = ANY(${cleanKwIds}::int[])` : hydrateSql``;
     return hydrateSql`
       SELECT ksp.pin_id, ARRAY_AGG(DISTINCT ksp.keyword_id ORDER BY ksp.keyword_id ASC) AS keyword_ids
       FROM keyword_serp_positions ksp
-      JOIN keyword_folder_items kfi ON kfi.workspace_id = ksp.workspace_id AND kfi.keyword_id = ksp.keyword_id ${tkJoinSql}
+      JOIN keyword_folder_items kfi ON kfi.workspace_id = ksp.workspace_id AND kfi.keyword_id = ksp.keyword_id
+      JOIN keyword_folders kf ON kf.id = kfi.folder_id AND kf.workspace_id = kfi.workspace_id ${tkJoinSql}
       WHERE ksp.pin_id = ANY(${skinnyPinIds}::text[]) AND kfi.folder_id = ${cleanFolderId}
         AND (${cleanWid}::int IS NULL OR kfi.workspace_id = ${cleanWid}) AND kfi.is_active = TRUE
+        AND ${activeVelocityCampaignFilterSql(hydrateSql, 'kf')}
         ${termsFilterSql} ${kwFilterSql} AND ${notIgnoredSql}
-      GROUP BY ksp.pin_id`;
-  }
-  if (cleanKwIds.length > 0) {
-    return hydrateSql`
-      SELECT ksp.pin_id, ARRAY_AGG(DISTINCT ksp.keyword_id ORDER BY ksp.keyword_id ASC) AS keyword_ids
-      FROM keyword_serp_positions ksp
-      WHERE ksp.pin_id = ANY(${skinnyPinIds}::text[]) AND ksp.keyword_id = ANY(${cleanKwIds}::int[])
-        AND (${cleanWid}::int IS NULL OR ksp.workspace_id = ${cleanWid}) AND ${notIgnoredSql}
       GROUP BY ksp.pin_id`;
   }
   return hydrateSql`
     SELECT ksp.pin_id, ARRAY_AGG(DISTINCT ksp.keyword_id ORDER BY ksp.keyword_id ASC) AS keyword_ids
-    FROM keyword_serp_positions ksp
-    WHERE ksp.pin_id = ANY(${skinnyPinIds}::text[]) AND (${cleanWid}::int IS NULL OR ksp.workspace_id = ${cleanWid}) AND ${notIgnoredSql}
-      AND (EXISTS (SELECT 1 FROM keyword_folder_items kfi JOIN keyword_folders kf ON kf.id = kfi.folder_id AND kf.workspace_id = kfi.workspace_id
-          WHERE kfi.workspace_id = ksp.workspace_id AND kfi.keyword_id = ksp.keyword_id AND kfi.is_active = TRUE AND ${activeVelocityCampaignFilterSql(hydrateSql, 'kf')})
-        OR (EXISTS (SELECT 1 FROM workspace_keywords wk WHERE wk.workspace_id = ksp.workspace_id AND wk.keyword_id = ksp.keyword_id AND wk.is_active = TRUE)
-          AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi_any WHERE kfi_any.workspace_id = ksp.workspace_id AND kfi_any.keyword_id = ksp.keyword_id)))
+    FROM keyword_serp_positions ksp ${tkJoinSql}
+    WHERE ksp.pin_id = ANY(${skinnyPinIds}::text[]) AND (${cleanWid}::int IS NULL OR ksp.workspace_id = ${cleanWid})
+      ${kwFilterSql} ${termsFilterSql} AND ${notIgnoredSql}
+      AND ${buildActiveVelocityWsKeywordExistsSql(hydrateSql, 'ksp')}
     GROUP BY ksp.pin_id`;
 }
 
@@ -107,8 +103,7 @@ export async function hydratePhase1BChunkPins(sql, chunkPins, {
   const cleanFolderId = toPositiveIntOrNull(folderId);
   const cleanKwIds = Array.isArray(keywordIds)
     ? Array.from(new Set(keywordIds.map(toPositiveIntOrNull).filter((n) => n !== null))).sort((a, b) => a - b) : [];
-  const cleanTerms = Array.isArray(targetTerms)
-    ? Array.from(new Set(targetTerms.map((t) => String(t || '').trim().toLowerCase()).filter(Boolean))) : [];
+  const cleanTerms = normalizeDueTargetTerms(targetTerms);
   const retryOpts = { maxRetries: 2, baseDelayMs: 1000, maxDelayMs: 4000, retryOnStatementTimeout: true, signal };
   const rows = await withDbRetry(() => (includeSerpKeywordIds
     ? hydrateSql`

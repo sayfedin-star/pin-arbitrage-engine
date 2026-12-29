@@ -83,6 +83,7 @@ import { runMig014SchemaCleanSlatePg16Tests } from './helpers/mig014-schema-clea
 import { runPr09bRetentionToastReclamationPg16Tests } from './helpers/pr09b-retention-toast-reclamation-pg16-tests.mjs';
 import { runMig015Pr09aAdaptiveCookiePoolPg16Tests } from './helpers/mig015-pr09a-adaptive-cookie-pool-pg16-tests.mjs';
 import { runMig016Pr10JsonbCompactionPg16Tests } from './helpers/mig016-pr10-jsonb-compaction-pg16-tests.mjs';
+import { runMig017Pr13Phase1BWorkBatchesPg16Tests } from './helpers/mig017-pr13-phase1b-work-batches-pg16-tests.mjs';
 
 const DATABASE_URL = String(process.env.DATABASE_URL || '').trim();
 const REQUIRE_PG16 = process.env.PAE_REQUIRE_PG16 === '1';
@@ -360,5 +361,9 @@ describe('PG16 Real-Database Integration (001..014 Canonical Schema & Behavioral
 
   it('proves Migration 016 LZ4 JSONB/TOAST compaction, lossless annotation/taxonomy round-trips & warmed idx_ksdh_ws_pin_date plans', async () => {
     await runMig016Pr10JsonbCompactionPg16Tests(sql);
+  });
+
+  it('proves PR-13 Migration 017 phase1b_work_batches catalog/LZ4/CHECK/FK/CASCADE, 2-connection SKIP LOCKED queue, batch_no=-1 seeding, Class A 24h retention & 0-Sort split-index EXPLAINs', async () => {
+    await runMig017Pr13Phase1BWorkBatchesPg16Tests(sql, DATABASE_URL);
   });
 });

@@ -2,11 +2,16 @@
  * scripts/lib/dag-retired-symbols.mjs
  *
  * Iron Gate G5 (`<= 418 NL`, 0 third-party deps):
- * Declarative Acorn AST retired-symbol guard walking string/template literals
- * (exempting `scripts/migrations/*.sql`, comments/JSDoc, and explicit `allowRegclassCheck` entries).
+ * Declarative Acorn AST retired-symbol guard walking string/template literals AND JS AST
+ * identifier names (`Identifier`, `PrivateIdentifier`, `MethodDefinition`/`Property`/
+ * `PropertyDefinition` keys, `MemberExpression` properties, `ImportSpecifier`/`ExportSpecifier`)
+ * for `kind === 'symbol'` entries (exempting `scripts/migrations/*.sql`, comments/JSDoc,
+ * explicit `allowRegclassCheck` entries, and `DROP INDEX [CONCURRENTLY] IF EXISTS` / `has_idx_*`
+ * hygiene drops strictly inside `scripts/lib/migrate-data-hygiene.mjs` for `kind === 'index'`).
  *
- * Enforces all 32 retired symbols (10 V6-001 tables + 15 PR-08 V6-014 dropped table/columns
- * + 7 PR-12 retired V6-018 table/column & Stage-7 cutoff symbols),
+ * Enforces all 58 retired symbols (10 V6-001 tables + 15 PR-08 V6-014 dropped table/columns
+ * + 7 PR-12 retired V6-018 table/column & Stage-7 cutoff symbols
+ * + 26 PR-13 V6-017 dropped Phase-1B mod20 indexes & legacy Pidgets/mod20 symbols),
  * applying lexical per-scope Acorn AST SQL-context tracking (`sql`/`tx`/`db`/`.noRetry`/`sp`/
  * `reservedConn`, `buildSqlOrFrag`, `execComposedSql`, `sqlFrag`, `fragSqlAdapter`, `shardModSql`,
  * `makeRawSqlFragment`, `.unsafe`, and `postgres.js` dynamic identifier calls) to colliding
@@ -60,8 +65,37 @@ const RETIRED_SYMBOL_REGISTRY = Object.freeze([
   Object.freeze({ symbol: 'parseOvernightTailCutoffUtc', kind: 'symbol', retiredIn: 'PR-12', allowRegclassCheck: false, sqlContextOnly: false }),
   Object.freeze({ symbol: 'evaluateOvernightTailCutoff', kind: 'symbol', retiredIn: 'PR-12', allowRegclassCheck: false, sqlContextOnly: false }),
   Object.freeze({ symbol: 'STAGE7_CUTOFF_REACHED', kind: 'symbol', retiredIn: 'PR-12', allowRegclassCheck: false, sqlContextOnly: false }),
-  Object.freeze({ symbol: 'stage7_cutoff_reached', kind: 'symbol', retiredIn: 'PR-12', allowRegclassCheck: false, sqlContextOnly: false })
+  Object.freeze({ symbol: 'stage7_cutoff_reached', kind: 'symbol', retiredIn: 'PR-12', allowRegclassCheck: false, sqlContextOnly: false }),
+  // PR-13 Migration 017 retired Phase-1B mod20 indexes & legacy Pidgets/mod20 symbols
+  Object.freeze({ symbol: 'idx_ksp_hashtext_mod20', kind: 'index', retiredIn: 'V6-017', allowRegclassCheck: true, sqlContextOnly: false }),
+  Object.freeze({ symbol: 'idx_ctp_active_mod20', kind: 'index', retiredIn: 'V6-017', allowRegclassCheck: true, sqlContextOnly: false }),
+  Object.freeze({ symbol: 'idx_wnp_active_mod20', kind: 'index', retiredIn: 'V6-017', allowRegclassCheck: true, sqlContextOnly: false }),
+  Object.freeze({ symbol: 'idx_ww_pin_active_mod20', kind: 'index', retiredIn: 'V6-017', allowRegclassCheck: true, sqlContextOnly: false }),
+  Object.freeze({ symbol: 'allowCooldownProbe', kind: 'symbol', retiredIn: 'PR-13', allowRegclassCheck: false, sqlContextOnly: false }),
+  Object.freeze({ symbol: 'createFleetPidgetsCooldownState', kind: 'symbol', retiredIn: 'PR-13', allowRegclassCheck: false, sqlContextOnly: false }),
+  Object.freeze({ symbol: 'executeFleetCooldownChunkLoop', kind: 'symbol', retiredIn: 'PR-13', allowRegclassCheck: false, sqlContextOnly: false }),
+  Object.freeze({ symbol: 'queryDueVelocityMod20Buckets', kind: 'symbol', retiredIn: 'PR-13', allowRegclassCheck: false, sqlContextOnly: false }),
+  Object.freeze({ symbol: 'FLEET_PIDGETS_CONCURRENCY', kind: 'symbol', retiredIn: 'PR-13', allowRegclassCheck: false, sqlContextOnly: false }),
+  Object.freeze({ symbol: 'FLEET_PIDGETS_PACE_MIN_MS', kind: 'symbol', retiredIn: 'PR-13', allowRegclassCheck: false, sqlContextOnly: false }),
+  Object.freeze({ symbol: 'FLEET_PIDGETS_PACE_MAX_MS', kind: 'symbol', retiredIn: 'PR-13', allowRegclassCheck: false, sqlContextOnly: false }),
+  Object.freeze({ symbol: 'FLEET_PIDGETS_BACKOFF_SCHEDULE_MS', kind: 'symbol', retiredIn: 'PR-13', allowRegclassCheck: false, sqlContextOnly: false }),
+  Object.freeze({ symbol: 'FLEET_PIDGETS_MAX_COOLDOWN_BUDGET_MS', kind: 'symbol', retiredIn: 'PR-13', allowRegclassCheck: false, sqlContextOnly: false }),
+  Object.freeze({ symbol: 'fetchCampaignTrackedPinsForWorker', kind: 'symbol', retiredIn: 'PR-13', allowRegclassCheck: false, sqlContextOnly: false }),
+  Object.freeze({ symbol: 'fetchWatchlistPinsForWorker', kind: 'symbol', retiredIn: 'PR-13', allowRegclassCheck: false, sqlContextOnly: false }),
+  Object.freeze({ symbol: 'fetchNewbornInboxPinsForWorker', kind: 'symbol', retiredIn: 'PR-13', allowRegclassCheck: false, sqlContextOnly: false }),
+  Object.freeze({ symbol: 'fetchCreatorTrackedPinsForWorker', kind: 'symbol', retiredIn: 'PR-13', allowRegclassCheck: false, sqlContextOnly: false }),
+  Object.freeze({ symbol: 'fetchFullSweepWatchlistBoardPinsForWorker', kind: 'symbol', retiredIn: 'PR-13', allowRegclassCheck: false, sqlContextOnly: false }),
+  Object.freeze({ symbol: 'resolveSteadyFleetPaceMs', kind: 'symbol', retiredIn: 'PR-13', allowRegclassCheck: false, sqlContextOnly: false }),
+  Object.freeze({ symbol: 'resolveFleetCooldownWaitPlan', kind: 'symbol', retiredIn: 'PR-13', allowRegclassCheck: false, sqlContextOnly: false }),
+  Object.freeze({ symbol: 'due_mod20_buckets', kind: 'symbol', retiredIn: 'PR-13', allowRegclassCheck: false, sqlContextOnly: false }),
+  Object.freeze({ symbol: 'dueMod20Buckets', kind: 'symbol', retiredIn: 'PR-13', allowRegclassCheck: false, sqlContextOnly: false }),
+  Object.freeze({ symbol: 'shard_salt', kind: 'symbol', retiredIn: 'PR-13', allowRegclassCheck: false, sqlContextOnly: false }),
+  Object.freeze({ symbol: 'shardSalt', kind: 'symbol', retiredIn: 'PR-13', allowRegclassCheck: false, sqlContextOnly: false }),
+  Object.freeze({ symbol: 'pidgetsCooldownRecovery', kind: 'symbol', retiredIn: 'PR-13', allowRegclassCheck: false, sqlContextOnly: false }),
+  Object.freeze({ symbol: 'pidgetsCooldownState', kind: 'symbol', retiredIn: 'PR-13', allowRegclassCheck: false, sqlContextOnly: false })
 ]);
+
+const MIGRATE_DATA_HYGIENE_REL = 'scripts/lib/migrate-data-hygiene.mjs';
 
 function escapeRegex(str) {
   return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -69,20 +103,34 @@ function escapeRegex(str) {
 
 function compileRetiredRules(registry) {
   const list = Array.isArray(registry) ? registry : RETIRED_SYMBOL_REGISTRY;
+  const symbolRulesByName = new Map();
   const rules = list.map((entry) => {
     const escaped = escapeRegex(entry.symbol);
-    return {
+    const rule = {
       ...entry,
       wordRe: new RegExp(`\\b${escaped}\\b`, 'i'),
       regclassRe: entry.allowRegclassCheck
         ? new RegExp(`\\bto_regclass\\s*\\(\\s*(?:\\\\?['"])(?:public\\.)?${escaped}(?:\\\\?['"])\\s*\\)`, 'gi')
+        : null,
+      dropIndexRe: entry.kind === 'index'
+        ? new RegExp(`\\bDROP\\s+INDEX\\s+(?:CONCURRENTLY\\s+)?IF\\s+EXISTS\\s+(?:public\\.)?${escaped}\\b`, 'gi')
+        : null,
+      hygieneAliasRe: entry.kind === 'index'
+        ? new RegExp(`\\bhas_(?:idx_)?${escaped}\\b`, 'gi')
+        : null,
+      exactIndexLabelRe: entry.kind === 'index'
+        ? new RegExp(`^\\s*(?:public\\.)?${escaped}\\s*$`, 'i')
         : null
     };
+    if (rule.kind === 'symbol' && rule.sqlContextOnly !== true) {
+      symbolRulesByName.set(rule.symbol, rule);
+    }
+    return rule;
   });
   const anySymbolRe = list.length > 0
     ? new RegExp(`\\b(?:${list.map((e) => escapeRegex(e.symbol)).join('|')})\\b`, 'i')
     : null;
-  return { rules, anySymbolRe };
+  return { rules, anySymbolRe, symbolRulesByName };
 }
 
 const DEFAULT_COMPILED = compileRetiredRules(RETIRED_SYMBOL_REGISTRY);
@@ -102,10 +150,25 @@ function inspectFileRetiredSymbols(ast, code, relPath, compiled = DEFAULT_COMPIL
   const rel = String(relPath || '<memory>').replace(/\\/g, '/');
   if (rel.startsWith('scripts/migrations/')) return [];
 
-  const { rules, anySymbolRe } = compiled;
+  const { rules, anySymbolRe, symbolRulesByName } = compiled;
   const { rootScope, scopeByNode } = buildLexicalSqlContext(ast);
   const violations = [];
   const seen = new Set();
+
+  const recordViolation = (rule, node) => {
+    const line = node?.loc?.start?.line || lineAtOffset(code, node?.start);
+    const msg = `${rel}:${line} (retired ${rule.kind || 'symbol'} "${rule.symbol}")`;
+    if (!seen.has(msg)) {
+      seen.add(msg);
+      violations.push(msg);
+    }
+  };
+
+  const checkIdentifierName = (name, node) => {
+    if (typeof name !== 'string' || name.length === 0 || !symbolRulesByName?.size) return;
+    const rule = symbolRulesByName.get(name);
+    if (rule) recordViolation(rule, node);
+  };
 
   const checkText = (rawText, node, inSqlContext) => {
     if (typeof rawText !== 'string' || rawText.length === 0) return;
@@ -114,14 +177,14 @@ function inspectFileRetiredSymbols(ast, code, relPath, compiled = DEFAULT_COMPIL
       const rule = rules[i];
       if (rule.sqlContextOnly === true && !inSqlContext) continue;
       if (!rule.wordRe.test(rawText)) continue;
-      const sanitized = rule.regclassRe ? rawText.replace(rule.regclassRe, '') : rawText;
-      if (!rule.wordRe.test(sanitized)) continue;
-      const line = node.loc?.start?.line || lineAtOffset(code, node.start);
-      const msg = `${rel}:${line} (retired ${rule.kind || 'symbol'} "${rule.symbol}")`;
-      if (!seen.has(msg)) {
-        seen.add(msg);
-        violations.push(msg);
+      let sanitized = rule.regclassRe ? rawText.replace(rule.regclassRe, '') : rawText;
+      if (rel === MIGRATE_DATA_HYGIENE_REL && rule.kind === 'index') {
+        if (rule.dropIndexRe) sanitized = sanitized.replace(rule.dropIndexRe, '');
+        if (rule.hygieneAliasRe) sanitized = sanitized.replace(rule.hygieneAliasRe, '');
+        if (!inSqlContext && rule.exactIndexLabelRe && rule.exactIndexLabelRe.test(sanitized)) sanitized = '';
       }
+      if (!rule.wordRe.test(sanitized)) continue;
+      recordViolation(rule, node);
     }
   };
 
@@ -133,6 +196,10 @@ function inspectFileRetiredSymbols(ast, code, relPath, compiled = DEFAULT_COMPIL
   const walk = (node, parent, curScope, inSqlContext, inRawSqlArg) => {
     if (!node || typeof node !== 'object') return;
     const scope = scopeByNode.get(node) || curScope;
+
+    if (node.type === 'Identifier' || node.type === 'PrivateIdentifier') {
+      checkIdentifierName(node.name, node);
+    }
 
     if (node.type === 'Literal' && typeof node.value === 'string') {
       checkText(node.value, node, inSqlContext);

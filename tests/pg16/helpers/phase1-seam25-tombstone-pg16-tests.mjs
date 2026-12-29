@@ -27,11 +27,7 @@ import { recheckPinAnnotationsZeroCookie } from '../../../src/modules/pins/annot
 import { listWatchlist } from '../../../src/modules/workspaces/watchlist-queries.mjs';
 import { enrichCandidatesWithPinMetrics } from '../../../scripts/lib/cluster-intel-enrichment.mjs';
 import { buildCreatorPhase2FreshnessClause } from '../../../scripts/lib/creator-velocity-velocity.mjs';
-import {
-  fetchCampaignTrackedPinsForWorker,
-  fetchWatchlistPinsForWorker,
-  fetchNewbornInboxPinsForWorker
-} from '../../../scripts/lib/keyword-velocity-pools.mjs';
+import { discoverOrderedDueVelocityPins } from '../../../scripts/lib/phase1b-due-pins-sql.mjs';
 
 const ROLLBACK_SENTINEL = new Error('__pg16_phase1_seam25_rollback__');
 
@@ -318,12 +314,8 @@ export async function runPhase1Seam25TombstonePg16Tests(sql) {
     `;
     assert.deepEqual(forcedCreatorRows.map((r) => r.pin_id), [livePin], 'S2-5: Creator Phase 2 forceRefresh=true must still exclude tombstones');
 
-    const pool1 = await fetchCampaignTrackedPinsForWorker(tx, { workerIndex: 0, workerTotal: 1, workspaceId: ws.id });
-    const pool2 = await fetchWatchlistPinsForWorker(tx, { workerIndex: 0, workerTotal: 1, workspaceId: ws.id });
-    const pool3 = await fetchNewbornInboxPinsForWorker(tx, { workerIndex: 0, workerTotal: 1, workspaceId: ws.id });
-    assert.deepEqual(pool1.map((r) => r.pin_id), [livePin], 'S2-5: campaign pool excludes tombstones');
-    assert.deepEqual(pool2.map((r) => r.pin_id), [livePin], 'S2-5: watchlist pool excludes tombstones');
-    assert.deepEqual(pool3.map((r) => r.pin_id), [livePin], 'S2-5: newborn pool excludes tombstones');
+    const duePins = await discoverOrderedDueVelocityPins(tx, { mode: 'keyword_sweep', workspaceId: ws.id });
+    assert.deepEqual(duePins.map((r) => r.pin_id), [livePin], 'S2-5: discoverOrderedDueVelocityPins excludes tombstones across all standalone pools');
   });
 
   // 4. S2-7 & S5-1..S5-2: Sole-owner non-full_sweep creator guard, annotations-recheck 404 & real PG16 fatal error propagation

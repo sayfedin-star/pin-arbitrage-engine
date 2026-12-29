@@ -7,7 +7,7 @@
  * - 217.3 [P1-1] Pin Dossier Hero KPI Ribbon Staleness Parity (Preserving Historical Ledger Rows & Hydration Baselines)
  * - 217.4 [P1-2] Zero Residual `updated_at` Spoofs of `last_scraped_at` (Dossier Master Record & Pulse `active_pins_24h`)
  * - 217.5 [P1-3] Unified Stage-0 / Worker Due-Pin Predicate (`annotationSatisfiedSql` + `target_utc_date` Rollover Anchor)
- * - 217.6 [P1-4] + [P2-1] Shard-Scoped Multi-Batch Cooldown Exhaustion (0 Breaker-Reset Thrashing) & Forensic 429 Logs
+ * - 217.6 [P1-4] + [P2-1] Shard-Scoped Multi-Batch 600s Fail-Fast (0 Sleeps, 0 Breaker-Reset Thrashing) & Forensic 429 Logs
  */
 
 import { describe, it } from 'node:test';
@@ -21,9 +21,9 @@ import {
 } from '../scripts/lib/keyword-fleet-resume.mjs';
 import {
   buildPhase1BDuePinPredicateSql,
-  countDueVelocityPins,
-  queryDueVelocityMod20Buckets
+  countDueVelocityPins
 } from '../scripts/lib/keyword-velocity-due-sql.mjs';
+import { discoverOrderedDueVelocityPins } from '../scripts/lib/phase1b-due-pins-sql.mjs';
 import { runOvernightPreflight } from '../scripts/overnight-preflight.mjs';
 import { inspectAndFlushVelocitySlice } from '../scripts/lib/keyword-velocity-phase1b.mjs';
 import { runGlobalKeywordSweepMode } from '../scripts/lib/keyword-velocity-mode-a.mjs';
@@ -31,10 +31,6 @@ import { queryPruneFolderPinCandidates } from '../src/modules/keywords/folders-p
 import { buildUnifiedDossier } from '../src/modules/pins/dossier-builder.mjs';
 import { buildPulseKpiCtesSql } from '../src/modules/pulse/pulse-radar-window-sql.mjs';
 import { globalPidgetsCircuitBreaker } from '../src/lib/circuit-breaker.mjs';
-import {
-  createFleetPidgetsCooldownState,
-  FLEET_PIDGETS_MAX_COOLDOWN_BUDGET_MS
-} from '../src/core/pinterest/pin-pidgets-cooldown.mjs';
 import { fetchPinsBatchFromPidgets } from '../src/core/pinterest/pin-pidgets.mjs';
 import { PAE_SHELL_TEXT } from '../src/ui/shell-asset.mjs';
 import { getClientJsAsset } from '../src/ui/client-assets.mjs';
@@ -108,7 +104,6 @@ describe('217.1 [P0-1] Manual Phase-1B Catch-Up 20-Shard Scaling & Clean Same-Da
       }
       if (/FROM tracked_keywords tk/i.test(q)) return kws721;
       if (/AS remaining/i.test(q)) return [{ remaining: 2735 }];
-      if (/AS mod20_bucket/i.test(q)) return Array.from({ length: 20 }, (_, b) => ({ mod20_bucket: b }));
       return [];
     });
 
@@ -116,7 +111,7 @@ describe('217.1 [P0-1] Manual Phase-1B Catch-Up 20-Shard Scaling & Clean Same-Da
       sql: makeCatchupSql(),
       env: { WORKSPACE_ID: 'all', ENABLE_SERP_HARVEST: 'false', TRIGGER_SOURCE: 'manual' }
     });
-    assert.deepEqual([manualCatchup.phase1aTaskCount, manualCatchup.phase1bTaskCount, manualCatchup.laneBudget.maxShards], [0, 20, 20]);
+    assert.deepEqual([manualCatchup.phase1aTaskCount, manualCatchup.phase1bTaskCount, manualCatchup.laneBudget.maxShards], [0, 19, 20]);
     assert.deepEqual([resumeRow.resume_count, resumeRow.resume_count_by_scope['wall:global'], resumeRow.last_remaining_due], [0, undefined, undefined]);
 
     // 3. Active overnight collision STILL caps manual Phase-1B-only sweep to <= 4 shards
@@ -137,7 +132,7 @@ describe('217.1 [P0-1] Manual Phase-1B Catch-Up 20-Shard Scaling & Clean Same-Da
       sql: makeCatchupSql(),
       env: { WORKSPACE_ID: 'all', ENABLE_SERP_HARVEST: 'false', TRIGGER_SOURCE: 'self_resume' }
     });
-    assert.deepEqual([selfResumeDisp.phase1bTaskCount, resumeRow.resume_count, resumeRow.resume_count_by_scope['wall:global']], [20, 1, 1]);
+    assert.deepEqual([selfResumeDisp.phase1bTaskCount, resumeRow.resume_count, resumeRow.resume_count_by_scope['wall:global']], [19, 1, 1]);
 
     // 5. POST /api/keywords/dispatch-workflow forwards trigger_source='self_resume' for machine daily_pulse_self_resume callbacks
     const ghDispatches = [];
@@ -299,15 +294,21 @@ describe('217.4 [P1-2] Zero Residual updated_at Spoofs of last_scraped_at', () =
 });
 
 describe('217.5 [P1-3] Unified Stage-0 & Worker Due-Pin Predicate + target_utc_date Rollover Anchor', () => {
-  it('shares annotationSatisfiedSql across countDueVelocityPins, queryDueVelocityMod20Buckets, and workers with target_utc_date anchor', async () => {
+  it('shares annotationSatisfiedSql across countDueVelocityPins, discoverOrderedDueVelocityPins, and dynamic queue workers with target_utc_date anchor', async () => {
     const dueSql = createMockSql(() => [{ remaining: 3 }]);
     await countDueVelocityPins(dueSql, { todayUtcIso: '2026-12-25', velocityKeywordIds: [1], emptyAnnotationRetryEnabled: true, emptyAnnotationRetryDays: 7 });
-    await queryDueVelocityMod20Buckets(dueSql, { todayUtcIso: '2026-12-25', velocityKeywordIds: [1], emptyAnnotationRetryEnabled: true, emptyAnnotationRetryDays: 7 });
-    for (const call of dueSql.calls) {
-      assert.match(call.sql, /OR NOT \(COALESCE\(jsonb_typeof\(ump\.visual_annotations\) = 'array'/i);
-      assert.match(call.sql, /deep_dna_checked_at[\s\S]*INTERVAL '7 days'/i);
-      assert.match(call.sql, /\(ump\.is_hydrated = TRUE AND ump\.save_count IS NOT NULL\)\s+OR\s+COALESCE\(ump\.metadata->>'hydration_attempted_utc',\s*''\)\s*<\s*\$\d+/i);
-    }
+    assert.match(dueSql.calls[0].sql, /OR NOT \(COALESCE\(jsonb_typeof\(ump\.visual_annotations\) = 'array'/i);
+    assert.match(dueSql.calls[0].sql, /deep_dna_checked_at[\s\S]*INTERVAL '7 days'/i);
+    assert.match(dueSql.calls[0].sql, /\(ump\.is_hydrated = TRUE AND ump\.save_count IS NOT NULL\)\s+OR\s+COALESCE\(ump\.metadata->>'hydration_attempted_utc',\s*''\)\s*<\s*\$\d+/i);
+
+    const discSql = createMockSql(() => []);
+    await discoverOrderedDueVelocityPins(discSql, {
+      mode: 'keyword_sweep', scopedKeywordIds: [1], includeStandalonePools: false,
+      targetUtcDate: '2026-12-25', emptyAnnotationRetryEnabled: true, emptyAnnotationRetryDays: 7
+    });
+    assert.match(discSql.calls[0].sql, /'2026-12-25'::date/i);
+    assert.match(discSql.calls[0].sql, /COALESCE\(ump\.metadata->>'hydration_attempted_utc',\s*''\) >= '2026-12-25'/i);
+    assert.match(discSql.calls[0].sql, /deep_dna_checked_at[\s\S]*INTERVAL '7 days'/i);
 
     const anchoredPred = buildPhase1BDuePinPredicateSql(dueSql, { alias: 'ump', targetUtcDate: '2026-12-25' }).text;
     assert.match(anchoredPred, /\(ump\.last_scraped_at AT TIME ZONE 'UTC'\)::date >= '2026-12-25'::date/i);
@@ -319,16 +320,16 @@ describe('217.5 [P1-3] Unified Stage-0 & Worker Due-Pin Predicate + target_utc_d
       cfg: {
         fleetPhase: 'phase1b', workerIndex: 0, workerTotal: 2, compactMatrix: true,
         rawTargetKeyword: 'all', targetKeyword: '', workspaceIdInput: 1, enableSerpHarvest: false,
-        maxCatalogInspect: 0, targetUtcDate: '2026-12-25', shardSalt: 'retry_abc123', dueMod20Buckets: [7]
+        maxCatalogInspect: 0, targetUtcDate: '2026-12-25'
       }
     });
     const serpQuery = workerSql.calls.find((c) => /FROM keyword_serp_positions ksp/i.test(c.sql));
-    assert.ok(serpQuery && /'2026-12-25'::date/i.test(serpQuery.sql), 'Mode A worker must anchor due predicate to manifest target_utc_date');
+    assert.ok(serpQuery && /'2026-12-25'::date/i.test(serpQuery.sql), 'Mode A dynamic queue worker must anchor due predicate to manifest target_utc_date');
   });
 });
 
-describe('217.6 [P1-4] + [P2-1] Shard-Scoped Multi-Batch Cooldown Exhaustion & Forensic 429 Header Logging', () => {
-  it('enforces one shared 180s cooldown budget across 3 streaming batches with 0 breaker-reset thrashing and logs allowlisted 429 headers only', async () => {
+describe('217.6 [P1-4] + [P2-1] Shard-Scoped Multi-Batch 600s Fail-Fast & Forensic 429 Header Logging', () => {
+  it('fails fast across 3 streaming batches with 1 fetch, 0 sleeps, immediate OPEN breaker (600s) and allowlisted 429 header logs only', async () => {
     globalPidgetsCircuitBreaker.reset();
     const origReset = globalPidgetsCircuitBreaker.reset.bind(globalPidgetsCircuitBreaker);
     const origWarn = console.warn;
@@ -345,25 +346,22 @@ describe('217.6 [P1-4] + [P2-1] Shard-Scoped Multi-Batch Cooldown Exhaustion & F
 
     try {
       const pins750 = Array.from({ length: 750 }, (_, i) => makeCompletePin(String(930000000000 + i)));
-      const sharedCooldownState = createFleetPidgetsCooldownState({ maxCooldownBudgetMs: FLEET_PIDGETS_MAX_COOLDOWN_BUDGET_MS });
       const res = await inspectAndFlushVelocitySlice({
         sql: null,
         pins: pins750,
         context: { id: 1 },
-        sliceLabel: 'ShardCooldownTest',
+        sliceLabel: 'ShardFailFastTest',
         streamBatchSize: 250,
         retryConfig: { emptyAnnotationRetryEnabled: true, emptyAnnotationRetryDays: 7 },
         inspectOptions: {
           nowMs: Date.parse('2026-12-25T10:00:00Z'),
           skipJitter: true,
-          pidgetsCooldownRecovery: true,
-          pidgetsPaceMinMs: 0,
-          pidgetsPaceMaxMs: 0,
-          pidgetsCooldownState: sharedCooldownState,
           batchPidgetsFn: (ids, opts) => fetchPinsBatchFromPidgets(ids, {
             ...opts,
+            concurrency: 1,
             randomFn: () => 0,
-            cooldownSleepFn: async (ms) => { sleepCalls.push(ms); },
+            sleepFn: async (ms) => { sleepCalls.push(ms); },
+            retrySleepFn: async (ms) => { sleepCalls.push(ms); },
             circuitBreaker: globalPidgetsCircuitBreaker,
             fetchImpl: async () => {
               fetchCalls += 1;
@@ -381,14 +379,12 @@ describe('217.6 [P1-4] + [P2-1] Shard-Scoped Multi-Batch Cooldown Exhaustion & F
         }
       });
 
-      const totalSleepMs = sleepCalls.reduce((a, b) => a + b, 0);
-      assert.deepEqual(sleepCalls, [15_000, 30_000, 60_000], 'Batch 1 sleeps 15s+30s+60s=105s then exhausts (120s > 75s left); Batches 2 & 3 do 0 sleeps');
-      assert.ok(totalSleepMs <= FLEET_PIDGETS_MAX_COOLDOWN_BUDGET_MS);
-      assert.equal(fetchCalls, 4, 'Only 4 fetches across all 3 streaming batches (1 initial + 3 probes in Batch 1; 0 in Batches 2 & 3)');
-      assert.equal(breakerResets, 0, 'Cooldown probes use allowCooldownProbe() with 0 destructive breaker resets');
-      assert.equal(globalPidgetsCircuitBreaker.getState().consecutiveTrips, 4, 'consecutiveTrips must escalate across initial 429 + 3 failed probes');
-      assert.equal(globalPidgetsCircuitBreaker.isOpen(), true, 'Exhausted shard must leave pidgets circuit breaker OPEN');
-      assert.equal(sharedCooldownState.exhausted, true);
+      assert.deepEqual(sleepCalls, [], '600s fail-fast must execute 0 probe sleeps across all 3 streaming batches');
+      assert.equal(fetchCalls, 1, 'Only 1 fetch on first 429 across all 3 streaming batches');
+      assert.equal(breakerResets, 0, 'Must perform 0 destructive breaker resets');
+      assert.equal(globalPidgetsCircuitBreaker.getState().consecutiveTrips, 1);
+      assert.equal(globalPidgetsCircuitBreaker.isOpen(), true, 'First 429 must leave pidgets circuit breaker OPEN');
+      assert.ok(globalPidgetsCircuitBreaker.getRemainingCooldownMs() > 590_000, 'Breaker must stay OPEN for ~600s');
       assert.equal(res.transientDeferredCount, 750, 'All 750 pins across all 3 batches must be cleanly deferred');
 
       // [P2-1] Sanitized forensic 429 header logging with zero set-cookie leakage

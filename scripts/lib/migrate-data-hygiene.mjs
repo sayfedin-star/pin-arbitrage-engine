@@ -2,19 +2,20 @@
  * scripts/lib/migrate-data-hygiene.mjs
  *
  * Idempotent post-migration data-hygiene pass executed inside `scripts/migrate.mjs`
- * under `MIGRATION_ADVISORY_LOCK_ID` for canonical V6 databases (`< 120 LOC`, 0 SCCs):
+ * under `MIGRATION_ADVISORY_LOCK_ID` for canonical V6 databases (`<= 418 NL`, 0 SCCs):
  *  1. Strips all 25 `FORBIDDEN_UMP_METADATA_KEYS` (including legacy `root_pin_id`)
  *     from `public.workspace_newborn_pins.metadata` (strictly 0-row no-op once clean).
  *  2. Bumps `dirty_version` on synced `public.folder_summary_stats` rows
  *     (`WHERE synced_version >= dirty_version`, 100% PG16 HOT PK update) so deploys
  *     never serve stale pre-deploy materialized header counters and immediate repeat
  *     runs are 0-row no-ops.
- *  3. Drops ONLY the 3 verified dead `mod20` indexes (`public.idx_cgn_seed_mod20`,
- *     `public.idx_cgn_candidate_mod20`, `public.idx_cpgs_queued_mod20`) non-blockingly via
- *     `DROP INDEX CONCURRENTLY IF EXISTS` (outside any transaction, `SHARE UPDATE EXCLUSIVE`)
- *     when called on a top-level pool/connection, falling back to non-concurrent `DROP INDEX`
- *     only inside an active transaction (`0` DDL on repeat runs; strictly preserves live
- *     `public.idx_ctp_active_mod20`).
+ *  3. Drops ONLY the 7 verified dead/obsolete `mod20` indexes (3 PR-42 dead graph
+ *     indexes + 4 PR-13 obsolete Phase-1B `% 20` indexes; preserving
+ *     `public.idx_cbp_hashtext_mod20` and `public.idx_wctp_active_mod20` intact)
+ *     non-blockingly via `DROP INDEX CONCURRENTLY IF EXISTS` (outside any transaction,
+ *     `SHARE UPDATE EXCLUSIVE`, 1 table at a time) when called on a top-level
+ *     pool/connection, falling back to non-concurrent `DROP INDEX` only inside an
+ *     active transaction (`0` DDL on repeat runs).
  */
 
 import { FORBIDDEN_UMP_METADATA_KEYS } from '../../src/domain/pin-intelligence-meta.mjs';
@@ -35,6 +36,26 @@ const DEAD_MOD20_INDEX_DROPS = Object.freeze([
     col: 'has_idx_cpgs_queued_mod20', name: 'public.idx_cpgs_queued_mod20',
     dropConcurrent: (db) => db`DROP INDEX CONCURRENTLY IF EXISTS public.idx_cpgs_queued_mod20;`,
     dropTx: (db) => db`DROP INDEX IF EXISTS public.idx_cpgs_queued_mod20;`
+  },
+  {
+    col: 'has_idx_ksp_hashtext_mod20', name: 'public.idx_ksp_hashtext_mod20',
+    dropConcurrent: (db) => db`DROP INDEX CONCURRENTLY IF EXISTS public.idx_ksp_hashtext_mod20;`,
+    dropTx: (db) => db`DROP INDEX IF EXISTS public.idx_ksp_hashtext_mod20;`
+  },
+  {
+    col: 'has_idx_ctp_active_mod20', name: 'public.idx_ctp_active_mod20',
+    dropConcurrent: (db) => db`DROP INDEX CONCURRENTLY IF EXISTS public.idx_ctp_active_mod20;`,
+    dropTx: (db) => db`DROP INDEX IF EXISTS public.idx_ctp_active_mod20;`
+  },
+  {
+    col: 'has_idx_wnp_active_mod20', name: 'public.idx_wnp_active_mod20',
+    dropConcurrent: (db) => db`DROP INDEX CONCURRENTLY IF EXISTS public.idx_wnp_active_mod20;`,
+    dropTx: (db) => db`DROP INDEX IF EXISTS public.idx_wnp_active_mod20;`
+  },
+  {
+    col: 'has_idx_ww_pin_active_mod20', name: 'public.idx_ww_pin_active_mod20',
+    dropConcurrent: (db) => db`DROP INDEX CONCURRENTLY IF EXISTS public.idx_ww_pin_active_mod20;`,
+    dropTx: (db) => db`DROP INDEX IF EXISTS public.idx_ww_pin_active_mod20;`
   }
 ]);
 
@@ -59,7 +80,11 @@ export async function runPostMigrationDataHygiene(sql) {
       to_regclass('public.folder_summary_stats') IS NOT NULL AS has_fss,
       to_regclass('public.idx_cgn_seed_mod20') IS NOT NULL AS has_idx_cgn_seed_mod20,
       to_regclass('public.idx_cgn_candidate_mod20') IS NOT NULL AS has_idx_cgn_candidate_mod20,
-      to_regclass('public.idx_cpgs_queued_mod20') IS NOT NULL AS has_idx_cpgs_queued_mod20;
+      to_regclass('public.idx_cpgs_queued_mod20') IS NOT NULL AS has_idx_cpgs_queued_mod20,
+      to_regclass('public.idx_ksp_hashtext_mod20') IS NOT NULL AS has_idx_ksp_hashtext_mod20,
+      to_regclass('public.idx_ctp_active_mod20') IS NOT NULL AS has_idx_ctp_active_mod20,
+      to_regclass('public.idx_wnp_active_mod20') IS NOT NULL AS has_idx_wnp_active_mod20,
+      to_regclass('public.idx_ww_pin_active_mod20') IS NOT NULL AS has_idx_ww_pin_active_mod20;
   `;
   const probe = Array.isArray(probeRows) ? probeRows[0] : null;
   const deadDropsToRun = probe
