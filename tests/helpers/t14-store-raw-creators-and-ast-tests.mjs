@@ -35,7 +35,6 @@ import {
 } from './t14-targets-and-immunity-tests.mjs';
 
 export async function runPhase4A10CreatorsAndFoldersStoreRawTests() {
-  let storedSeed = null;
   let storedBoard = {
     id: 901,
     competitor_id: 201,
@@ -69,25 +68,6 @@ export async function runPhase4A10CreatorsAndFoldersStoreRawTests() {
     }
     if (/FROM competitor_board_pins cbp[\s\S]*JOIN universal_master_pins ump/i.test(q)) {
       return [{ pin_id: '980000000555', title: DBL, image_url: 'https://i.pinimg.com/736x/x.jpg', board_name: DBL, save_count: 100 }];
-    }
-    if (/INSERT INTO competitor_seed_pins/i.test(q)) {
-      const recs = unwrapJsonb(vals[0]);
-      const rec = Array.isArray(recs) ? recs[0] : recs;
-      storedSeed = {
-        id: 501,
-        competitor_id: 201,
-        pin_id: String(rec.pin_id),
-        title: rec.title,
-        image_url: rec.image_url,
-        board_name: rec.board_name,
-        is_active: true,
-        harvest_count: 0,
-        created_at: new Date().toISOString()
-      };
-      return [{ pin_id: storedSeed.pin_id }];
-    }
-    if (/FROM competitor_seed_pins/i.test(q)) {
-      return storedSeed ? [structuredClone(storedSeed)] : [];
     }
     if (/INSERT INTO competitor_boards/i.test(q)) {
       const meta = unwrapJsonb(vals[8]);

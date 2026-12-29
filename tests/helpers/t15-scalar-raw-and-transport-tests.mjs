@@ -155,11 +155,6 @@ export async function runPhase4A11StoreRawAndDecodeTests() {
       for (const e of (Array.isArray(chunk) ? chunk : [])) persistedEdges.push(e);
       return [];
     }
-    if (/FROM competitor_seed_pins csp[\s\S]*INNER JOIN candidate_graph_nodes/i.test(q)) {
-      if (/SELECT\s+COUNT\(\*\)/i.test(q)) return [{ total: persistedEdges.length }];
-      if (/total_nodes/i.test(q)) return [{ total_seeds: 1, total_nodes: persistedEdges.length, unique_candidates: persistedEdges.length, self_nodes: 0, rival_nodes: persistedEdges.length }];
-      return persistedEdges.map((e) => ({ ...e, seed_overlap_count: 2 }));
-    }
     if (/FROM newborn_keyword_clusters/i.test(q)) {
       return [{
         id: 5, workspace_id: 1, seed_keyword: DBL, l1_interest: DBL,

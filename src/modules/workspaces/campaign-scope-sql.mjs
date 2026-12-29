@@ -92,7 +92,7 @@ export function buildCampaignFiveSurfacePinsSql(sql, { foldersCteAlias = 'eligib
     return t`
       SELECT ${efRef}.folder_id, ${efRef}.workspace_id, ksp.pin_id FROM ${efRef}
       JOIN keyword_folder_items kfi ON kfi.folder_id = ${efRef}.folder_id AND kfi.workspace_id = ${efRef}.workspace_id AND kfi.is_active = TRUE
-      JOIN keyword_serp_positions ksp ON ksp.workspace_id = kfi.workspace_id AND ksp.keyword_id = kfi.keyword_id AND ksp.is_displaced IS FALSE
+      JOIN keyword_serp_positions ksp ON ksp.workspace_id = kfi.workspace_id AND ksp.keyword_id = kfi.keyword_id AND ksp.is_displaced = FALSE
       WHERE ${notIgnoredKspSql} ${kwFilterSql}
       UNION ALL
       SELECT ${efRef}.folder_id, ${efRef}.workspace_id, ksp.pin_id FROM ${efRef}

@@ -249,9 +249,9 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
       }
     }
 
+    const useKwFilter = mode === 'pin_partition' || Boolean(intakeBatchId) || !isWildcard;
     let newbornPage1Staged = 0;
     try {
-      const useKwFilter = mode === 'pin_partition' || Boolean(intakeBatchId) || !isWildcard;
       const nbRes = await catchPage1NewbornPinsSql(sql, {
         workspaceId: effectiveWid, folderId: effectiveFid,
         ...(useKwFilter && Array.isArray(outcome.keywordIds) ? { keywordIds: outcome.keywordIds } : {})
@@ -268,7 +268,7 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
     try {
       const linkRes = await linkEligibleSerpCreatorsToFoldersSql(sql, {
         workspaceId: effectiveWid, folderId: effectiveFid,
-        ...(Array.isArray(outcome.keywordIds) ? { keywordIds: outcome.keywordIds } : {})
+        ...(useKwFilter && Array.isArray(outcome.keywordIds) ? { keywordIds: outcome.keywordIds } : {})
       });
       linkedSerpCreators = Number(linkRes?.linked || 0);
       if (linkedSerpCreators > 0) console.log(`  ✓ Linked ${linkedSerpCreators} eligible campaign creator(s) across ${linkRes.folder_ids.length} campaign folder(s).`);

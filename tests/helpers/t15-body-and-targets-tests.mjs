@@ -152,13 +152,7 @@ export async function runPhase4A11CreatorFolderAliasTests() {
       if (u === 'ws1_unowned') return [{ id: 102, username: 'ws1_unowned' }];
       return [];
     }
-    if (/SELECT competitor_id, pin_id\s+FROM competitor_seed_pins/i.test(q)) {
-      return Number(vals[0]) === 21 && Number(vals[1]) === 2 ? [{ competitor_id: 201, pin_id: '2010000000001' }] : [];
-    }
     if (/INSERT INTO public\.workspace_creator_tracked_pins/i.test(q)) {
-      return [{ pin_id: '1020000000001' }];
-    }
-    if (/INSERT INTO competitor_seed_pins/i.test(q)) {
       return [{ pin_id: '1020000000001' }];
     }
     if (/\b(INSERT|UPDATE|DELETE)\b/i.test(q)) {

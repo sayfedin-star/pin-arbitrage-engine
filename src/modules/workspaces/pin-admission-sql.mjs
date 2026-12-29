@@ -54,10 +54,6 @@ export async function assertPinSoleOwnerForDestructiveOp(tx, pinId, workspaceId)
       UNION
       SELECT ksp.workspace_id FROM keyword_serp_positions ksp
       WHERE ksp.pin_id = ${cleanPinId} AND ksp.workspace_id <> ${wid}
-        AND (
-          EXISTS (SELECT 1 FROM workspace_keywords wk WHERE wk.workspace_id = ksp.workspace_id AND wk.keyword_id = ksp.keyword_id)
-          OR EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.keyword_id = ksp.keyword_id AND kfi.workspace_id = ksp.workspace_id)
-        )
       UNION
       SELECT ww_o.workspace_id FROM competitor_board_pins cbp_o
       JOIN competitor_profiles cp_o ON cp_o.id = cbp_o.competitor_id
@@ -73,6 +69,28 @@ export async function assertPinSoleOwnerForDestructiveOp(tx, pinId, workspaceId)
       WHERE cbp_fo.pin_id = ${cleanPinId}
       UNION
       SELECT cpgs.workspace_id FROM campaign_pin_graph_seeds cpgs WHERE cpgs.seed_pin_id = ${cleanPinId} AND cpgs.workspace_id <> ${wid}
+      UNION
+      SELECT ke.workspace_id FROM keyword_expansions ke WHERE ke.seed_pin_id = ${cleanPinId} AND ke.workspace_id <> ${wid}
+      UNION
+      SELECT ksdh.workspace_id FROM keyword_serp_daily_history ksdh WHERE ksdh.pin_id = ${cleanPinId} AND ksdh.workspace_id <> ${wid}
+      UNION
+      SELECT kspp.workspace_id FROM keyword_serp_promoted_pins kspp WHERE kspp.pin_id = ${cleanPinId} AND kspp.workspace_id <> ${wid}
+      UNION
+      SELECT nrc.workspace_id FROM newborn_run_candidates nrc WHERE nrc.pin_id = ${cleanPinId} AND nrc.workspace_id <> ${wid}
+      UNION
+      SELECT wk.workspace_id FROM workspace_keywords wk WHERE wk.top_pin_id = ${cleanPinId} AND wk.workspace_id <> ${wid}
+      UNION
+      SELECT cdp.workspace_id FROM campaign_dismissed_pins cdp WHERE cdp.pin_id = ${cleanPinId} AND cdp.workspace_id <> ${wid}
+      UNION
+      SELECT kip.workspace_id FROM keyword_ignored_pins kip WHERE kip.pin_id = ${cleanPinId} AND kip.workspace_id <> ${wid}
+      UNION
+      SELECT wk_p.workspace_id FROM keyword_popular_pins_history kpph_w
+      JOIN workspace_keywords wk_p ON wk_p.keyword_id = kpph_w.keyword_id
+      WHERE kpph_w.resolved_pin_id = ${cleanPinId} AND wk_p.workspace_id <> ${wid}
+      UNION
+      SELECT kfi_p.workspace_id FROM keyword_popular_pins_history kpph_f
+      JOIN keyword_folder_items kfi_p ON kfi_p.keyword_id = kpph_f.keyword_id
+      WHERE kpph_f.resolved_pin_id = ${cleanPinId} AND kfi_p.workspace_id <> ${wid}
       UNION
       ${otherWorkspaceCrawledGraphCandidateLinksSql(tx, wid, cleanPinId)}
     )

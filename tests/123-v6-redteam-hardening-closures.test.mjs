@@ -441,6 +441,6 @@ describe('123.5 P1-5 & P2-6..8: Active-Only Owner, Zero claimed_domains Bleed, N
     await autoLinkSerpCreatorsToFoldersBatch(linkCreatorSql, [{ competitor_id: 11, username: 'chef_one' }]);
     const linkInsCall = linkCreatorSql.calls.find((c) => /INSERT INTO folder_competitor_items/i.test(c.sql));
     assert.ok(linkInsCall, 'autoLinkSerpCreatorsToFoldersBatch must execute set-based folder_competitor_items insert');
-    assert.match(linkInsCall.sql, /ksp\.is_displaced IS FALSE/i);
+    assert.match(linkInsCall.sql, /ksp\.is_displaced = FALSE/i);
   });
 });

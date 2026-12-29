@@ -137,6 +137,7 @@ export function workspaceCrawledGraphCandidatePinIdsSql(sql, workspaceId, cleanI
 
 export function otherWorkspaceCrawledGraphCandidateLinksSql(sql, excludeWorkspaceId, cleanPinId) {
   const wid = parsePositiveWorkspaceId(excludeWorkspaceId) || DEFAULT_WORKSPACE_ID;
+  const lowerPinId = String(cleanPinId || '').trim().toLowerCase();
   return sql`
     SELECT cpgs.workspace_id FROM candidate_graph_nodes cgn
     JOIN campaign_pin_graph_seeds cpgs ON cpgs.seed_pin_id = cgn.seed_pin_id
@@ -147,12 +148,6 @@ export function otherWorkspaceCrawledGraphCandidateLinksSql(sql, excludeWorkspac
     JOIN workspace_watchlist ww_g ON ww_g.entity_key = cgn_w.seed_pin_id
     WHERE cgn_w.candidate_pin_id = ${cleanPinId} AND ww_g.workspace_id <> ${wid} AND ww_g.entity_type = 'pin' AND ww_g.last_swept_at IS NOT NULL
     UNION
-    SELECT cpgs_cs.workspace_id FROM candidate_graph_nodes cgn_cs1
-    JOIN cluster_seeds cs_1 ON cs_1.pin_id = cgn_cs1.seed_pin_id AND cs_1.last_crawled_at IS NOT NULL
-    JOIN campaign_pin_graph_seeds cpgs_cs ON cpgs_cs.seed_pin_id = cgn_cs1.seed_pin_id
-    WHERE cgn_cs1.candidate_pin_id = ${cleanPinId} AND cpgs_cs.workspace_id <> ${wid}
-      AND (cpgs_cs.status = 'crawled' OR cpgs_cs.last_crawled_at IS NOT NULL)
-    UNION
     SELECT ww_cs.workspace_id FROM candidate_graph_nodes cgn_cs3
     JOIN cluster_seeds cs_3 ON cs_3.pin_id = cgn_cs3.seed_pin_id AND cs_3.last_crawled_at IS NOT NULL
     JOIN workspace_watchlist ww_cs ON ww_cs.entity_type = 'pin' AND ww_cs.entity_key = cgn_cs3.seed_pin_id
@@ -162,15 +157,10 @@ export function otherWorkspaceCrawledGraphCandidateLinksSql(sql, excludeWorkspac
     JOIN cluster_seeds cs_4 ON cs_4.pin_id = cgn_cs4.seed_pin_id AND cs_4.last_crawled_at IS NOT NULL
     JOIN keyword_serp_positions ksp_cs ON ksp_cs.pin_id = cgn_cs4.seed_pin_id
     WHERE cgn_cs4.candidate_pin_id = ${cleanPinId} AND ksp_cs.workspace_id <> ${wid}
-      AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip_cs WHERE kip_cs.workspace_id = ksp_cs.workspace_id AND kip_cs.keyword_id = ksp_cs.keyword_id AND kip_cs.pin_id = ksp_cs.pin_id)
-      AND (
-        EXISTS (SELECT 1 FROM workspace_keywords wk_cs WHERE wk_cs.workspace_id = ksp_cs.workspace_id AND wk_cs.keyword_id = ksp_cs.keyword_id)
-        OR EXISTS (SELECT 1 FROM keyword_folder_items kfi_cs WHERE kfi_cs.keyword_id = ksp_cs.keyword_id AND kfi_cs.workspace_id = ksp_cs.workspace_id)
-      )
     UNION
     SELECT wnp_cs.workspace_id FROM candidate_graph_nodes cgn_cs5
     JOIN cluster_seeds cs_5 ON cs_5.pin_id = cgn_cs5.seed_pin_id AND cs_5.last_crawled_at IS NOT NULL
-    JOIN workspace_newborn_pins wnp_cs ON wnp_cs.pin_id = cgn_cs5.seed_pin_id AND wnp_cs.stage <> 'discarded'
+    JOIN workspace_newborn_pins wnp_cs ON wnp_cs.pin_id = cgn_cs5.seed_pin_id
     WHERE cgn_cs5.candidate_pin_id = ${cleanPinId} AND wnp_cs.workspace_id <> ${wid}
     UNION
     SELECT ctp_cs.workspace_id FROM candidate_graph_nodes cgn_cs6
@@ -187,17 +177,31 @@ export function otherWorkspaceCrawledGraphCandidateLinksSql(sql, excludeWorkspac
     JOIN cluster_seeds cs_8 ON cs_8.pin_id = cgn_cs8.seed_pin_id AND cs_8.last_crawled_at IS NOT NULL
     JOIN competitor_board_pins cbp_wcs ON cbp_wcs.pin_id = cgn_cs8.seed_pin_id
     JOIN competitor_profiles cp_wcs ON cp_wcs.id = cbp_wcs.competitor_id
-    JOIN workspace_watchlist ww_ccs
-      ON ww_ccs.entity_type = 'creator' AND ww_ccs.sweep_mode = 'full_sweep'
-     AND ww_ccs.entity_key = cp_wcs.username
+    JOIN workspace_watchlist ww_ccs ON ww_ccs.entity_type = 'creator' AND ww_ccs.entity_key = cp_wcs.username
     WHERE cgn_cs8.candidate_pin_id = ${cleanPinId} AND ww_ccs.workspace_id <> ${wid}
     UNION
     SELECT fci_cs.workspace_id FROM candidate_graph_nodes cgn_cs9
     JOIN cluster_seeds cs_9 ON cs_9.pin_id = cgn_cs9.seed_pin_id AND cs_9.last_crawled_at IS NOT NULL
     JOIN competitor_board_pins cbp_fcs ON cbp_fcs.pin_id = cgn_cs9.seed_pin_id
-    JOIN folder_competitor_items fci_cs
-      ON fci_cs.competitor_id = cbp_fcs.competitor_id AND fci_cs.tracking_mode = 'full_sweep'
+    JOIN folder_competitor_items fci_cs ON fci_cs.competitor_id = cbp_fcs.competitor_id
     WHERE cgn_cs9.candidate_pin_id = ${cleanPinId} AND fci_cs.workspace_id <> ${wid}
+    UNION
+    SELECT cpgs_s.workspace_id FROM candidate_graph_nodes cgn_s
+    JOIN campaign_pin_graph_seeds cpgs_s ON cpgs_s.seed_pin_id = cgn_s.seed_pin_id
+    WHERE cgn_s.seed_pin_id = ${cleanPinId} AND cpgs_s.workspace_id <> ${wid}
+    UNION
+    SELECT cs_own.workspace_id FROM cluster_seeds cs_self
+    JOIN (
+      SELECT cpgs_cs0.workspace_id, cpgs_cs0.seed_pin_id AS pin_id FROM campaign_pin_graph_seeds cpgs_cs0 WHERE cpgs_cs0.seed_pin_id = ${cleanPinId} AND cpgs_cs0.workspace_id <> ${wid}
+      UNION ALL SELECT ww_cs0.workspace_id, ww_cs0.entity_key AS pin_id FROM workspace_watchlist ww_cs0 WHERE ww_cs0.entity_type = 'pin' AND ww_cs0.entity_key = ${lowerPinId} AND ww_cs0.workspace_id <> ${wid}
+      UNION ALL SELECT ksp_cs0.workspace_id, ksp_cs0.pin_id FROM keyword_serp_positions ksp_cs0 WHERE ksp_cs0.pin_id = ${cleanPinId} AND ksp_cs0.workspace_id <> ${wid}
+      UNION ALL SELECT wnp_cs0.workspace_id, wnp_cs0.pin_id FROM workspace_newborn_pins wnp_cs0 WHERE wnp_cs0.pin_id = ${cleanPinId} AND wnp_cs0.workspace_id <> ${wid}
+      UNION ALL SELECT ctp_cs0.workspace_id, ctp_cs0.pin_id FROM campaign_tracked_pins ctp_cs0 WHERE ctp_cs0.pin_id = ${cleanPinId} AND ctp_cs0.workspace_id <> ${wid}
+      UNION ALL SELECT wctp_cs0.workspace_id, wctp_cs0.pin_id FROM workspace_creator_tracked_pins wctp_cs0 WHERE wctp_cs0.pin_id = ${cleanPinId} AND wctp_cs0.workspace_id <> ${wid}
+      UNION ALL SELECT ww_cw0.workspace_id, cbp_w0.pin_id FROM competitor_board_pins cbp_w0 JOIN competitor_profiles cp_w0 ON cp_w0.id = cbp_w0.competitor_id JOIN workspace_watchlist ww_cw0 ON ww_cw0.entity_type = 'creator' AND ww_cw0.entity_key = cp_w0.username WHERE cbp_w0.pin_id = ${cleanPinId} AND ww_cw0.workspace_id <> ${wid}
+      UNION ALL SELECT fci_cf0.workspace_id, cbp_f0.pin_id FROM competitor_board_pins cbp_f0 JOIN folder_competitor_items fci_cf0 ON fci_cf0.competitor_id = cbp_f0.competitor_id WHERE cbp_f0.pin_id = ${cleanPinId} AND fci_cf0.workspace_id <> ${wid}
+    ) cs_own ON cs_own.pin_id = cs_self.pin_id
+    WHERE cs_self.pin_id = ${cleanPinId}
   `;
 }
 
