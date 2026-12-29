@@ -10,50 +10,120 @@ import {
 } from './pulse-payload-sections.mjs';
 
 export {
-  buildBreakoutAndSurgeFeeds
+  buildBreakoutAndSurgeFeeds,
+  enforcePulsePayloadByteBudget as enforcePulsePayloadByteBudgetForTest
 };
 
 function stripVerbosePinFields(items) {
-  if (!Array.isArray(items)) return;
+  if (!Array.isArray(items)) return false;
+  let stripped = false;
   for (const item of items) {
     if (!item || typeof item !== 'object') continue;
-    if ('description' in item) delete item.description;
-    if ('alt_text' in item) delete item.alt_text;
+    if ('description' in item) {
+      if (item.description !== undefined) stripped = true;
+      delete item.description;
+    }
+    if ('alt_text' in item) {
+      if (item.alt_text !== undefined) stripped = true;
+      delete item.alt_text;
+    }
     if (typeof item.title === 'string' && item.title.length > 105) {
       item.title = item.title.slice(0, 105);
+      stripped = true;
     }
     if (Array.isArray(item.annotations) && item.annotations.length > 4) {
       item.annotations = item.annotations.slice(0, 4);
+      stripped = true;
     }
     if (Array.isArray(item.visual_annotations) && item.visual_annotations.length > 4) {
       item.visual_annotations = item.visual_annotations.slice(0, 4);
+      stripped = true;
     }
     if (Array.isArray(item.keywords) && item.keywords.length > 2) {
       item.keywords = item.keywords.slice(0, 2);
+      stripped = true;
     }
     if (Array.isArray(item.campaigns) && item.campaigns.length > 3) {
       item.campaigns = item.campaigns.slice(0, 3);
+      stripped = true;
     }
   }
+  return stripped;
 }
 
 /**
- * Programmatically enforces the `< 900 KB` JSON byte budget on `/api/pulse/24h` payloads.
+ * Programmatically enforces the `< 900 KB` JSON byte budget on `/api/pulse/24h` payloads
+ * and emits the exact typed `payload.truncation` telemetry contract.
  */
 function enforcePulsePayloadByteBudget(payload, maxBytes = PULSE_MAX_PAYLOAD_BYTES) {
   if (!payload || typeof payload !== 'object') return payload;
-  const limit = Math.max(1024, Number(maxBytes) || PULSE_MAX_PAYLOAD_BYTES);
+  if ('payload_budget' in payload) delete payload.payload_budget;
+  const parsedMaxBytes = Number(maxBytes);
+  const limit = Math.max(
+    1024,
+    Number.isFinite(parsedMaxBytes) && parsedMaxBytes > 0 ? Math.floor(parsedMaxBytes) : PULSE_MAX_PAYLOAD_BYTES
+  );
 
-  const measureBytes = () => Buffer.byteLength(JSON.stringify(payload), 'utf8');
-  if (measureBytes() < limit) {
+  const breakoutTotal = Array.isArray(payload.breakout_pins) ? payload.breakout_pins.length : 0;
+  const freshRocketTotal = Array.isArray(payload.fresh_rocket_pins) ? payload.fresh_rocket_pins.length : 0;
+  const vaultSurgeTotal = Array.isArray(payload.vault_surge_pins) ? payload.vault_surge_pins.length : 0;
+  const serpSlotsTruncated = Number(payload?.kpis?.total_active_serp_slots || 0) > 2500;
+
+  let strippedVerboseFields = false;
+  let trimRounds = 0;
+
+  const syncTruncationAndMeasure = () => {
+    const breakoutReturned = Array.isArray(payload.breakout_pins) ? payload.breakout_pins.length : 0;
+    const freshRocketReturned = Array.isArray(payload.fresh_rocket_pins) ? payload.fresh_rocket_pins.length : 0;
+    const vaultSurgeReturned = Array.isArray(payload.vault_surge_pins) ? payload.vault_surge_pins.length : 0;
+    const isTruncated = Boolean(
+      strippedVerboseFields ||
+      breakoutReturned < breakoutTotal ||
+      freshRocketReturned < freshRocketTotal ||
+      vaultSurgeReturned < vaultSurgeTotal ||
+      serpSlotsTruncated
+    );
+    payload.truncation = {
+      is_truncated: isTruncated,
+      stripped_verbose_fields: strippedVerboseFields,
+      trim_rounds: trimRounds,
+      payload_bytes: 0,
+      max_bytes: limit,
+      breakout_pins_total: breakoutTotal,
+      breakout_pins_returned: breakoutReturned,
+      fresh_rocket_pins_total: freshRocketTotal,
+      fresh_rocket_pins_returned: freshRocketReturned,
+      vault_surge_pins_total: vaultSurgeTotal,
+      vault_surge_pins_returned: vaultSurgeReturned
+    };
+    const baseBytes = Buffer.byteLength(JSON.stringify(payload), 'utf8') - 1;
+    let exactBytes = baseBytes + 1;
+    for (let i = 0; i < 4; i++) {
+      const candidate = baseBytes + String(exactBytes).length;
+      if (candidate === exactBytes) break;
+      exactBytes = candidate;
+    }
+    payload.truncation.payload_bytes = exactBytes;
+    let verified = Buffer.byteLength(JSON.stringify(payload), 'utf8');
+    for (let i = 0; i < 2 && verified !== payload.truncation.payload_bytes; i++) {
+      payload.truncation.payload_bytes = verified;
+      verified = Buffer.byteLength(JSON.stringify(payload), 'utf8');
+    }
+    return verified;
+  };
+
+  if (syncTruncationAndMeasure() < limit) {
     return payload;
   }
 
-  stripVerbosePinFields(payload.breakout_pins);
-  stripVerbosePinFields(payload.fresh_rocket_pins);
-  stripVerbosePinFields(payload.vault_surge_pins);
-  if (measureBytes() < limit) {
-    return payload;
+  const s1 = stripVerbosePinFields(payload.breakout_pins);
+  const s2 = stripVerbosePinFields(payload.fresh_rocket_pins);
+  const s3 = stripVerbosePinFields(payload.vault_surge_pins);
+  if (s1 || s2 || s3) {
+    strippedVerboseFields = true;
+    if (syncTruncationAndMeasure() < limit) {
+      return payload;
+    }
   }
 
   const trimTargets = [
@@ -62,8 +132,7 @@ function enforcePulsePayloadByteBudget(payload, maxBytes = PULSE_MAX_PAYLOAD_BYT
     () => [payload, 'breakout_pins']
   ];
 
-  for (let round = 0; round < 16; round++) {
-    if (measureBytes() < limit) break;
+  for (let round = 0; round < 32; round++) {
     let trimmedAny = false;
     for (const resolveTarget of trimTargets) {
       const [container, key] = resolveTarget();
@@ -76,6 +145,8 @@ function enforcePulsePayloadByteBudget(payload, maxBytes = PULSE_MAX_PAYLOAD_BYT
       }
     }
     if (!trimmedAny) break;
+    trimRounds += 1;
+    if (syncTruncationAndMeasure() < limit) break;
   }
 
   return payload;
