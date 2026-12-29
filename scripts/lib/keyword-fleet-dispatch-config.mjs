@@ -135,7 +135,7 @@ function isSerpRowUncrawled(row) {
 }
 
 /**
- * Cold-start / intake-safe Stage 0 Phase 1B workload & divisor-of-20 shard planner.
+ * Cold-start / intake-safe Stage 0 Phase 1B workload & linear 1..20 shard planner.
  * - `enableSerpHarvest === false` (Pass 2, self-resume, audit-only): `expectedNewSerpPins = 0`
  * - `enableSerpHarvest === true`: intersects `serpTargetRows ∩ velocityTargetRows` by keyword `id`,
  *   counts uncrawled keywords (`wk.last_crawled_at IS NULL` / `MAX(wk_o.last_crawled_at) IS NULL`),
@@ -180,7 +180,7 @@ export function computePhase1BWorkloadPlan({
     minFloorThreshold: 51,
     minShards: 2,
     maxShards,
-    snapToDivisorsOf20: true
+    snapToDivisorsOf20: false
   });
   if (shardCount === 0 && enableSerpHarvest && serpVelocityRows.length > 0) {
     shardCount = 1;

@@ -34,7 +34,10 @@ import {
   parseCleanMetric,
   sanitizeHexColor
 } from './pin-metrics.mjs';
-import { classifyPidgetsOpenBreaker } from './pin-pidgets-cooldown.mjs';
+import {
+  classifyPidgetsOpenBreaker,
+  resolveOpenBreakerRetryAfterSec
+} from './pin-pidgets-cooldown.mjs';
 import { parseOptionalPidgetsMetric } from './pin-pidgets-parser.mjs';
 import {
   buildPidgetsBoardPinsUrl,
@@ -164,13 +167,8 @@ function formatPidgetsWidgetPin(p, fallbackUsername = '', rssData = null, boardC
   };
 }
 
-function resolveBreakerRetryAfterSec(breaker) {
-  const remMs = Number(breaker?.getRemainingCooldownMs?.() ?? 0);
-  return remMs > 0 ? Math.max(1, Math.ceil(remMs / 1000)) : null;
-}
-
 function resolvePidgets429RetryAfter(res, breaker) {
-  return parseRetryAfterSeconds(extractRetryAfterHeader(res), null) ?? resolveBreakerRetryAfterSec(breaker);
+  return parseRetryAfterSeconds(extractRetryAfterHeader(res), null) ?? resolveOpenBreakerRetryAfterSec(breaker);
 }
 
 function buildPidgetsErr(err, extra = {}, breaker = null) {
@@ -245,7 +243,7 @@ export async function fetchCreatorLatestPinsPidgets(username, options = {}) {
       : `HTTP ${pidgetsStatus || 0}`;
     const isRateLimited = pidgetsCb ? pidgetsCb.isRateLimited : pidgetsStatus === 429;
     const retryAfter = pidgetsResult.status === 'fulfilled'
-      ? (pidgetsResult.value?.retryAfter ?? (isRateLimited ? resolveBreakerRetryAfterSec(pidgetsBreaker) : null))
+      ? (pidgetsResult.value?.retryAfter ?? (isRateLimited ? resolveOpenBreakerRetryAfterSec(pidgetsBreaker) : null))
       : (pidgetsCb?.isRateLimited ? pidgetsCb.retryAfter : null);
     return {
       ok: false, error: errMsg, status: pidgetsStatus || 0, rate_limited: isRateLimited,

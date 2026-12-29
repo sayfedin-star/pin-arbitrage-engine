@@ -4,7 +4,7 @@
  * PR-03 Pure-Behavioral Regression Suite (`<= 490 NL`, `0` `node:fs`, `0` public IPv4, LF-only):
  * 1. RFC-2 & C5-P1: L0 hosts, L2 Pidgets builders, `10M+`/`1.5K`/`1,234`/`null` parsing, pretriage projection
  * 2. RFC-1 C2/C4/C1: 30m HOT refresh, `/settings` >24h stale badge, pure-return signal probe (1 DB write), L3 fingerprint SSOT
- * 3. C6: HALF_OPEN probe fencing (`>=60s`), `allowCooldownProbe()` escalation, 5xx!=429, pre-AIMD short-circuit, fail-closed abort
+ * 3. C6: HALF_OPEN probe fencing (`>=60s`), `600s` Pidgets fail-fast (0 resets), 5xx!=429, pre-AIMD short-circuit, fail-closed abort
  * 4. D1: `fleetPacing` across harvester/router/cluster-intel/runner, sibling failover, exempt-403, `initCookieSlotState`, `guestRouterView`
  * 5. I3: `urls-global-saves-policy` delegation to `auth-gate.mjs` + runtime legacy-alias rejection while `ci-redaction.mjs` still scrubs
  */
@@ -269,23 +269,26 @@ describe('226.3 C6 — HALF_OPEN Probe Fencing, 5xx Classification, Pre-AIMD Sho
     const board503 = await fetchBoardPinsPidgets('chef_a', 'dinners', { circuitBreaker: b503 });
     assert.deepEqual([batch503.ok, batch503.rateLimited, batch503.get('910000000010')?.status, board503.status, board503.rate_limited], [false, false, 503, 503, false]);
 
-    const bEsc = new BreakerCtor({ host: 'pidgets', immediateTripOn429: true, baseCooldownMs: 15_000, maxCooldownMs: 600_000, jitterRatio: 0 });
+    assert.equal(globalPidgetsCircuitBreaker.baseCooldownMs, 600_000);
+    assert.equal('allowCooldownProbe' in globalPidgetsCircuitBreaker, false);
+    const bFailFast = new BreakerCtor({ host: 'pidgets', immediateTripOn429: true, baseCooldownMs: 600_000, maxCooldownMs: 600_000, maxRetryAfterMs: 600_000, jitterRatio: 0 });
     let escResets = 0;
-    const origEscReset = bEsc.reset.bind(bEsc);
-    bEsc.reset = () => { escResets++; return origEscReset(); };
-    const escOut = await fetchPinsBatchFromPidgets(['910000000020'], {
-      cooldownRecovery: true, circuitBreaker: bEsc, aimdController: null, paceMinMs: 0, paceMaxMs: 0,
-      maxCooldownBudgetMs: 60_000, randomFn: () => 0, cooldownSleepFn: async () => {},
-      fetchImpl: async () => new Response('429', { status: 429, headers: { 'retry-after': '15' } })
+    let escFetches = 0;
+    const origEscReset = bFailFast.reset.bind(bFailFast);
+    bFailFast.reset = () => { escResets++; return origEscReset(); };
+    const escOut = await fetchPinsBatchFromPidgets(['910000000020', ...Array.from({ length: 50 }, (_, i) => String(910000000021 + i))], {
+      concurrency: 1, circuitBreaker: bFailFast, aimdController: null,
+      fetchImpl: async () => { escFetches++; return new Response('429', { status: 429, headers: { 'retry-after': '15' } }); }
     });
-    assert.deepEqual([escOut.ok, escOut.rateLimited, escResets, bEsc.getState().consecutiveTrips], [false, true, 0, 3]);
+    assert.deepEqual([escOut.ok, escOut.rateLimited, escFetches, escResets, bFailFast.getState().consecutiveTrips], [false, true, 1, 0, 1]);
+    assert.ok(bFailFast.getRemainingCooldownMs() > 590_000 && escOut.retryAfter >= 595 && escOut.retryAfter <= 600);
 
     const ids100 = Array.from({ length: 100 }, (_, i) => String(910000000100 + i));
     const midAc = new AbortController();
     let chunkHits = 0;
     const abortOut = await fetchPinsBatchFromPidgets(ids100, {
-      cooldownRecovery: true, signal: midAc.signal, circuitBreaker: new BreakerCtor({ host: 'pidgets' }),
-      aimdController: null, paceMinMs: 0, paceMaxMs: 0,
+      concurrency: 1, signal: midAc.signal, circuitBreaker: new BreakerCtor({ host: 'pidgets' }),
+      aimdController: null,
       fetchImpl: async () => {
         chunkHits += 1;
         midAc.abort(new DOMException('stop', 'AbortError'));

@@ -200,7 +200,8 @@ describe('43. Phase 3 W2 — PG16 Auth Session Guard & 2-Shard Auth / 20-Worker 
                 : []
     ));
     const modeC = await runKeywordFleetDispatch({ sql: folderSql, env: { FOLDER_ID: '19', WORKSPACE_ID: '2', DYNAMIC_SHARD_SIZING: 'true', RUN_KEYWORD_EXPANSION: 'false' } });
-    assert.deepEqual([modeC.taskCount, modeC.phase1aMatrixTasks.filter((t) => t.serp_keyword_ids).length, modeC.phase1aMatrixTasks[0].serp_keyword_ids.split(',').length, 'all_serp_keyword_ids' in modeC.phase1aMatrixTasks[0]], [20, 1, 20, false]);
+    // PR-13 linear Phase-1B sizing: 20*25*1.5 + 2000 = 2750 pins -> ceil(2750/150) = 19 shards (no divisor-of-20 snap)
+    assert.deepEqual([modeC.taskCount, modeC.phase1aMatrixTasks.filter((t) => t.serp_keyword_ids).length, modeC.phase1aMatrixTasks[0].serp_keyword_ids.split(',').length, 'all_serp_keyword_ids' in modeC.phase1aMatrixTasks[0]], [19, 1, 20, false]);
   });
 
   it('refreshes resolveSerpCookieForKeyword on 15s TTL, coordinates lease in runPhase1ASerpHarvestForKeyword, and guards cluster-intel-http', async () => {

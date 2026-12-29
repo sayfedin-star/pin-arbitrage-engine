@@ -1,10 +1,12 @@
 /**
  * src/modules/system/retention-pruner-shared-queries.mjs
  *
- * Layer-4 Pure-SQL Class C2 (`keyword_popular_pins_history`) & Class C3 (`competitor_history_snapshots`)
- * Keyset-Cursor Pruner Helpers (`<= 418 NL`, 0 SCCs).
+ * Layer-4 Pure-SQL Class C2 (`keyword_popular_pins_history`), Class C3 (`competitor_history_snapshots`)
+ * Keyset-Cursor & Class A `phase1b_work_batches` TTL Pruner Helpers (`<= 418 NL`, 0 SCCs).
  * Called exclusively by `src/modules/system/retention-pruner.mjs` (Class C1 lives in `./retention-pruner-pdm-queries.mjs`).
  */
+
+import { parseStrictPositiveInt } from '../../lib/validators.mjs';
 
 function buildKeywordOwnershipRowsSql(sql, workspaceId = null) {
   if (workspaceId !== null) {
@@ -366,4 +368,40 @@ export function pruneCompetitorHistorySnapshotsBatch(sql, {
     )
     ${finalSql}
   `;
+}
+
+export function deleteStalePhase1BWorkBatchesBatch(
+  sql,
+  { workspaceId = null, ttlHours = 24, lim = 5000, dryRun = false } = {}
+) {
+  let wid = null;
+  if (workspaceId !== null && workspaceId !== undefined) {
+    wid = parseStrictPositiveInt(workspaceId);
+    if (!wid) {
+      throw Object.assign(new Error('Invalid workspaceId for phase1b_work_batches retention query.'), {
+        status: 400, statusCode: 400, code: 'BAD_REQUEST'
+      });
+    }
+  }
+  const hours = Math.max(1, Math.trunc(Number(ttlHours) || 24));
+  if (dryRun) {
+    return wid !== null
+      ? sql`SELECT COUNT(*)::int AS cnt FROM public.phase1b_work_batches wb WHERE wb.created_at < NOW() - (${hours}::int * INTERVAL '1 hour') AND wb.workspace_id = ${wid};`
+      : sql`SELECT COUNT(*)::int AS cnt FROM public.phase1b_work_batches wb WHERE wb.created_at < NOW() - (${hours}::int * INTERVAL '1 hour');`;
+  }
+  return wid !== null
+    ? sql`
+        WITH doomed AS (
+          SELECT wb.batch_id FROM public.phase1b_work_batches wb
+          WHERE wb.created_at < NOW() - (${hours}::int * INTERVAL '1 hour') AND wb.workspace_id = ${wid}
+          ORDER BY wb.created_at ASC LIMIT ${lim}
+        )
+        DELETE FROM public.phase1b_work_batches target USING doomed d WHERE target.batch_id = d.batch_id RETURNING target.batch_id;`
+    : sql`
+        WITH doomed AS (
+          SELECT wb.batch_id FROM public.phase1b_work_batches wb
+          WHERE wb.created_at < NOW() - (${hours}::int * INTERVAL '1 hour')
+          ORDER BY wb.created_at ASC LIMIT ${lim}
+        )
+        DELETE FROM public.phase1b_work_batches target USING doomed d WHERE target.batch_id = d.batch_id RETURNING target.batch_id;`;
 }

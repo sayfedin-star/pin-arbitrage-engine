@@ -13,8 +13,7 @@
  *     `public.idx_cgn_candidate_mod20`, `public.idx_cpgs_queued_mod20`) non-blockingly via
  *     `DROP INDEX CONCURRENTLY IF EXISTS` (outside any transaction, `SHARE UPDATE EXCLUSIVE`)
  *     when called on a top-level pool/connection, falling back to non-concurrent `DROP INDEX`
- *     only inside an active transaction (`0` DDL on repeat runs; strictly preserves live
- *     `public.idx_ctp_active_mod20`).
+ *     only inside an active transaction (`0` DDL on repeat runs).
  */
 
 import { FORBIDDEN_UMP_METADATA_KEYS } from '../../src/domain/pin-intelligence-meta.mjs';

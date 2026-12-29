@@ -2,9 +2,10 @@
  * tests/193-pr42-phase1b-skinny-manifest.test.mjs
  *
  * PR #42 Track 3 Offline Behavioral Suite (`<= 490 NL`, 0 `node:fs`, 0 public IPv4):
- *  1. Pass 1 skinny manifest across Mode A (unscoped + scoped), Mode C, Mode B, and all 5 standalone pools:
+ *  1. Pass 1 skinny manifest across Mode A (unscoped + scoped), Mode C, Mode B, and all 5 standalone pools
+ *     via `discoverOrderedDueVelocityPins` + `phase1b_work_batches` lazy seeding & claiming:
  *     ZERO `ump.description`, ZERO `ump.metadata`/`ump.visual_annotations`/`ump.alt_text` in SELECT,
- *     ZERO `jsonb_agg(folder_positions)`, preserved Option A `shardModSql` modulo-20, and zero 50k-int
+ *     ZERO `jsonb_agg(folder_positions)`, ZERO `% 20` pool sharding, and zero 50k-int
  *     `ANY(velocityKeywordIds)` wire array on unscoped global Mode A sweeps.
  *  2. Safe same-day UTC skip predicate (`phase1bDuePinPredicateSql`): exact parity with `evaluateHydrationGuard`
  *     + `isSameDayUnhydratableSkip` (never skips unhydrated stubs, missing DNA, or due empty-annotation retries;
@@ -27,13 +28,7 @@ import {
 import { runGlobalKeywordSweepMode } from '../scripts/lib/keyword-velocity-mode-a.mjs';
 import { runFolderPinPartitionMode } from '../scripts/lib/keyword-velocity-modes-bc.mjs';
 import { runSingleKeywordPartitionMode } from '../scripts/lib/keyword-velocity-mode-b.mjs';
-import {
-  fetchCampaignTrackedPinsForWorker,
-  fetchWatchlistPinsForWorker,
-  fetchNewbornInboxPinsForWorker,
-  fetchCreatorTrackedPinsForWorker,
-  fetchFullSweepWatchlistBoardPinsForWorker
-} from '../scripts/lib/keyword-velocity-pools.mjs';
+import { discoverOrderedDueVelocityPins } from '../scripts/lib/phase1b-due-pins-sql.mjs';
 import { inspectAndFlushVelocitySlice } from '../scripts/lib/keyword-velocity-phase1b.mjs';
 import { evaluateHydrationGuard } from '../scripts/lib/keyword-velocity-guard.mjs';
 import { createMockSql } from './helpers/mock-harness.mjs';
@@ -89,7 +84,7 @@ function assertSkinnyPass1Sql(sqlText, label) {
 }
 
 describe('193.1 Pass 1 Skinny Manifest Across Modes A/B/C, All 5 Pools & Unscoped Global Mode A', () => {
-  it('emits strictly skinny projections with Option A mod-20 sharding and eliminates ANY(velocityKeywordIds) on unscoped global sweeps', async () => {
+  it('emits strictly skinny projections with 0 % 20 pool queries and eliminates ANY(velocityKeywordIds) on unscoped global sweeps', async () => {
     // 1. Mode A unscoped global sweep (workspaceId=all, !isTargetedCommaRun, !hasExplicitAllKeywordIdsEnv)
     const unscopedASql = createMockSql(() => []);
     await runGlobalKeywordSweepMode({
@@ -113,21 +108,21 @@ describe('193.1 Pass 1 Skinny Manifest Across Modes A/B/C, All 5 Pools & Unscope
     assert.match(modeAGlobalCall.sql, /WITH\s+active_velocity_ws_keywords\s+AS\s+MATERIALIZED/i);
     assert.match(modeAGlobalCall.sql, /velocity_tracking_enabled/i);
     assert.match(modeAGlobalCall.sql, /FROM\s+workspace_keywords\s+wk/i);
-    assert.match(modeAGlobalCall.sql, /%\s*20\)\s*=\s*\$/i, 'Mode A must preserve Option A modulo-20 sharding');
+    assert.equal(/%\s*20/.test(modeAGlobalCall.sql), false, 'Mode A must emit 0 % 20 pool sharding');
 
-    // Verify all 5 standalone pools ran in unscoped Mode A with skinny columns + mod-20 sharding
+    // Verify all 5 standalone pools ran in unscoped Mode A with skinny columns and 0 % 20 sharding
     const poolPatterns = [
-      ['campaign_tracked_pins', /FROM\s+campaign_tracked_pins\s+ctp/i, /hashtext\(ctp\.pin_id::text\)::bigint\)\s*%\s*20/i],
-      ['workspace_watchlist', /FROM\s+workspace_watchlist\s+ww/i, /hashtext\(ww\.entity_key::text\)::bigint\)\s*%\s*20/i],
-      ['workspace_newborn_pins', /FROM\s+workspace_newborn_pins\s+wnp/i, /hashtext\(wnp\.pin_id::text\)::bigint\)\s*%\s*20/i],
-      ['workspace_creator_tracked_pins', /FROM\s+public\.workspace_creator_tracked_pins\s+wctp/i, /hashtext\(wctp\.pin_id::text\)::bigint\)\s*%\s*20/i],
-      ['competitor_board_pins', /FROM\s+competitor_board_pins\s+cbp/i, /hashtext\(cbp\.pin_id::text\)::bigint\)\s*%\s*20/i]
+      ['campaign_tracked_pins', /FROM\s+campaign_tracked_pins\s+ctp/i],
+      ['workspace_watchlist', /FROM\s+workspace_watchlist\s+ww/i],
+      ['workspace_newborn_pins', /FROM\s+workspace_newborn_pins\s+wnp/i],
+      ['workspace_creator_tracked_pins', /FROM\s+public\.workspace_creator_tracked_pins\s+wctp/i],
+      ['competitor_board_pins', /FROM\s+competitor_board_pins\s+cbp/i]
     ];
-    for (const [name, tblRe, modRe] of poolPatterns) {
+    for (const [name, tblRe] of poolPatterns) {
       const call = unscopedASql.calls.find((c) => tblRe.test(c.sql));
       assert.ok(call, `Unscoped Mode A must query standalone pool ${name}`);
       assertSkinnyPass1Sql(call.sql, `Pool ${name}`);
-      assert.match(call.sql, modRe, `Pool ${name} must preserve Option A modulo-20 bucket index`);
+      assert.equal(/%\s*20/.test(call.sql), false, `Pool ${name} must emit 0 % 20 pool sharding`);
     }
 
     // 2. Mode A scoped sweep (explicit velocityKeywordIdsInput) binds ANY($1) as values[0]
@@ -144,9 +139,9 @@ describe('193.1 Pass 1 Skinny Manifest Across Modes A/B/C, All 5 Pools & Unscope
     assert.ok(scopedACall);
     assertSkinnyPass1Sql(scopedACall.sql, 'Mode A scoped');
     assert.deepEqual(scopedACall.values[0], [11, 22, 33]);
-    assert.match(scopedACall.sql, /%\s*20\)\s*=\s*ANY\(/i, '4-worker dynamic slice uses Option A mod-20 bucket array');
+    assert.equal(/%\s*20/.test(scopedACall.sql), false, 'Scoped Mode A must emit 0 % 20 pool sharding');
 
-    // 3. Mode C (folder_pin_partition) Pass 1 skinny + mod-20
+    // 3. Mode C (folder_pin_partition) Pass 1 skinny + 0 % 20
     const modeCSql = createMockSql((q) => (/FROM\s+keyword_folders/i.test(q)
       ? [{ id: 15, name: 'Autumn', serp_crawl_enabled: true, velocity_tracking_enabled: true, workspace_id: 2 }] : []));
     await runFolderPinPartitionMode({
@@ -156,12 +151,12 @@ describe('193.1 Pass 1 Skinny Manifest Across Modes A/B/C, All 5 Pools & Unscope
         enableSerpHarvest: false, maxCatalogInspect: 0
       }
     });
-    const modeCCall = modeCSql.calls.find((c) => /WITH\s+scoped_folder_ksp\s+AS\s+MATERIALIZED/i.test(c.sql));
+    const modeCCall = modeCSql.calls.find((c) => /FROM\s+keyword_serp_positions\s+ksp[\s\S]*kfi\.folder_id/i.test(c.sql));
     assert.ok(modeCCall);
     assertSkinnyPass1Sql(modeCCall.sql, 'Mode C');
-    assert.match(modeCCall.sql, /hashtext\(ksp\.pin_id::text\)::bigint\)\s*%\s*20/i);
+    assert.equal(/%\s*20/.test(modeCCall.sql), false, 'Mode C must emit 0 % 20 pool sharding');
 
-    // 4. Mode B (pin_partition) Pass 1 skinny + mod-20
+    // 4. Mode B (pin_partition) Pass 1 skinny + 0 % 20
     const modeBSql = createMockSql((q) => (/FROM\s+tracked_keywords\s+tk/i.test(q) ? [{ id: 42, keyword: 'linen curtain', category: 'Home' }] : []));
     await runSingleKeywordPartitionMode({
       sql: modeBSql,
@@ -174,7 +169,7 @@ describe('193.1 Pass 1 Skinny Manifest Across Modes A/B/C, All 5 Pools & Unscope
     const modeBCall = modeBSql.calls.find((c) => /FROM\s+keyword_serp_positions\s+ksp/i.test(c.sql));
     assert.ok(modeBCall);
     assertSkinnyPass1Sql(modeBCall.sql, 'Mode B');
-    assert.match(modeBCall.sql, /hashtext\(ksp\.pin_id::text\)::bigint\)\s*%\s*20/i);
+    assert.equal(/%\s*20/.test(modeBCall.sql), false, 'Mode B must emit 0 % 20 pool sharding');
   });
 });
 
@@ -251,18 +246,15 @@ describe('193.2 Pass 1 Safe Same-Day UTC Skip Predicate & Guard Parity (--force 
       }
     }
 
-    // Force flags disable Pass 1 same-day UTC skip across env vars, options, Mode A/B/C, and all 5 pools
+    // Force flags disable Pass 1 same-day UTC skip across env vars, options, Mode A/B/C, and all 5 pools via discoverOrderedDueVelocityPins
     await withEnv({ FORCE_REFRESH: 'true', FORCE_DEEP_REFRESH: undefined }, async () => {
       assert.deepEqual(resolvePhase1BForceFlags(), { force: true, forceDeep: false, bypassSameDaySkip: true });
       const poolForceSql = createMockSql(() => []);
-      await fetchCampaignTrackedPinsForWorker(poolForceSql, { workerIndex: 0, workerTotal: 20, workspaceId: 1 });
-      await fetchWatchlistPinsForWorker(poolForceSql, { workerIndex: 0, workerTotal: 20, workspaceId: 1 });
-      await fetchNewbornInboxPinsForWorker(poolForceSql, { workerIndex: 0, workerTotal: 20, workspaceId: 1 });
-      await fetchCreatorTrackedPinsForWorker(poolForceSql, { workerIndex: 0, workerTotal: 20, workspaceId: 1 });
-      await fetchFullSweepWatchlistBoardPinsForWorker(poolForceSql, { workerIndex: 0, workerTotal: 20, workspaceId: 1 });
-      assert.equal(poolForceSql.calls.length, 5);
+      await discoverOrderedDueVelocityPins(poolForceSql, { mode: 'keyword_sweep', workspaceId: 1 });
+      assert.equal(poolForceSql.calls.length, 6);
       for (const c of poolForceSql.calls) {
-        assert.equal(/hydration_attempted_utc|AT\s+TIME\s+ZONE\s+'UTC'\)::date\s*=\s*\(NOW\(\)/i.test(c.sql), false, 'FORCE_REFRESH=true must disable Pass 1 same-day skip in all 5 pools');
+        assert.equal(/hydration_attempted_utc|AT\s+TIME\s+ZONE\s+'UTC'\)::date\s*=\s*\(NOW\(\)/i.test(c.sql), false, 'FORCE_REFRESH=true must disable Pass 1 same-day skip across SERP + all 5 pools');
+        assert.equal(/%\s*20/.test(c.sql), false, 'discoverOrderedDueVelocityPins must emit 0 % 20 pool queries');
       }
     });
     await withEnv({ FORCE_REFRESH: 'false', FORCE_DEEP_REFRESH: '1' }, async () => {
@@ -282,8 +274,8 @@ describe('193.2 Pass 1 Safe Same-Day UTC Skip Predicate & Guard Parity (--force 
   });
 });
 
-describe('193.3 Priority + Active-Before-Displaced-Vault Sort Preservation', () => {
-  it('sorts priority pools -> active SERP by rank -> displaced vault last and hydrates in that exact order', async () => {
+describe('193.3 Priority Tier 1 -> 2 -> 3 Sort & phase1b_work_batches Lazy Seeding/Claiming', () => {
+  it('sorts Tier 1 priority pools -> Tier 2 active SERP by rank -> Tier 3 displaced vault last, seeds phase1b_work_batches, and hydrates claimed batches', async () => {
     const hydratedBatches = [];
     const skinnySerpRows = [
       { pin_id: '910000000001', keyword_id: 11, rank_position: null, last_known_rank: 1, guest_rank_position: null, last_known_guest_rank: null, is_displaced: true },
@@ -291,11 +283,24 @@ describe('193.3 Priority + Active-Before-Displaced-Vault Sort Preservation', () 
       { pin_id: '910000000003', keyword_id: 11, rank_position: 2, last_known_rank: 2, guest_rank_position: null, last_known_guest_rank: null, is_displaced: false },
       { pin_id: '910000000004', keyword_id: 11, rank_position: 15, last_known_rank: 15, guest_rank_position: null, last_known_guest_rank: null, is_displaced: false }
     ];
+    let seededBatches = [];
+    const claimQueue = [];
     const modeASql = createMockSql((q, vals) => {
+      if (/SELECT EXISTS \(SELECT 1 FROM public\.phase1b_work_batches/i.test(q)) return [{ seeded: seededBatches.length > 0 }];
+      if (/INSERT INTO public\.phase1b_work_batches/i.test(q)) {
+        seededBatches = unwrapJsonb(vals[4]) || [];
+        claimQueue.push(...seededBatches);
+        return [];
+      }
+      if (/FOR UPDATE OF wb SKIP LOCKED/i.test(q)) {
+        const next = claimQueue.shift();
+        if (!next) return [];
+        return [{ batch_id: next.batch_no + 1, run_key: vals[0], batch_no: next.batch_no, priority_tier: next.priority_tier, pin_ids: next.pin_ids, lease_token: vals[4], attempt_count: 1, requeue_count: 0 }];
+      }
       if (/FROM\s+workspace_settings/i.test(q)) return [{ workspace_id: 2, extraction_targets: { empty_annotation_retry_enabled: true, empty_annotation_retry_days: 14 } }];
       if (/WITH\s+active_velocity_ws_keywords\s+AS\s+MATERIALIZED/i.test(q)) return skinnySerpRows;
-      if (/FROM\s+campaign_tracked_pins\s+ctp/i.test(q)) return [{ pin_id: '910000000005', keyword_id: null, rank_position: null, last_known_rank: null, guest_rank_position: null, last_known_guest_rank: null, is_displaced: false, is_campaign_tracked: true }];
-      if (/FROM\s+workspace_watchlist\s+ww/i.test(q)) return [{ pin_id: '910000000004', keyword_id: null, rank_position: null, last_known_rank: null, guest_rank_position: null, last_known_guest_rank: null, is_displaced: false, is_watchlist_pin: true }];
+      if (/FROM\s+campaign_tracked_pins\s+ctp/i.test(q)) return [{ pin_id: '910000000005' }];
+      if (/FROM\s+workspace_watchlist\s+ww/i.test(q)) return [{ pin_id: '910000000004' }];
       if (/FROM\s+universal_master_pins\s+ump[\s\S]*WHERE\s+ump\.pin_id\s*=\s*ANY/i.test(q)) {
         const ids = vals.find(Array.isArray) || [];
         hydratedBatches.push(ids);
@@ -310,7 +315,17 @@ describe('193.3 Priority + Active-Before-Displaced-Vault Sort Preservation', () 
       return [];
     });
 
-    // maxCatalogInspect=3 caps to [priority(910000000004 rank 15, 910000000005 standalone), active(910000000003 rank 2)], deferring rank 8 & displaced vault!
+    // Direct discoverOrderedDueVelocityPins verifies full Tier 1 -> 2 -> 3 deterministic ordering
+    const fullOrder = await discoverOrderedDueVelocityPins(modeASql, { mode: 'keyword_sweep', workspaceId: 2 });
+    assert.deepEqual(fullOrder, [
+      { pin_id: '910000000004', priority_tier: 1 },
+      { pin_id: '910000000005', priority_tier: 1 },
+      { pin_id: '910000000003', priority_tier: 2 },
+      { pin_id: '910000000002', priority_tier: 2 },
+      { pin_id: '910000000001', priority_tier: 3 }
+    ]);
+
+    // maxCatalogInspect=3 caps to [Tier 1 (910000000004 rank 15, 910000000005 standalone), Tier 2 (910000000003 rank 2)], deferring rank 8 & Tier 3 displaced vault!
     await runGlobalKeywordSweepMode({
       sql: modeASql,
       cfg: {
@@ -322,11 +337,14 @@ describe('193.3 Priority + Active-Before-Displaced-Vault Sort Preservation', () 
     });
     const serpPass1 = modeASql.calls.find((c) => /WITH\s+active_velocity_ws_keywords/i.test(c.sql));
     assert.match(serpPass1.sql, /INTERVAL\s+'7 days'/i, 'Internalized empty_annotation_retry_days=7 must propagate into Pass 1 SQL');
-    assert.equal(hydratedBatches.length, 1);
+    assert.deepEqual(seededBatches, [
+      { batch_no: 0, priority_tier: 1, pin_ids: ['910000000004', '910000000005'] },
+      { batch_no: 1, priority_tier: 2, pin_ids: ['910000000003'] }
+    ]);
     assert.deepEqual(
-      hydratedBatches[0],
-      ['910000000003', '910000000004', '910000000005'],
-      'Priority pins (watchlist-merged SERP + campaign_tracked) & best active rank must outrank displaced vault (last_known_rank=1)'
+      hydratedBatches,
+      [['910000000004', '910000000005'], ['910000000003']],
+      'Tier 1 priority batch (watchlist + campaign_tracked) must claim & hydrate before Tier 2 active SERP, deferring Tier 3 displaced vault'
     );
   });
 });

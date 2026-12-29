@@ -62,9 +62,10 @@ export async function runPg16SchemaAndCryptoTests(sql) {
       ['013', 'pg16_storage_toast_and_hot_indexes'],
       ['014', 'schema_clean_slate_mirror'],
       ['015', 'adaptive_cookie_pool_and_lease_index'],
-      ['016', 'pg16_jsonb_compaction_and_safe_indexes']
+      ['016', 'pg16_jsonb_compaction_and_safe_indexes'],
+      ['017', 'phase1b_work_batches']
     ],
-    'Expected strictly 16 canonical migrations (001..016)'
+    'Expected strictly 17 canonical migrations (001..017)'
   );
   assert.deepEqual(
     inventory.fn_names || [],
@@ -143,8 +144,16 @@ export async function runPg16SchemaAndCryptoTests(sql) {
       to_regclass('public.idx_cgn_seed_mod20') AS dropped_idx_cgn_mod20,
       to_regclass('public.idx_cgn_candidate_mod20') AS dropped_idx_cgn_cand_mod20,
       to_regclass('public.idx_cpgs_queued_mod20') AS dropped_idx_cpgs_mod20,
-      to_regclass('public.idx_ctp_active_mod20') AS idx_ctp_active_mod20,
-      to_regclass('public.idx_ww_pin_active_mod20') AS idx_ww_pin_mod20,
+      to_regclass('public.idx_ksp_hashtext_mod20') AS dropped_idx_ksp_mod20,
+      to_regclass('public.idx_ctp_active_mod20') AS dropped_idx_ctp_mod20,
+      to_regclass('public.idx_wnp_active_mod20') AS dropped_idx_wnp_mod20,
+      to_regclass('public.idx_ww_pin_active_mod20') AS dropped_idx_ww_pin_mod20,
+      to_regclass('public.idx_cbp_hashtext_mod20') AS idx_cbp_mod20,
+      to_regclass('public.idx_wctp_active_mod20') AS idx_wctp_mod20,
+      to_regclass('public.phase1b_work_batches') AS p1b_wb,
+      to_regclass('public.idx_p1b_wb_workspace_id') AS idx_p1b_wb_ws,
+      to_regclass('public.idx_p1b_wb_claimable') AS idx_p1b_wb_claimable,
+      to_regclass('public.idx_p1b_wb_created_at') AS idx_p1b_wb_created_at,
       to_regclass('public.idx_wnp_ws_source_kw_seen') AS idx_wnp_src_kw,
       to_regclass('public.idx_wnp_ws_seed_query_lower_seen') AS idx_wnp_seed_q,
       to_regclass('public.idx_ump_root_pin_id') AS dropped_idx_root,
@@ -191,8 +200,16 @@ export async function runPg16SchemaAndCryptoTests(sql) {
   assert.equal(created.dropped_idx_cgn_mod20, null, 'dead idx_cgn_seed_mod20 must be dropped');
   assert.equal(created.dropped_idx_cgn_cand_mod20, null, 'dead idx_cgn_candidate_mod20 must be dropped');
   assert.equal(created.dropped_idx_cpgs_mod20, null, 'dead idx_cpgs_queued_mod20 must be dropped');
-  assert.ok(created.idx_ctp_active_mod20, 'live idx_ctp_active_mod20 must exist');
-  assert.ok(created.idx_ww_pin_mod20, 'idx_ww_pin_active_mod20 must exist');
+  assert.equal(created.dropped_idx_ksp_mod20, null, '017 must drop obsolete idx_ksp_hashtext_mod20');
+  assert.equal(created.dropped_idx_ctp_mod20, null, '017 must drop obsolete idx_ctp_active_mod20');
+  assert.equal(created.dropped_idx_wnp_mod20, null, '017 must drop obsolete idx_wnp_active_mod20');
+  assert.equal(created.dropped_idx_ww_pin_mod20, null, '017 must drop obsolete idx_ww_pin_active_mod20');
+  assert.ok(created.idx_cbp_mod20, '017 must preserve idx_cbp_hashtext_mod20');
+  assert.ok(created.idx_wctp_mod20, '017 must preserve idx_wctp_active_mod20');
+  assert.ok(created.p1b_wb, '017 must create phase1b_work_batches');
+  assert.ok(created.idx_p1b_wb_ws, '017 must create idx_p1b_wb_workspace_id');
+  assert.ok(created.idx_p1b_wb_claimable, '017 must create idx_p1b_wb_claimable');
+  assert.ok(created.idx_p1b_wb_created_at, '017 must create idx_p1b_wb_created_at');
   assert.ok(created.idx_wnp_src_kw, '004 idx_wnp_ws_source_kw_seen must exist');
   assert.ok(created.idx_wnp_seed_q, '004 idx_wnp_ws_seed_query_lower_seen must exist');
   assert.equal(created.dropped_idx_root, null, 'idx_ump_root_pin_id must be dropped');

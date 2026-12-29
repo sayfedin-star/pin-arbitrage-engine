@@ -180,7 +180,8 @@ export async function runPhase4A2SingleKeywordSwitchParityTests() {
     return [];
   });
   const compactRes = await runKeywordFleetDispatch({ sql: compactModeASql, env: { WORKSPACE_ID: '2', ...dynEnv } });
-  assert.deepEqual([compactRes.phase1aTaskCount, compactRes.phase1bTaskCount, compactRes.matrixTasks[0].compact_matrix, compactRes.matrixTasks[0].serp_keyword_ids, compactRes.matrixTasks[0].velocity_keyword_ids], [3, 20, true, '', '']);
+  // PR-13 linear Phase-1B sizing: 55 keywords * 20 * 1.5 = 1650 pins -> ceil(1650/150) = 11 shards (no divisor-of-20 snap)
+  assert.deepEqual([compactRes.phase1aTaskCount, compactRes.phase1bTaskCount, compactRes.matrixTasks[0].compact_matrix, compactRes.matrixTasks[0].serp_keyword_ids, compactRes.matrixTasks[0].velocity_keyword_ids], [3, 11, true, '', '']);
   assert.ok(Buffer.byteLength(JSON.stringify(compactRes.matrixTasks), 'utf8') < 256 * 1024);
 
   const zeroSerpCreatorSql = createMockSql((q) => {

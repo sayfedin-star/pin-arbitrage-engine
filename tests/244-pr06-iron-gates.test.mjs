@@ -321,11 +321,11 @@ describe('244.3 Iron Gate G3 — patch-postgres.mjs --check & Fail-Closed Apply'
 });
 
 describe('244.4 Iron Gate G5 — Declarative AST Retired-Symbol Guard', () => {
-  it('enforces all 32 retired V6-001, V6-014 & PR-12/V6-018 symbols with strict AST SQL-context scoping and zero non-SQL false positives', async () => {
+  it('enforces all 40 retired V6-001, V6-014, PR-12/V6-018 & PR-13/V6-017 symbols with strict AST SQL-context scoping and zero non-SQL false positives', async () => {
     const reg = getRetiredSymbolRegistryForTest();
-    assert.equal(reg.length, 32);
+    assert.equal(reg.length, 40);
     const names = reg.map((r) => r.symbol);
-    assert.ok(names.includes('pin_visual_search_cache') && names.includes('competitor_seed_pins') && names.includes('STAGE7_CUTOFF_REACHED'));
+    assert.ok(names.includes('pin_visual_search_cache') && names.includes('competitor_seed_pins') && names.includes('STAGE7_CUTOFF_REACHED') && names.includes('idx_ctp_active_mod20') && names.includes('allowCooldownProbe'));
 
     for (const sym of names) {
       const src = `export const q = (sql) => sql\`SELECT ${sym} FROM t\`;`;
@@ -336,7 +336,9 @@ describe('244.4 Iron Gate G5 — Declarative AST Retired-Symbol Guard', () => {
       'snowball_hops_executed', 'snowball_parent_pin_id', 'snowball_hop', 'individual_prod_score',
       'recgpt_transition_score', 'sequence_role', 'owner_user_id', 'competitor_seed_pins',
       'DEFAULT_OVERNIGHT_TAIL_CUTOFF_UTC', 'parseOvernightTailCutoffUtc', 'evaluateOvernightTailCutoff',
-      'STAGE7_CUTOFF_REACHED', 'stage7_cutoff_reached'
+      'STAGE7_CUTOFF_REACHED', 'stage7_cutoff_reached',
+      'idx_ksp_hashtext_mod20', 'idx_ctp_active_mod20', 'idx_wnp_active_mod20', 'idx_ww_pin_active_mod20',
+      'allowCooldownProbe', 'createFleetPidgetsCooldownState', 'executeFleetCooldownChunkLoop', 'queryDueVelocityMod20Buckets'
     ];
     for (const sym of globalV614) {
       const nonSql = `export const k = '${sym}';`;
@@ -383,7 +385,7 @@ describe('244.4 Iron Gate G5 — Declarative AST Retired-Symbol Guard', () => {
 
     const safeNonSql = [
       '/** Retired: pin_visual_search_cache, app_settings, cluster_arbitrage_metrics, extraction_targets */\nexport const ok = 1;\n',
-      "export const q = `SELECT to_regclass('public.newborn_daily_anchors'), to_regclass('public.newborn_rule_profiles'), to_regclass('public.competitor_seed_pins')`;",
+      "export const q = `SELECT to_regclass('public.newborn_daily_anchors'), to_regclass('public.newborn_rule_profiles'), to_regclass('public.competitor_seed_pins'), to_regclass('public.idx_ctp_active_mod20'), to_regclass('public.idx_ksp_hashtext_mod20'), to_regclass('public.idx_wnp_active_mod20'), to_regclass('public.idx_ww_pin_active_mod20')`;",
       "export const RETIRED_WORKSPACE_SETTING_KEYS = new Set(['min_save_count', 'watchlist_pins_related_limit', 'watchlist_pins_auto_related_enabled', 'newborn_max_daily_campaigns', 'extraction_targets']);",
       "export const RETIRED_SETTINGS_WIRE_KEYS = ['min_save_count', 'watchlist_pins_related_limit', 'watchlist_pins_auto_related_enabled', 'newborn_max_daily_campaigns', 'extraction_targets'];",
       "export const f = (searchParams, WORKSPACE_OPERATIONAL_DEFAULTS) => [searchParams.get('min_save_count'), WORKSPACE_OPERATIONAL_DEFAULTS.extraction_targets];"

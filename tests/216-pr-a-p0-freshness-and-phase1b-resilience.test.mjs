@@ -4,8 +4,8 @@
  * PR-A Behavioral Regression Suite (`<= 490 NL`, zero `node:fs`, zero public IPv4):
  * - 216.1 Pin Dossier Option A (strict pins_daily_metrics purity, dual_serp.last_crawled_at, UI notice, 13-key wire lock)
  * - 216.2 Unified 24h Freshness Policy (MAX_24H_VELOCITY_STALENESS_DAYS = 2 across Dossier, Rolling Gains & all SQL surfaces)
- * - 216.3 Full 20-Shard Safe-Zone Phase 1B Sizing & Orthogonal Retry-Pass Anti-Pinning Fan-Out
- * - 216.4 Fleet Pidgets C=1 Cooldown-Probe Recovery, Strict Pidgets Purity & Unified hydration_attempted_utc / Pass-3 Resume
+ * - 216.3 Linear 1..20 Phase 1B Sizing & Clean Manifest (Zero shard_salt / due_mod20_buckets)
+ * - 216.4 Fleet Pidgets 600s Fail-Fast on 429 (0 Probe Sleeps), Strict Pidgets Purity & Unified hydration_attempted_utc / Pass-3 Resume
  * - 216.5 Stage 8 Fail-Closed Observability (recovered Pass-3 green vs unresolved telemetry loss critical + safe cleanup)
  */
 
@@ -253,23 +253,21 @@ describe('216.2 Unified 24h Freshness Policy Across Dossier, Rolling Gains, Rada
   });
 });
 
-describe('216.3 Full 20-Shard Safe-Zone Phase 1B Sizing & Orthogonal Retry Fan-Out', () => {
-  it('utilizes all 20 shards for 6,609-pin sweeps and 2,733 catch-ups, fans out 330-pin retries to 4 IPs, and emits salted mod-20 SQL', async () => {
+describe('216.3 Linear 1..20 Phase 1B Sizing & Clean Dynamic Queue Manifest', () => {
+  it('sizes Phase 1B linearly 1..20 across catch-ups/sweeps and omits retired shard_salt & due_mod20_buckets from manifest', async () => {
     const plan = (due, maxShards = 20) => computePhase1BWorkloadPlan({ existingDuePinsToday: due, enableSerpHarvest: false, maxShards }).shardCount;
-    assert.deepEqual([plan(0), plan(25), plan(50), plan(51), plan(330), plan(700), plan(1200), plan(2733), plan(6609)], [0, 1, 1, 2, 4, 5, 10, 20, 20]);
-    assert.deepEqual([plan(6609, 20), plan(6609, 16), plan(6609, 12), plan(6609, 6)], [20, 10, 10, 5]);
+    assert.deepEqual([plan(0), plan(25), plan(50), plan(51), plan(330), plan(700), plan(1200), plan(2733), plan(6609)], [0, 1, 1, 2, 3, 5, 8, 19, 20]);
+    assert.deepEqual([plan(6609, 20), plan(6609, 16), plan(6609, 12), plan(6609, 6)], [20, 16, 12, 6]);
 
-    const saltedFrag = shardModSql(null, 'ksp.pin_id', 2, 4, { shardSalt: 'retry_pass2', activeBuckets: [7] }).toString();
-    assert.match(saltedFrag, /ABS\(hashtext\(ksp\.pin_id::text\)::bigint\) % 20\) = ANY\(\[7\]::bigint\[\]\)/i);
-    assert.match(saltedFrag, /ABS\(hashtext\(\(ksp\.pin_id::text \|\| ':' \|\| 'retry_pass2'\)\)::bigint\) % 4\) = 2/i);
+    const modFrag = shardModSql(null, 'ksp.pin_id', 2, 4).toString();
+    assert.match(modFrag, /ABS\(hashtext\(ksp\.pin_id::text\)::bigint\) % 20\) = ANY\(/i);
 
-    // End-to-end Stage 0 retry dispatch stores shard_salt + due_mod20_buckets in daily_pulse_manifest
+    // End-to-end Stage 0 retry dispatch stores clean manifest without retired shard_salt / due_mod20_buckets
     let savedManifest = null;
     const retrySql = createMockSql((q, vals) => {
       if (/FROM workspace_settings/i.test(q)) return [{ workspace_id: 1, default_serp_top_n: 25 }];
       if (/FROM tracked_keywords tk/i.test(q)) return [{ id: 1, keyword: 'protein bowls', category: 'Food' }];
       if (/AS remaining/i.test(q)) return [{ remaining: 330 }];
-      if (/AS mod20_bucket/i.test(q)) return [{ mod20_bucket: 7 }];
       if (/INSERT INTO trends_cache/i.test(q)) {
         const raw = vals[2]?.value ?? vals[2];
         savedManifest = typeof raw === 'string' ? JSON.parse(raw) : raw;
@@ -281,24 +279,23 @@ describe('216.3 Full 20-Shard Safe-Zone Phase 1B Sizing & Orthogonal Retry Fan-O
       sql: retrySql,
       env: { WORKSPACE_ID: '1', TRIGGER_SOURCE: 'overnight', ENABLE_SERP_HARVEST: 'false' }
     });
-    assert.deepEqual([out.phase1aTaskCount, out.phase1bTaskCount], [0, 4]);
-    assert.ok(savedManifest?.shard_salt && savedManifest.shard_salt.startsWith('retry_'));
-    assert.deepEqual(savedManifest?.due_mod20_buckets, [7]);
+    assert.deepEqual([out.phase1aTaskCount, out.phase1bTaskCount], [0, 3]);
+    assert.equal('shard_salt' in (savedManifest || {}), false);
+    assert.equal('due_mod20_buckets' in (savedManifest || {}), false);
   });
 });
 
-describe('216.4 Fleet Pidgets C=1 Cooldown-Probe Recovery, Strict Purity & Unified Predicate/Pass-3 Resume', () => {
-  it('recovers from 429 via cooldown-wait + C=1 probe, defers hard Retry-After: 600 cleanly, and never falls back to PinResource', async () => {
+describe('216.4 Fleet Pidgets 600s Fail-Fast on 429, Strict Purity & Unified Predicate/Pass-3 Resume', () => {
+  it('fails fast for 600s on 429 with 0 probe sleeps, defers remaining chunks immediately, and never falls back to PinResource', async () => {
     globalPidgetsCircuitBreaker.reset();
     const ids150 = Array.from({ length: 150 }, (_, i) => String(900000000100 + i));
-    const cooldownWaits = [];
+    const probeSleeps = [];
     let callIdx = 0;
-    const recovered = await fetchPinsBatchFromPidgets(ids150, {
-      cooldownRecovery: true,
-      paceMinMs: 0,
-      paceMaxMs: 0,
+    const midTrip = await fetchPinsBatchFromPidgets(ids150, {
+      concurrency: 1,
       randomFn: () => 0,
-      cooldownSleepFn: async (ms) => { cooldownWaits.push(ms); },
+      sleepFn: async (ms) => { probeSleeps.push(ms); },
+      retrySleepFn: async (ms) => { probeSleeps.push(ms); },
       circuitBreaker: globalPidgetsCircuitBreaker,
       fetchImpl: async (url) => {
         callIdx += 1;
@@ -308,23 +305,22 @@ describe('216.4 Fleet Pidgets C=1 Cooldown-Probe Recovery, Strict Purity & Unifi
         return makeJsonResponse({ data: { pins: slice.map((id) => ({ id, repin_count: 10, aggregated_pin_data: { aggregated_stats: { saves: 25 } } })) } }, 200);
       }
     });
-    assert.deepEqual([recovered.ok, recovered.failedChunks, recovered.size, callIdx, cooldownWaits], [true, 0, 150, 4, [18000]]);
-    assert.equal(globalPidgetsCircuitBreaker.isOpen(), false, 'Successful C=1 probe must close pidgets circuit breaker');
+    assert.deepEqual([midTrip.ok, midTrip.rateLimited, midTrip.failedChunks, midTrip.size, callIdx, probeSleeps.length], [false, true, 2, 150, 2, 0]);
+    assert.equal(globalPidgetsCircuitBreaker.isOpen(), true, '429 must leave pidgets circuit breaker OPEN for 600s');
+    assert.ok(globalPidgetsCircuitBreaker.getRemainingCooldownMs() > 590_000 && midTrip.retryAfter >= 595 && midTrip.retryAfter <= 600);
 
-    // Hard Retry-After: 600 (> 180s shard cooldown budget) defers remaining chunks immediately with 0 cooldown waits
+    // Hard Retry-After: 600 on chunk 1 defers all 3 chunks immediately with 1 fetch & 0 sleeps
     globalPidgetsCircuitBreaker.reset();
     const hardWaits = [];
     let hardCalls = 0;
     const hardRes = await fetchPinsBatchFromPidgets(ids150, {
-      cooldownRecovery: true,
-      paceMinMs: 0,
-      paceMaxMs: 0,
-      maxCooldownBudgetMs: 180_000,
-      cooldownSleepFn: async (ms) => { hardWaits.push(ms); },
+      concurrency: 1,
+      sleepFn: async (ms) => { hardWaits.push(ms); },
+      retrySleepFn: async (ms) => { hardWaits.push(ms); },
       circuitBreaker: globalPidgetsCircuitBreaker,
       fetchImpl: async () => { hardCalls += 1; return makeJsonResponse({}, 429, { 'retry-after': '600' }); }
     });
-    assert.deepEqual([hardRes.ok, hardRes.rateLimited, hardRes.failedChunks, hardCalls, hardWaits.length], [false, true, 3, 1, 0]);
+    assert.deepEqual([hardRes.ok, hardRes.rateLimited, hardRes.failedChunks, hardCalls, hardWaits.length, hardRes.retryAfter], [false, true, 3, 1, 0, 600]);
     globalPidgetsCircuitBreaker.reset();
 
     // Strict Pidgets purity: thrown Pidgets batch failure must NEVER fall back to PinResource (0 hybrid calls)

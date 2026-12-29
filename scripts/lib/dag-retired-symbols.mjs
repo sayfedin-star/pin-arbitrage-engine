@@ -5,8 +5,9 @@
  * Declarative Acorn AST retired-symbol guard walking string/template literals
  * (exempting `scripts/migrations/*.sql`, comments/JSDoc, and explicit `allowRegclassCheck` entries).
  *
- * Enforces all 32 retired symbols (10 V6-001 tables + 15 PR-08 V6-014 dropped table/columns
- * + 7 PR-12 retired V6-018 table/column & Stage-7 cutoff symbols),
+ * Enforces all 40 retired symbols (10 V6-001 tables + 15 PR-08 V6-014 dropped table/columns
+ * + 7 PR-12 retired V6-018 table/column & Stage-7 cutoff symbols
+ * + 8 PR-13 V6-017 dropped Phase-1B mod20 indexes & legacy Pidgets/mod20 symbols),
  * applying lexical per-scope Acorn AST SQL-context tracking (`sql`/`tx`/`db`/`.noRetry`/`sp`/
  * `reservedConn`, `buildSqlOrFrag`, `execComposedSql`, `sqlFrag`, `fragSqlAdapter`, `shardModSql`,
  * `makeRawSqlFragment`, `.unsafe`, and `postgres.js` dynamic identifier calls) to colliding
@@ -60,7 +61,16 @@ const RETIRED_SYMBOL_REGISTRY = Object.freeze([
   Object.freeze({ symbol: 'parseOvernightTailCutoffUtc', kind: 'symbol', retiredIn: 'PR-12', allowRegclassCheck: false, sqlContextOnly: false }),
   Object.freeze({ symbol: 'evaluateOvernightTailCutoff', kind: 'symbol', retiredIn: 'PR-12', allowRegclassCheck: false, sqlContextOnly: false }),
   Object.freeze({ symbol: 'STAGE7_CUTOFF_REACHED', kind: 'symbol', retiredIn: 'PR-12', allowRegclassCheck: false, sqlContextOnly: false }),
-  Object.freeze({ symbol: 'stage7_cutoff_reached', kind: 'symbol', retiredIn: 'PR-12', allowRegclassCheck: false, sqlContextOnly: false })
+  Object.freeze({ symbol: 'stage7_cutoff_reached', kind: 'symbol', retiredIn: 'PR-12', allowRegclassCheck: false, sqlContextOnly: false }),
+  // PR-13 Migration 017 retired Phase-1B mod20 indexes & legacy Pidgets/mod20 symbols
+  Object.freeze({ symbol: 'idx_ksp_hashtext_mod20', kind: 'index', retiredIn: 'V6-017', allowRegclassCheck: true, sqlContextOnly: false }),
+  Object.freeze({ symbol: 'idx_ctp_active_mod20', kind: 'index', retiredIn: 'V6-017', allowRegclassCheck: true, sqlContextOnly: false }),
+  Object.freeze({ symbol: 'idx_wnp_active_mod20', kind: 'index', retiredIn: 'V6-017', allowRegclassCheck: true, sqlContextOnly: false }),
+  Object.freeze({ symbol: 'idx_ww_pin_active_mod20', kind: 'index', retiredIn: 'V6-017', allowRegclassCheck: true, sqlContextOnly: false }),
+  Object.freeze({ symbol: 'allowCooldownProbe', kind: 'symbol', retiredIn: 'PR-13', allowRegclassCheck: false, sqlContextOnly: false }),
+  Object.freeze({ symbol: 'createFleetPidgetsCooldownState', kind: 'symbol', retiredIn: 'PR-13', allowRegclassCheck: false, sqlContextOnly: false }),
+  Object.freeze({ symbol: 'executeFleetCooldownChunkLoop', kind: 'symbol', retiredIn: 'PR-13', allowRegclassCheck: false, sqlContextOnly: false }),
+  Object.freeze({ symbol: 'queryDueVelocityMod20Buckets', kind: 'symbol', retiredIn: 'PR-13', allowRegclassCheck: false, sqlContextOnly: false })
 ]);
 
 function escapeRegex(str) {

@@ -1,16 +1,15 @@
 /**
  * scripts/lib/keyword-velocity-mode-a.mjs
  *
- * Execution Mode A (`keyword_sweep`): Global Two-Phase Distributed Pin-Partition Fleet.
+ * Execution Mode A (`keyword_sweep`): Global Two-Phase Distributed Pin-Swarm Fleet.
  * Unions Dual-SERP pins + `campaign_tracked_pins` + `workspace_watchlist` (non-paused)
- * + 100% `workspace_newborn_pins` + `workspace_creator_tracked_pins` + full-sweep board pins.
+ * + 100% `workspace_newborn_pins` + `workspace_creator_tracked_pins` + full-sweep board pins
+ * via the Phase-1B dynamic PG16 work-stealing batch queue.
  */
 
 import crypto from 'node:crypto';
-import { withDbRetry } from '../../src/db/client.mjs';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { sleepAbortable } from '../../src/utils.mjs';
-import { liveMasterPinPredicateSql } from '../../src/lib/live-pin-sql.mjs';
 import { shardModSql, activeSerpCampaignFilterSql, activeVelocityCampaignFilterSql, activeScopedKeywordWhereSql } from '../../src/lib/sql-guards.mjs';
 import { clampInt, isWildcardTarget, splitCsv, toPositiveIntOrNull } from './fleet-matrix.mjs';
 import { appendStepSummary } from './fleet-runner.mjs';
@@ -21,16 +20,14 @@ import {
   claimPhase1AKeywordLeaseBatch, releasePhase1ALeaseTokenBatch, runPhase1AWorkStealingSweep
 } from './keyword-velocity-lease-queue.mjs';
 import {
-  fetchCampaignTrackedPinsForWorker, fetchWatchlistPinsForWorker, fetchNewbornInboxPinsForWorker,
-  fetchCreatorTrackedPinsForWorker, fetchFullSweepWatchlistBoardPinsForWorker,
-  loadPhase1AWorkStealingWorkspaces, runPhase1ASerpBatch, runStage1ExpansionSafe,
-  inspectAndFlushVelocitySlice, shouldFailVelocitySliceExit
+  loadPhase1AWorkStealingWorkspaces, runPhase1ASerpBatch, runStage1ExpansionSafe
 } from './keyword-velocity-pools.mjs';
-import { resolvePhase1BForceFlags, resolvePhase1BEmptyAnnotationRetryConfig, phase1bDuePinPredicateSql } from './keyword-velocity-hydrate.mjs';
+import { shouldFailVelocitySliceExit } from './keyword-velocity-phase1b.mjs';
+import { runPhase1BDynamicQueueWorker } from './phase1b-work-batches.mjs';
+import { resolvePhase1BForceFlags, resolvePhase1BEmptyAnnotationRetryConfig } from './keyword-velocity-hydrate.mjs';
 
 const PHASE1A_SOFT_WALL_CLOCK_MS = 50 * 60 * 1000;
 const isTestEnv = () => process.env.NODE_ENV === 'test' || Boolean(process.env.NODE_TEST_CONTEXT);
-const PRIORITY_FLAGS = ['is_campaign_tracked', 'is_watchlist_pin', 'is_newborn_inbox_pin', 'is_creator_tracked_pin', 'is_full_sweep_board_pin'];
 
 async function queryModeAKeywordIds(sql, { workspaceIdInput = null, filterSqlFn, terms = [] }) {
   const whereSql = activeScopedKeywordWhereSql(sql, { workspaceId: workspaceIdInput, filterSqlFn });
@@ -59,47 +56,6 @@ async function queryModeACompactSerpSlice(sql, {
   return (rows || []).map((r) => toPositiveIntOrNull(r.id)).filter((n) => n !== null);
 }
 
-async function queryModeAGlobalSerpPins(phase1bSqlA, {
-  velocityKeywordIds = [], useUnscopedGlobalVelocitySql = false, workspaceIdInput = null,
-  workerIndex = 0, workerTotal = 1, duePredicateSql = null, shardOpts = null,
-  retryOpts = { maxRetries: 2, baseDelayMs: 1500, maxDelayMs: 6000, retryOnStatementTimeout: true }
-}) {
-  if (!useUnscopedGlobalVelocitySql && (!Array.isArray(velocityKeywordIds) || velocityKeywordIds.length === 0)) return [];
-  const effectiveDueSql = duePredicateSql ?? phase1bSqlA``;
-  const notIgnoredSql = phase1bSqlA`NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ksp.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)`;
-  const skinnyColsSql = phase1bSqlA`ksp.pin_id, ksp.keyword_id, ksp.rank_position, ksp.last_known_rank, ksp.guest_rank_position, ksp.last_known_guest_rank, ksp.crawled_at, ksp.updated_at, ksp.is_displaced`;
-  const shardAndUmpSql = phase1bSqlA`AND ksp.pin_id IS NOT NULL AND ksp.pin_id <> '' AND ${shardModSql(phase1bSqlA, 'ksp.pin_id', workerIndex, workerTotal, shardOpts)} AND ${liveMasterPinPredicateSql(phase1bSqlA, 'ump')} ${effectiveDueSql} AND ${notIgnoredSql}`;
-  const orderSql = phase1bSqlA`ORDER BY ksp.pin_id, ksp.is_displaced ASC, LEAST(COALESCE(ksp.rank_position, 9999), COALESCE(ksp.guest_rank_position, 9999)) ASC;`;
-
-  if (useUnscopedGlobalVelocitySql) {
-    return await withDbRetry(() => phase1bSqlA`
-      WITH active_velocity_ws_keywords AS MATERIALIZED (
-        SELECT DISTINCT kfi.workspace_id, kfi.keyword_id
-        FROM keyword_folder_items kfi
-        JOIN keyword_folders kf ON kf.id = kfi.folder_id AND kf.workspace_id = kfi.workspace_id
-        WHERE kfi.is_active = TRUE AND (${workspaceIdInput}::int IS NULL OR kf.workspace_id = ${workspaceIdInput})
-          AND ${activeVelocityCampaignFilterSql(phase1bSqlA, 'kf')}
-        UNION
-        SELECT wk.workspace_id, wk.keyword_id FROM workspace_keywords wk
-        WHERE wk.is_active = TRUE AND (${workspaceIdInput}::int IS NULL OR wk.workspace_id = ${workspaceIdInput})
-          AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi_any WHERE kfi_any.workspace_id = wk.workspace_id AND kfi_any.keyword_id = wk.keyword_id)
-      )
-      SELECT DISTINCT ON (ksp.pin_id) ${skinnyColsSql}
-      FROM keyword_serp_positions ksp
-      JOIN active_velocity_ws_keywords awk ON awk.workspace_id = ksp.workspace_id AND awk.keyword_id = ksp.keyword_id
-      JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
-      WHERE (${workspaceIdInput}::int IS NULL OR ksp.workspace_id = ${workspaceIdInput}) ${shardAndUmpSql}
-      ${orderSql}`, retryOpts);
-  }
-  return await withDbRetry(() => phase1bSqlA`
-    SELECT DISTINCT ON (ksp.pin_id) ${skinnyColsSql}
-    FROM keyword_serp_positions ksp
-    JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
-    WHERE ksp.keyword_id = ANY(${velocityKeywordIds})
-      AND (${workspaceIdInput}::int IS NULL OR ksp.workspace_id = ${workspaceIdInput}) ${shardAndUmpSql}
-    ${orderSql}`, retryOpts);
-}
-
 export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
   const {
     fleetPhase = 'all', workerIndex, workerTotal, compactMatrix = false,
@@ -110,10 +66,8 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
     keywordIdsInput = [], serpKeywordIdsInput = keywordIdsInput,
     allKeywordIdsInput = [], allSerpKeywordIdsInput = [], velocityKeywordIdsInput = allKeywordIdsInput,
     workspaceIdInput, intakeBatchId = '', cookie, stepSummaryPath, explicitMaxSerpPins,
-    maxCatalogInspect, enableSerpHarvest, softWallClockMs = null, manifestKey = '',
-    targetUtcDate = null, shardSalt = null, dueMod20Buckets = null, pidgetsCooldownState = null
+    enableSerpHarvest, softWallClockMs = null, manifestKey = '', targetUtcDate = null
   } = cfg;
-  const shardOpts = shardSalt ? { shardSalt, activeBuckets: dueMod20Buckets } : null;
   const runPhase1A = fleetPhase !== 'phase1b';
   const runPhase1B = fleetPhase !== 'phase1a';
 
@@ -134,7 +88,6 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
     else if (targetKeyword && workerTotal === 1) velocityKeywordIds = await queryModeAKeywordIds(sql, { workspaceIdInput, filterSqlFn: activeVelocityCampaignFilterSql, terms: [targetKeyword] });
   }
 
-  const baseSql = sql?.noRetry || sql;
   const { bypassSameDaySkip } = resolvePhase1BForceFlags(cfg);
   const useWorkStealingSweep = Boolean(
     runPhase1A && enableSerpHarvest && !hasExplicitKeywordIdsEnv && serpKeywordIdsInput.length === 0
@@ -183,33 +136,8 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
     runPhase1A && runExpansion && workspaceIdInput && (expansionKeywordIdsInput.length > 0 || (compactMatrix && (!isTargetedCommaRun || Boolean(intakeBatchId) || commaTargets.length > 0)))
   );
 
-  let cachedRetryConfig = null;
-  const getRetryConfig = async () => {
-    if (!cachedRetryConfig) cachedRetryConfig = await resolvePhase1BEmptyAnnotationRetryConfig(sql, { workspaceId: workspaceIdInput, logPrefix: '[Mode A]' });
-    return cachedRetryConfig;
-  };
-  const fetchStandalonePools = (target, retryCfg) => {
-    const poolOpts = {
-      workerIndex, workerTotal, workspaceId: workspaceIdInput, skipSameDayUtc: !bypassSameDaySkip,
-      ...(targetUtcDate ? { targetUtcDate } : {}),
-      ...(shardSalt ? { shardSalt, activeBuckets: dueMod20Buckets } : {}),
-      ...(retryCfg || {})
-    };
-    return Promise.all([
-      fetchCampaignTrackedPinsForWorker(target, poolOpts),
-      fetchWatchlistPinsForWorker(target, poolOpts),
-      fetchNewbornInboxPinsForWorker(target, poolOpts),
-      fetchCreatorTrackedPinsForWorker(target, poolOpts),
-      fetchFullSweepWatchlistBoardPinsForWorker(target, poolOpts)
-    ]);
-  };
-
-  const preCheckPools = (runPhase1B && !isTargetedCommaRun && !useUnscopedGlobalVelocitySql && velocityKeywordIds.length === 0)
-    ? await fetchStandalonePools(baseSql, await getRetryConfig())
-    : [[], [], [], [], []];
-
-  if (!useUnscopedGlobalVelocitySql && velocityKeywordIds.length === 0 && mySerpKeywordIds.length === 0 && !(activeWorkStealingSweep && eligibleWorkStealingWids.length > 0) && !hasExpansionWork && preCheckPools.every((arr) => arr.length === 0)) {
-    console.log('[!] No active keywords, expansions, tracked pins, Watchlist pins, Creator pins, or Newborn inbox pins in this worker slice. Exiting cleanly.');
+  if (isTargetedCommaRun && velocityKeywordIds.length === 0 && mySerpKeywordIds.length === 0 && !(activeWorkStealingSweep && eligibleWorkStealingWids.length > 0) && !hasExpansionWork) {
+    console.log('[!] No active keywords, expansions, or velocity targets in this scoped worker slice. Exiting cleanly.');
     return;
   }
 
@@ -325,68 +253,37 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
   }
 
   if (signal?.aborted) return;
-  if (workerTotal > 1 && workerIndex > 0 && !isTestEnv()) await sleepAbortable(Math.min(15000, workerIndex * 750), signal);
-
-  const phase1bSqlA = sql?.noRetry || sql;
-  const retryConfig = await getRetryConfig();
-  const duePredicateSql = phase1bDuePinPredicateSql(phase1bSqlA, { alias: 'ump', bypassSameDaySkip, targetUtcDate, ...retryConfig });
-  let myPins = await queryModeAGlobalSerpPins(phase1bSqlA, {
-    velocityKeywordIds, useUnscopedGlobalVelocitySql, workspaceIdInput, workerIndex, workerTotal, duePredicateSql, shardOpts
-  });
-
-  const [campaignTrackedPins, watchlistPins, newbornInboxPins, creatorTrackedPins, fullSweepBoardPins] = isTargetedCommaRun
-    ? [[], [], [], [], []]
-    : (!useUnscopedGlobalVelocitySql && velocityKeywordIds.length === 0 ? preCheckPools : await fetchStandalonePools(phase1bSqlA, retryConfig));
-
-  const extraTrackedPins = [...campaignTrackedPins, ...watchlistPins, ...newbornInboxPins, ...creatorTrackedPins, ...fullSweepBoardPins];
-  if (extraTrackedPins.length > 0) {
-    const existingPinMap = new Map(myPins.map((p) => [String(p.pin_id), p]));
-    for (const extraPin of extraTrackedPins) {
-      if (!extraPin?.pin_id) continue;
-      const pid = String(extraPin.pin_id);
-      const existing = existingPinMap.get(pid);
-      if (existing) { for (const f of PRIORITY_FLAGS) if (extraPin[f]) existing[f] = true; }
-      else { existingPinMap.set(pid, extraPin); myPins.push(extraPin); }
-    }
-  }
-
-  const isPriorityPin = (p) => PRIORITY_FLAGS.some((f) => Boolean(p[f]));
-  myPins.sort((a, b) => {
-    const prioA = isPriorityPin(a), prioB = isPriorityPin(b);
-    if (prioA !== prioB) return prioA ? -1 : 1;
-    if (Boolean(a.is_displaced) !== Boolean(b.is_displaced)) return a.is_displaced ? 1 : -1;
-    const rA = Number(a.rank_position) || Number(a.guest_rank_position) || Number(a.last_known_rank) || Number(a.last_known_guest_rank) || 9999;
-    const rB = Number(b.rank_position) || Number(b.guest_rank_position) || Number(b.last_known_rank) || Number(b.last_known_guest_rank) || 9999;
-    return rA !== rB ? rA - rB : String(a.pin_id).localeCompare(String(b.pin_id));
-  });
-
-  if (maxCatalogInspect > 0) {
-    const perWorkerCap = Math.max(myPins.filter(isPriorityPin).length, Math.max(1, Math.ceil(maxCatalogInspect / workerTotal)));
-    if (myPins.length > perWorkerCap) myPins = myPins.slice(0, perWorkerCap);
-  }
-
-  console.log(`[*] Worker #${workerIndex + 1}/${workerTotal} Assigned Unique Slice: ${myPins.length} pins (${myPins.filter((p) => !p.is_displaced).length} active + ${myPins.filter((p) => p.is_displaced).length} vault | newborn=${newbornInboxPins.length} | creator=${creatorTrackedPins.length + fullSweepBoardPins.length})`);
-  if (myPins.length === 0) {
+  if (isTargetedCommaRun && velocityKeywordIds.length === 0) {
     if (phase1aTotalFailureA && !signal?.aborted) process.exitCode = 1;
     return;
   }
+  if (workerTotal > 1 && workerIndex > 0 && !isTestEnv()) await sleepAbortable(Math.min(15000, workerIndex * 750), signal);
 
+  const retryConfig = await resolvePhase1BEmptyAnnotationRetryConfig(sql, { workspaceId: workspaceIdInput, logPrefix: '[Mode A]' });
   const fleetContext = { is_global_fleet: true, is_synthetic_context: true, all_keyword_ids: velocityKeywordIds, workspace_id: workspaceIdInput, id: null };
   const {
-    enrichedList, unifiedDbSynced, cachedCount, fetchedCount, deadCount, skippedSameDayCount,
-    sameDayAttemptSkippedCount = 0, stampedStubCount = 0, transientDeferredCount = 0, softWallClockHit, remainingCount
-  } = await inspectAndFlushVelocitySlice({
-    sql, pins: myPins, context: fleetContext,
+    assignedPinCount = 0, enrichedCount = 0, unifiedDbSynced = 0, cachedCount = 0, fetchedCount = 0, deadCount = 0,
+    skippedSameDayCount = 0, sameDayAttemptSkippedCount = 0, stampedStubCount = 0,
+    transientDeferredCount = 0, softWallClockHit = false, remainingCount = 0, batchesClaimed = 0
+  } = await runPhase1BDynamicQueueWorker({
+    sql, mode: 'keyword_sweep', cfg, context: fleetContext,
     sliceLabel: `Global Swarm Slice ${workerIndex + 1}/${workerTotal}`,
-    workspaceId: workspaceIdInput, logPrefix: '[Mode A]', signal, softWallClockMs, manifestKey, workerIndex, targetUtcDate, retryConfig,
-    ...(pidgetsCooldownState ? { inspectOptions: { pidgetsCooldownState } } : {}),
+    logPrefix: '[Mode A]', workspaceId: workspaceIdInput,
+    scopedKeywordIds: useUnscopedGlobalVelocitySql ? null : velocityKeywordIds,
+    includeStandalonePools: !isTargetedCommaRun,
+    retryConfig, signal,
     hydrationScope: {
       includeSerpKeywordIds: useUnscopedGlobalVelocitySql || velocityKeywordIds.length > 0,
       keywordIds: useUnscopedGlobalVelocitySql ? null : velocityKeywordIds
     }
   });
+  if (assignedPinCount === 0) {
+    if (phase1aTotalFailureA && !signal?.aborted) process.exitCode = 1;
+    return;
+  }
+
   const hydratedSameDaySkipCount = Math.max(0, skippedSameDayCount - sameDayAttemptSkippedCount);
-  console.log(`\n✅ Global Swarm Slice ${workerIndex + 1}/${workerTotal} Complete: Enriched ${enrichedList.length}/${myPins.length} unique pins (hydrated same-day skipped: ${hydratedSameDaySkipCount}, stamped stubs: ${stampedStubCount}, attempt-skipped: ${sameDayAttemptSkippedCount}) | Synced ${unifiedDbSynced} chunk(s) to Unified PostgreSQL${softWallClockHit ? ` [soft-wall-clock: ${remainingCount} deferred]` : ''}${transientDeferredCount > 0 ? ` [pidgets-deferred: ${transientDeferredCount}]` : ''}.`);
+  console.log(`\n✅ Global Swarm Slice ${workerIndex + 1}/${workerTotal} Complete: Enriched ${enrichedCount}/${assignedPinCount} unique pins across ${batchesClaimed} batch(es) (hydrated same-day skipped: ${hydratedSameDaySkipCount}, stamped stubs: ${stampedStubCount}, attempt-skipped: ${sameDayAttemptSkippedCount}) | Synced ${unifiedDbSynced} chunk(s) to Unified PostgreSQL${softWallClockHit ? ` [soft-wall-clock: ${remainingCount} deferred]` : ''}${transientDeferredCount > 0 ? ` [pidgets-deferred: ${transientDeferredCount}]` : ''}.`);
 
   if (stepSummaryPath) {
     const phase1bBudgetMin = Math.round((Number(softWallClockMs ?? process.env.PHASE1B_SOFT_WALL_CLOCK_MS ?? process.env.SOFT_WALL_CLOCK_MS) || 4800000) / 60000);
@@ -396,7 +293,7 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
     if (phase1aTotalFailureA) md += '- **Phase 1A Status**: ⚠️ All assigned SERP harvests failed on this runner\n';
     if (softWallClockHit) md += `- **Phase 1B Soft Wall-Clock**: ⏱️ Cleanly exited at ${phase1bBudgetMin}m budget (**${remainingCount}** pins deferred to bounded resume)\n`;
     if (transientDeferredCount > 0) md += `- **Phase 1B Transient Deferrals**: ⚠️ **${transientDeferredCount}** Pidgets pin(s) deferred to bounded resume\n`;
-    md += `- **Unique Slice Pins (Phase 1B)**: **${myPins.length}** (Newborn Inbox: **${newbornInboxPins.length}**)\n`;
+    md += `- **Unique Slice Pins (Phase 1B)**: **${assignedPinCount}** (Batches Claimed: **${batchesClaimed}**)\n`;
     md += `- **Cached**: **${cachedCount}** (Same-Day Hydrated Skip: **${hydratedSameDaySkipCount}**) | **Live**: **${fetchedCount}** | **Stamped Stubs**: **${stampedStubCount}** | **Same-Day Attempt Skip**: **${sameDayAttemptSkippedCount}** | **Dead/404**: **${deadCount}** | **Synced**: **${unifiedDbSynced > 0 || skippedSameDayCount > 0 ? 'Yes' : 'No'}**\n\n`;
     appendStepSummary(md, stepSummaryPath);
   }
@@ -405,8 +302,8 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
     phase1aFailed: phase1aTotalFailureA,
     softWallClockHit,
     transientDeferredCount,
-    assignedPinCount: myPins.length,
-    enrichedCount: enrichedList.length,
+    assignedPinCount,
+    enrichedCount,
     aborted: Boolean(signal?.aborted)
   })) process.exitCode = 1;
 }

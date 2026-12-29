@@ -160,6 +160,32 @@ describe('246.2 [P0-2] Mode A Exit Code — 100% Pidgets 429 Deferral vs Hard 0-
       console.warn = () => {};
       console.error = () => {};
 
+      const makeQueueMockSql = (pins, extraHandler = () => []) => {
+        let seededRows = [];
+        let claimedOnce = false;
+        const byId = new Map(pins.map((p) => [p.pin_id, p]));
+        return createMockSql((q, vals) => {
+          if (/EXISTS\s*\(\s*SELECT 1 FROM public\.phase1b_work_batches/i.test(q)) return [{ seeded: seededRows.length > 0 }];
+          if (/INSERT INTO public\.phase1b_work_batches/i.test(q)) {
+            const raw = vals[4]?.value ?? vals[4];
+            seededRows = typeof raw === 'string' ? JSON.parse(raw) : (Array.isArray(raw) ? raw : []);
+            return [];
+          }
+          if (/FOR UPDATE OF wb SKIP LOCKED/i.test(q)) {
+            if (claimedOnce || seededRows.length === 0) return [];
+            claimedOnce = true;
+            const allSeededPinIds = seededRows.flatMap((r) => (Array.isArray(r.pin_ids) ? r.pin_ids : []));
+            return [{ batch_id: 1, run_key: vals[0], batch_no: 0, priority_tier: seededRows[0].priority_tier, pin_ids: allSeededPinIds, lease_token: vals[4], attempt_count: 1, requeue_count: 0 }];
+          }
+          if (/FROM universal_master_pins ump/i.test(q) && /WHERE ump\.pin_id = ANY/i.test(q)) {
+            const ids = vals.find(Array.isArray) || [];
+            return ids.map((id) => byId.get(id)).filter(Boolean);
+          }
+          if (/FROM keyword_serp_positions ksp/i.test(q)) return pins;
+          return extraHandler(q, vals);
+        });
+      };
+
       // Case A: 100% Pidgets 429 deferral -> enrichedList.length === 0, transientDeferredCount === 3 -> exitCode MUST stay 0
       resetTransport();
       process.exitCode = 0;
@@ -168,10 +194,7 @@ describe('246.2 [P0-2] Mode A Exit Code — 100% Pidgets 429 Deferral vs Hard 0-
         makeCompletePidgetsPin('971000000002'),
         makeCompletePidgetsPin('971000000003')
       ];
-      const deferSql = createMockSql((q) => {
-        if (/FROM keyword_serp_positions ksp/i.test(q)) return deferredPins;
-        return [];
-      });
+      const deferSql = makeQueueMockSql(deferredPins);
       const logsA = [];
       console.log = (...a) => logsA.push(a.join(' '));
       await withMockedGlobalFetch(
@@ -201,10 +224,7 @@ describe('246.2 [P0-2] Mode A Exit Code — 100% Pidgets 429 Deferral vs Hard 0-
       // Case B: Genuine hard 0-enrichment failure (0 deferrals, non-transient invalid_pin_id 400) -> exitCode MUST be 1
       resetTransport();
       process.exitCode = 0;
-      const hardFailSql = createMockSql((q) => {
-        if (/FROM keyword_serp_positions ksp/i.test(q)) return [makeUnhydratedStubPin('bad')];
-        return [];
-      });
+      const hardFailSql = makeQueueMockSql([makeUnhydratedStubPin('bad')]);
       const logsB = [];
       console.log = (...a) => logsB.push(a.join(' '));
       await withMockedGlobalFetch(
@@ -235,13 +255,12 @@ describe('246.2 [P0-2] Mode A Exit Code — 100% Pidgets 429 Deferral vs Hard 0-
       // Case C: phase1aTotalFailureA === true MUST still set process.exitCode = 1 even if Phase 1B defers 100% via Pidgets 429
       resetTransport();
       process.exitCode = 0;
-      const phase1aFailSql = createMockSql((q, vals) => {
+      const phase1aFailSql = makeQueueMockSql([makeCompletePidgetsPin('973000000001')], (q, vals) => {
         if (/FROM tracked_keywords tk/i.test(q) && /tk\.id = ANY/i.test(q)) {
           return vals[vals.length - 1].map((id) => ({ id, keyword: `kw_${id}`, target_pin_count: 5, metadata: {} }));
         }
         if (/crawl_lease_token/i.test(q) && /RETURNING/i.test(q)) return [{ id: Number(vals[1]) }];
         if (/FROM workspace_settings/i.test(q)) return [{ workspace_id: 2, default_serp_top_n: 5, extraction_targets: {} }];
-        if (/FROM keyword_serp_positions ksp/i.test(q)) return [makeCompletePidgetsPin('973000000001')];
         return [];
       });
       await withMockedGlobalFetch(async (url) => {

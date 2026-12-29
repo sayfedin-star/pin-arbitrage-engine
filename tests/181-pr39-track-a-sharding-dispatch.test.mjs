@@ -86,7 +86,7 @@ describe('181.1 Unified Option A+ Shard Kernel & Divisor-of-20 Snapping', () => 
 
 describe('181.2 Stage 0 Cold-Start (serp ∩ velocity, wk.last_crawled_at IS NULL) vs Pass 2 Safe-Zone Fan-Out', () => {
   it('computes cold-start expectedNewSerpPins strictly on serp ∩ velocity uncrawled rows and fans out Pass 2 across fresh Azure IPs', async () => {
-    // 1. Cold-start 500 uncrawled serp ∩ velocity keywords (Top-N=25) -> 18,750 expected -> 10 shards (largest divisor of 20 <= maxShards=16)
+    // 1. Cold-start 500 uncrawled serp ∩ velocity keywords (Top-N=25) -> 18,750 expected -> 16 shards (linear 1..maxShards=16)
     const kws500 = Array.from({ length: 500 }, (_, i) => ({
       id: i + 1, effective_serp_top_n: 25, last_crawled_at: null, is_uncrawled: true
     }));
@@ -96,7 +96,7 @@ describe('181.2 Stage 0 Cold-Start (serp ∩ velocity, wk.last_crawled_at IS NUL
     });
     assert.deepEqual(
       [cold500.uncrawledSerpVelocityKeywords, cold500.avgTopN, cold500.expectedNewSerpPins, cold500.shardCount],
-      [500, 25, 18750, 10]
+      [500, 25, 18750, 16]
     );
 
     // 2. SERP-only campaign (serp_crawl_enabled=TRUE, velocity_tracking_enabled=FALSE) NEVER inflates Phase 1B
@@ -116,12 +116,12 @@ describe('181.2 Stage 0 Cold-Start (serp ∩ velocity, wk.last_crawled_at IS NUL
     });
     assert.deepEqual([warmZeroDue.uncrawledSerpVelocityKeywords, warmZeroDue.expectedNewSerpPins, warmZeroDue.shardCount], [0, 0, 1]);
 
-    // 4. Pass 2 (enableSerpHarvest=false) ignores uncrawled keywords & fans out remaining due pins across fresh Azure IPs
+    // 4. Pass 2 (enableSerpHarvest=false) ignores uncrawled keywords & linearly sizes remaining due pins across fresh Azure IPs
     const pass2Small = computePhase1BWorkloadPlan({
       existingDuePinsToday: 350, enableSerpHarvest: false,
       serpTargetRows: kws500, velocityTargetRows: kws500, maxShards: 20
     });
-    assert.deepEqual([pass2Small.expectedNewSerpPins, pass2Small.phase1bWorkload, pass2Small.shardCount], [0, 350, 4]);
+    assert.deepEqual([pass2Small.expectedNewSerpPins, pass2Small.phase1bWorkload, pass2Small.shardCount], [0, 350, 3]);
 
     const pass2Zero = computePhase1BWorkloadPlan({
       existingDuePinsToday: 0, enableSerpHarvest: false,
@@ -138,13 +138,13 @@ describe('181.2 Stage 0 Cold-Start (serp ∩ velocity, wk.last_crawled_at IS NUL
       return [];
     });
 
-    // Pass 2 via runKeywordFleetDispatch (ENABLE_SERP_HARVEST=false, 350 remaining) -> 0 Phase 1A, 4 Phase 1B shards
+    // Pass 2 via runKeywordFleetDispatch (ENABLE_SERP_HARVEST=false, 350 remaining) -> 0 Phase 1A, 3 Phase 1B shards
     const pass2Sql = makeDispatchSql({ serpRows: kws500, velRows: kws500, remainingDue: 350 });
     const pass2Out = await runKeywordFleetDispatch({
       sql: pass2Sql,
       env: { WORKSPACE_ID: '2', TRIGGER_SOURCE: 'overnight', ENABLE_SERP_HARVEST: 'false' }
     });
-    assert.deepEqual([pass2Out.phase1aTaskCount, pass2Out.phase1bTaskCount], [0, 4]);
+    assert.deepEqual([pass2Out.phase1aTaskCount, pass2Out.phase1bTaskCount], [0, 3]);
 
     // Workspace mode SQL check (wk.last_crawled_at IS NULL, never tracked_keywords.last_crawled_at)
     const ws2Sql = makeDispatchSql({ serpRows: kws500.slice(0, 60), velRows: kws500.slice(0, 60), remainingDue: 0 });
@@ -152,7 +152,7 @@ describe('181.2 Stage 0 Cold-Start (serp ∩ velocity, wk.last_crawled_at IS NUL
       sql: ws2Sql,
       env: { WORKSPACE_ID: '2', TRIGGER_SOURCE: 'interactive', ENABLE_SERP_HARVEST: 'true' }
     });
-    assert.deepEqual([ws2Out.phase1aTaskCount, ws2Out.phase1bTaskCount], [3, 20]);
+    assert.deepEqual([ws2Out.phase1aTaskCount, ws2Out.phase1bTaskCount], [3, 15]);
     const ws2SerpQ = ws2Sql.calls.find((c) => /effective_serp_top_n/i.test(c.sql))?.sql || '';
     assert.match(ws2SerpQ, /wk\.last_crawled_at\s+IS\s+NULL/i);
     assert.equal(/tk\.last_crawled_at/i.test(ws2SerpQ), false);
@@ -372,9 +372,9 @@ describe('181.4 Stage 2/3/4/5/Related Sizing, Target #2 (0 ANALYZE), Target #6 (
     await runCreatorFleetConsolidate({ sql: consSql, env: { MODE: 'creator_sweep' }, pruneDeadZeroOneCreatorsFn: async () => ({ deleted_count: 0 }) });
     assert.equal(consSql.calls.some((c) => /\bANALYZE\b/i.test(c.sql)), false);
 
-    // Stage 3 (100), Stage 4 (350), Stage 5 (75)
+    // Stage 3 (100), Stage 4 (200), Stage 5 (75)
     assert.deepEqual([computeDynamicShardPlan(100).shardCount, computeDynamicShardPlan(101).shardCount, computeDynamicShardPlan(2000, { triggerSource: 'overnight' }).shardCount], [1, 2, 20]);
-    assert.deepEqual([computeCreatorMetricsShardCount(350), computeCreatorMetricsShardCount(351), computeCreatorMetricsShardCount(7000, { triggerSource: 'overnight' })], [1, 2, 20]);
+    assert.deepEqual([computeCreatorMetricsShardCount(200), computeCreatorMetricsShardCount(201), computeCreatorMetricsShardCount(4000, { triggerSource: 'overnight' })], [1, 2, 20]);
     assert.deepEqual([computeDomainShardCount(75), computeDomainShardCount(76), computeDomainShardCount(1500, { triggerSource: 'overnight' })], [1, 2, 20]);
   });
 

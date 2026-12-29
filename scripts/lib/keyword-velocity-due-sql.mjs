@@ -2,11 +2,10 @@
  * scripts/lib/keyword-velocity-due-sql.mjs
  *
  * Canonical Layer-6 SSOT for Phase 1B due-pin SQL predicates & unified 6-pool
- * due-pin counting / modulo-20 bucket distribution (shared by Stage 0 `dispatch`,
- * Phase 1B workers `keyword-velocity-hydrate.mjs`, and Stage 2 `keyword-fleet-resume.mjs`).
+ * due-pin counting (shared by Stage 0 `dispatch`, Phase 1B workers
+ * `keyword-velocity-hydrate.mjs`, and Stage 2 `keyword-fleet-resume.mjs`).
  */
 
-import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { normalizePositiveIntList as normalizePositiveIdList } from '../../src/lib/validators.mjs';
 import { liveMasterPinPredicateSql } from '../../src/lib/live-pin-sql.mjs';
 import {
@@ -19,6 +18,10 @@ import {
   buildCampaignNotDismissedPinSql,
   buildNewbornNotDismissedPinSql
 } from '../../src/modules/workspaces/campaign-dismissals-sql.mjs';
+import {
+  creatorNotPersonalStatusSql,
+  creatorNotRemoved404StatusSql
+} from '../../src/modules/workspaces/entity-status-sql.mjs';
 import {
   normalizeEmptyAnnotationRetryEnabled,
   normalizeEmptyAnnotationRetryDays
@@ -41,7 +44,7 @@ function buildAnnotationSatisfiedSql(alias, { emptyAnnotationRetryEnabled = true
 
 /**
  * Canonical Phase 1B worker due-pin predicate (3-valued NULL-safe, aligned with `evaluateHydrationGuard`,
- * `isSameDayUnhydratableSkip`, `countDueVelocityPins`, and `queryDueVelocityMod20Buckets`).
+ * `isSameDayUnhydratableSkip`, and `countDueVelocityPins`).
  * Scopes `hydration_attempted_utc` strictly to unhydrated/null-save pins and supports Stage-0 `targetUtcDate`.
  */
 export function buildPhase1BDuePinPredicateSql(targetSql, {
@@ -154,13 +157,15 @@ function buildDueVelocityPoolSubquerySql(sql, {
       INNER JOIN public.competitor_profiles cp ON cp.id = wctp.competitor_id
       WHERE wctp.is_active = TRUE AND wctp.pin_id ~ '^[0-9]{10,30}$'
         AND (${wid}::int IS NULL OR wctp.workspace_id = ${wid})
+        AND ${creatorNotRemoved404StatusSql(sql, 'cp')}
+        AND ${creatorNotPersonalStatusSql(sql, 'cp')}
         AND ${trackedCreatorPinWatchlistGuardSql(sql, { wctpAlias: 'wctp', cpAlias: 'cp' })}
       UNION
       SELECT cbp.pin_id FROM competitor_board_pins cbp
       JOIN competitor_profiles cp ON cp.id = cbp.competitor_id
       JOIN workspace_watchlist ww ON ww.entity_type = 'creator' AND ww.entity_key = cp.username
       LEFT JOIN workspace_settings ws ON ws.workspace_id = ww.workspace_id
-      WHERE ww.is_paused = FALSE AND ww.sweep_mode = 'full_sweep' AND COALESCE(ws.watchlist_daily_metrics_enabled, TRUE) = TRUE
+      WHERE ww.is_paused = FALSE AND ww.sweep_mode = 'full_sweep' AND COALESCE(ws.watchlist_full_sweep_enabled, TRUE) = TRUE
         AND cbp.pin_id ~ '^[0-9]{10,30}$' AND (${wid}::int IS NULL OR ww.workspace_id = ${wid})`
   };
 }
@@ -228,53 +233,4 @@ export async function countDueVelocityPins(sql, {
     JOIN universal_master_pins ump ON ump.pin_id = pool_pins.pin_id
     WHERE ${liveUmpSql} ${dueCondSql};`;
   return readRemaining(rows);
-}
-
-/**
- * Queries distinct modulo-20 hash buckets (`0..19`) containing currently due Phase 1B pins
- * for retry-pass anti-pinning fan-out across fresh Azure IPs.
- */
-export async function queryDueVelocityMod20Buckets(sql, {
-  todayUtcIso = new Date().toISOString().slice(0, 10),
-  workspaceId = null,
-  folderId = null,
-  targetKeyword = '',
-  intakeBatchId = '',
-  velocityKeywordIds = [],
-  forceRefresh = false,
-  emptyAnnotationRetryEnabled = true,
-  emptyAnnotationRetryDays = 7
-} = {}) {
-  if (typeof sql !== 'function') return [];
-  const cleanDay = /^\d{4}-\d{2}-\d{2}$/.test(String(todayUtcIso || ''))
-    ? String(todayUtcIso)
-    : new Date().toISOString().slice(0, 10);
-  const liveUmpSql = liveMasterPinPredicateSql(sql, 'ump');
-  const dueCondSql = buildDueFilterSql(sql, cleanDay, { forceRefresh, emptyAnnotationRetryEnabled, emptyAnnotationRetryDays });
-  const scope = buildDueVelocityPoolSubquerySql(sql, { workspaceId, folderId, targetKeyword, intakeBatchId, velocityKeywordIds });
-  if (scope.empty) return [];
-  try {
-    const rows = scope.isTargetedKeywordOnly
-      ? await sql`
-          SELECT DISTINCT (ABS(hashtext(ksp.pin_id::text)::bigint) % 20)::int AS mod20_bucket
-          FROM keyword_serp_positions ksp
-          JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
-          WHERE ksp.keyword_id = ANY(${scope.kwIds}::int[]) AND (${scope.wid}::int IS NULL OR ksp.workspace_id = ${scope.wid})
-            AND ${scope.notIgnoredSql} AND ${liveUmpSql} ${dueCondSql}
-          ORDER BY mod20_bucket ASC;`
-      : await sql`
-          SELECT DISTINCT (ABS(hashtext(pool_pins.pin_id::text)::bigint) % 20)::int AS mod20_bucket
-          FROM (${scope.poolSql}) pool_pins
-          JOIN universal_master_pins ump ON ump.pin_id = pool_pins.pin_id
-          WHERE ${liveUmpSql} ${dueCondSql}
-          ORDER BY mod20_bucket ASC;`;
-    return Array.from(new Set(
-      (Array.isArray(rows) ? rows : [])
-        .map((r) => (r?.mod20_bucket !== undefined && r?.mod20_bucket !== null ? Number(r.mod20_bucket) : NaN))
-        .filter((b) => Number.isInteger(b) && b >= 0 && b < 20)
-    )).sort((a, b) => a - b);
-  } catch (err) {
-    if (isFatalPgSqlError(err)) throw err;
-    return [];
-  }
 }

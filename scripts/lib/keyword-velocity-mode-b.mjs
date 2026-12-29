@@ -6,24 +6,17 @@
  * via explicit dispatch env flags or `resolveKeywordCampaignSwitches`.
  */
 
-import { withDbRetry } from '../../src/db/client.mjs';
 import { sleep } from '../../src/core/pinterest/index.mjs';
-import { liveMasterPinPredicateSql } from '../../src/lib/live-pin-sql.mjs';
-import { shardModSql } from '../../src/lib/sql-guards.mjs';
 import { redactKeyword } from '../../src/lib/ci-redaction.mjs';
 import { appendStepSummary } from './fleet-runner.mjs';
 import { resolveKeywordCampaignSwitches } from './keyword-fleet-dispatch-queries.mjs';
 import {
   runPhase1ASerpBatch,
-  runStage1ExpansionSafe,
-  inspectAndFlushVelocitySlice,
-  shouldFailVelocitySliceExit
+  runStage1ExpansionSafe
 } from './keyword-velocity-pools.mjs';
-import {
-  resolvePhase1BForceFlags,
-  resolvePhase1BEmptyAnnotationRetryConfig,
-  phase1bDuePinPredicateSql
-} from './keyword-velocity-hydrate.mjs';
+import { shouldFailVelocitySliceExit } from './keyword-velocity-phase1b.mjs';
+import { runPhase1BDynamicQueueWorker } from './phase1b-work-batches.mjs';
+import { resolvePhase1BEmptyAnnotationRetryConfig } from './keyword-velocity-hydrate.mjs';
 
 export async function runSingleKeywordPartitionMode({ sql, signal = null, cfg }) {
   const {
@@ -32,10 +25,8 @@ export async function runSingleKeywordPartitionMode({ sql, signal = null, cfg })
     hasExplicitKeywordIdsEnv = false, keywordIdsInput = [], serpKeywordIdsInput = keywordIdsInput,
     hasExplicitAllKeywordIdsEnv = false, allKeywordIdsInput = [], velocityKeywordIdsInput = allKeywordIdsInput,
     runExpansion = false, hasExplicitExpansionIdsEnv = false, expansionKeywordIdsInput = [], expansionCountry = 'US',
-    cookie, stepSummaryPath, explicitMaxSerpPins, maxCatalogInspect, enableSerpHarvest, softWallClockMs = null, manifestKey = '',
-    targetUtcDate = null, shardSalt = null, dueMod20Buckets = null, pidgetsCooldownState = null
+    cookie, stepSummaryPath, explicitMaxSerpPins, enableSerpHarvest
   } = cfg;
-  const shardOpts = shardSalt ? { shardSalt, activeBuckets: dueMod20Buckets } : null;
   const runPhase1A = fleetPhase !== 'phase1b';
   const runPhase1B = fleetPhase !== 'phase1a';
 
@@ -120,71 +111,33 @@ export async function runSingleKeywordPartitionMode({ sql, signal = null, cfg })
   }
   if (workerTotal > 1 && workerIndex > 0) await sleep(Math.min(1200, workerIndex * 60));
 
-  const phase1bSqlB = sql?.noRetry || sql;
-  const { bypassSameDaySkip } = resolvePhase1BForceFlags(cfg);
   const retryConfig = await resolvePhase1BEmptyAnnotationRetryConfig(sql, { workspaceId: workspaceIdInput, logPrefix: '[Mode B]' });
-  const duePredicateSql = phase1bDuePinPredicateSql(phase1bSqlB, { alias: 'ump', bypassSameDaySkip, targetUtcDate, ...retryConfig });
-  let allPins = await withDbRetry(() => phase1bSqlB`
-    SELECT DISTINCT ON (ksp.pin_id)
-      ksp.pin_id, ksp.keyword_id, ksp.rank_position, ksp.last_known_rank,
-      ksp.guest_rank_position, ksp.last_known_guest_rank,
-      ksp.crawled_at, ksp.updated_at, ksp.is_displaced
-    FROM keyword_serp_positions ksp
-    JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
-    WHERE ksp.keyword_id = ${kwRow.id}
-      AND (${workspaceIdInput}::int IS NULL OR ksp.workspace_id = ${workspaceIdInput})
-      AND ksp.pin_id IS NOT NULL AND ksp.pin_id <> ''
-      AND ${liveMasterPinPredicateSql(phase1bSqlB, 'ump')}
-      ${duePredicateSql}
-      AND ${shardModSql(phase1bSqlB, 'ksp.pin_id', workerIndex, workerTotal, shardOpts)}
-      AND NOT EXISTS (
-        SELECT 1 FROM keyword_ignored_pins kip
-        WHERE kip.workspace_id = ksp.workspace_id
-          AND kip.keyword_id = ksp.keyword_id
-          AND kip.pin_id = ksp.pin_id
-      )
-    ORDER BY ksp.pin_id, ksp.is_displaced ASC, LEAST(COALESCE(ksp.rank_position, 9999), COALESCE(ksp.guest_rank_position, 9999)) ASC;
-  `, { maxRetries: 2, baseDelayMs: 1500, maxDelayMs: 6000, retryOnStatementTimeout: true });
-
-  allPins.sort((a, b) => {
-    const isNumA = /^[0-9]+$/.test(a.pin_id);
-    const isNumB = /^[0-9]+$/.test(b.pin_id);
-    if (isNumA !== isNumB) return isNumA ? -1 : 1;
-    if (Boolean(a.is_displaced) !== Boolean(b.is_displaced)) return a.is_displaced ? 1 : -1;
-    const rA = Number(a.rank_position) || Number(a.guest_rank_position) || Number(a.last_known_rank) || Number(a.last_known_guest_rank) || 9999;
-    const rB = Number(b.rank_position) || Number(b.guest_rank_position) || Number(b.last_known_rank) || Number(b.last_known_guest_rank) || 9999;
-    return rA !== rB ? rA - rB : String(a.pin_id).localeCompare(String(b.pin_id));
+  const {
+    assignedPinCount = 0, enrichedCount = 0, unifiedDbSynced = 0, cachedCount = 0, fetchedCount = 0, deadCount = 0,
+    skippedSameDayCount = 0, sameDayAttemptSkippedCount = 0, stampedStubCount = 0,
+    transientDeferredCount = 0, softWallClockHit = false, remainingCount = 0, batchesClaimed = 0
+  } = await runPhase1BDynamicQueueWorker({
+    sql, mode: 'pin_partition', cfg, context: kwRow,
+    sliceLabel: `Keyword Slice ${workerIndex + 1}/${workerTotal}`,
+    logPrefix: '[Mode B]', workspaceId: workspaceIdInput,
+    defaultKeywordId: kwRow.id, scopedKeywordIds: [kwRow.id],
+    includeStandalonePools: false, retryConfig, signal,
+    hydrationScope: { includeSerpKeywordIds: false }
   });
-
-  if (maxCatalogInspect > 0) {
-    const perWorkerCap = Math.max(1, Math.ceil(maxCatalogInspect / workerTotal));
-    if (allPins.length > perWorkerCap) allPins = allPins.slice(0, perWorkerCap);
-  }
-  if (allPins.length === 0) {
+  if (assignedPinCount === 0) {
     if (phase1aFailedB && !signal?.aborted) process.exitCode = 1;
     return;
   }
 
-  const {
-    enrichedList, unifiedDbSynced, cachedCount, fetchedCount, deadCount, skippedSameDayCount,
-    sameDayAttemptSkippedCount = 0, stampedStubCount = 0, transientDeferredCount = 0, softWallClockHit, remainingCount
-  } = await inspectAndFlushVelocitySlice({
-    sql, pins: allPins, context: kwRow,
-    sliceLabel: `Keyword Slice ${workerIndex + 1}/${workerTotal}`,
-    workspaceId: workspaceIdInput, logPrefix: '[Mode B]', defaultKeywordId: kwRow.id, signal, softWallClockMs,
-    manifestKey, workerIndex, targetUtcDate, retryConfig,
-    ...(pidgetsCooldownState ? { inspectOptions: { pidgetsCooldownState } } : {}),
-    hydrationScope: { includeSerpKeywordIds: false }
-  });
   const hydratedSameDaySkipCount = Math.max(0, skippedSameDayCount - sameDayAttemptSkippedCount);
-  console.log(`\n✅ Slice ${workerIndex + 1}/${workerTotal} Complete: Inspected ${enrichedList.length} pins (hydrated same-day skipped: ${hydratedSameDaySkipCount}, stamped stubs: ${stampedStubCount}, attempt-skipped: ${sameDayAttemptSkippedCount}) | Flushed ${unifiedDbSynced} chunk(s) to Unified PostgreSQL${softWallClockHit ? ` [soft-wall-clock: ${remainingCount} deferred]` : ''}${transientDeferredCount > 0 ? ` [pidgets-deferred: ${transientDeferredCount}]` : ''}.`);
+  console.log(`\n✅ Slice ${workerIndex + 1}/${workerTotal} Complete: Inspected ${enrichedCount} pins across ${batchesClaimed} batch(es) (hydrated same-day skipped: ${hydratedSameDaySkipCount}, stamped stubs: ${stampedStubCount}, attempt-skipped: ${sameDayAttemptSkippedCount}) | Flushed ${unifiedDbSynced} chunk(s) to Unified PostgreSQL${softWallClockHit ? ` [soft-wall-clock: ${remainingCount} deferred]` : ''}${transientDeferredCount > 0 ? ` [pidgets-deferred: ${transientDeferredCount}]` : ''}.`);
 
   if (stepSummaryPath) {
     let md = `### 🧩 Runner Slice ${workerIndex + 1}/${workerTotal} Summary\n\n`;
     md += `- **Keyword**: \`Keyword #${kwRow.id}\`\n`;
     if (softWallClockHit) md += `- **Phase 1B Soft Wall-Clock**: ⏱️ Cleanly exited at 80m budget (**${remainingCount}** pins deferred)\n`;
     if (transientDeferredCount > 0) md += `- **Phase 1B Transient Deferrals**: ⚠️ **${transientDeferredCount}** Pidgets pin(s) deferred to bounded resume\n`;
-    md += `- **Assigned Slice Pins**: **${allPins.length}** | **Cached**: **${cachedCount}** (Same-Day Hydrated Skip: **${hydratedSameDaySkipCount}**) | **Live**: **${fetchedCount}** | **Stamped Stubs**: **${stampedStubCount}** | **Same-Day Attempt Skip**: **${sameDayAttemptSkippedCount}** | **Dead/404**: **${deadCount}** | **Synced**: **${unifiedDbSynced > 0 || skippedSameDayCount > 0 ? 'Yes' : 'No'}**\n\n`;
+    md += `- **Assigned Slice Pins**: **${assignedPinCount}** (Batches: **${batchesClaimed}**) | **Cached**: **${cachedCount}** (Same-Day Hydrated Skip: **${hydratedSameDaySkipCount}**) | **Live**: **${fetchedCount}** | **Stamped Stubs**: **${stampedStubCount}** | **Same-Day Attempt Skip**: **${sameDayAttemptSkippedCount}** | **Dead/404**: **${deadCount}** | **Synced**: **${unifiedDbSynced > 0 || skippedSameDayCount > 0 ? 'Yes' : 'No'}**\n\n`;
     appendStepSummary(md, stepSummaryPath);
   }
 
@@ -192,8 +145,8 @@ export async function runSingleKeywordPartitionMode({ sql, signal = null, cfg })
     phase1aFailed: phase1aFailedB,
     softWallClockHit,
     transientDeferredCount,
-    assignedPinCount: allPins.length,
-    enrichedCount: enrichedList.length,
+    assignedPinCount,
+    enrichedCount,
     aborted: Boolean(signal?.aborted)
   })) process.exitCode = 1;
 }

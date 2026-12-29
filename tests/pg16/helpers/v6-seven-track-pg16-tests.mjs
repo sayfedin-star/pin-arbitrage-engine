@@ -287,8 +287,8 @@ async function testTrack5Modulo20ShardPlanners(tx) {
   assert.equal(MAX_DOMAIN_SHARDS, 20);
   assert.equal(MAX_TAXONOMY_SHARDS, 20);
   assert.deepEqual(
-    [0, -1, Number.NaN, null, 1, 8, 25, 350, 351, 700, 3150, 4200, 7000].map((n) => computeCreatorMetricsShardCount(n)),
-    [0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 9, 12, 20]
+    [0, -1, Number.NaN, null, 1, 8, 25, 200, 201, 400, 1800, 4000, 5757].map((n) => computeCreatorMetricsShardCount(n)),
+    [0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 9, 20, 20]
   );
   assert.deepEqual(
     [0, -1, Number.NaN, null, 1, 8, 25, 75, 76, 150, 600, 900, 1500].map((n) => computeDomainShardCount(n)),

@@ -5,10 +5,10 @@
  *  Pillar 1: 2-session `persistSerpTransaction` vs `promoteUnresolvedGuestPinsBatch` (0 40P01/55P03),
  *            `upsertSerpPositionsBatch` `ksgu->ksp` displacement & PK-join retention deletes (0 `ctid`).
  *  Pillar 2: Cookie SSOT Zone-A `HTTP 403` cooldown persistence + failover & DB `'valid'` `s.expired` recovery.
- *  Pillar 3: Phase 1B Pass 1 skinny manifest (same-day UTC skip, `--force`, `idx_ctp_active_mod20` EXPLAIN)
+ *  Pillar 3: Phase 1B Pass 1 skinny discovery (`discoverOrderedDueVelocityPins`, same-day UTC skip, `--force`)
  *            & Pass 2 chunk hydration preserving `ump.description`.
- *  Pillar 4: `0 DDL` lock (7 migrations `001..007`, 45/0/4/4), 3 dead `mod20` indexes dropped,
- *            `idx_ctp_active_mod20` kept & repeat `runPostMigrationDataHygiene` executes 0 DDL.
+ *  Pillar 4: Schema lock, dead `mod20` indexes dropped (`idx_ctp_active_mod20 === null`),
+ *            `idx_cbp_hashtext_mod20`/`idx_wctp_active_mod20` preserved & repeat `runPostMigrationDataHygiene` executes 0 DDL.
  *  Pillar 5: Campaign Crossover `3d` Option 4A (`fast_gains_3d`/`fast_repins_3d`, campaign-wide 3d KPIs,
  *            WS1===WSN Day-1 isolation, `10M+`/hydration-jump -> `0`, 0 `pins_daily_metrics` scans on `24h`/`all`).
  */
@@ -21,7 +21,7 @@ import { runMigrations } from '../../../scripts/migrate.mjs';
 import { runPostMigrationDataHygiene } from '../../../scripts/lib/migrate-data-hygiene.mjs';
 import { deleteKeywordSerpDailyHistoryBatch } from '../../../src/modules/system/retention-pruner-queries.mjs';
 import { deleteExpiredTrendsCacheBatch, deleteExpiredUnmappedTaxonomyBatch } from '../../../src/modules/system/retention-pruner-class-a-queries.mjs';
-import { fetchCampaignTrackedPinsForWorker } from '../../../scripts/lib/keyword-velocity-pools.mjs';
+import { discoverOrderedDueVelocityPins } from '../../../scripts/lib/phase1b-due-pins-sql.mjs';
 import { hydratePhase1BChunkPins } from '../../../scripts/lib/keyword-velocity-hydrate.mjs';
 import { persistSerpTransaction } from '../../../src/modules/keywords/serp-crawler-post.mjs';
 import { promoteUnresolvedGuestPinsBatch, upsertSerpPositionsBatch } from '../../../src/modules/pins/batch-writer-joins.mjs';
@@ -277,8 +277,8 @@ async function provePillar3Phase1BSkinnyAndHydrate(sql) {
     await tx`INSERT INTO public.campaign_tracked_pins (folder_id, workspace_id, pin_id, source_type, is_active) VALUES (${f.id}, ${wid}, ${pSat}, 'search', TRUE), (${f.id}, ${wid}, ${pUnh}, 'search', TRUE), (${f.id}, ${wid}, ${pMiss}, 'search', TRUE), (${f.id}, ${wid}, ${pStale}, 'search', TRUE);`;
     await tx`INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, is_displaced) VALUES (${wid}, ${kw.id}, ${pStale}, 1, FALSE);`;
 
-    // Pass 1 skinny manifest: excludes satisfied same-day pin, keeps unhydrated/missing-DNA/stale
-    const dueRows = await fetchCampaignTrackedPinsForWorker(tx, { workspaceId: wid, folderId: f.id, workerIndex: 0, workerTotal: 1, force: false, forceDeep: false });
+    // Pass 1 skinny discovery: excludes satisfied same-day pin, keeps unhydrated/missing-DNA/stale
+    const dueRows = await discoverOrderedDueVelocityPins(tx, { mode: 'folder_pin_partition', workspaceId: wid, folderId: f.id, force: false, forceDeep: false });
     assert.deepEqual(dueRows.map((r) => r.pin_id).sort(), [pMiss, pStale, pUnh].sort());
     for (const r of dueRows) {
       for (const wideCol of ['description', 'metadata', 'visual_annotations', 'alt_text', 'folder_positions']) {
@@ -287,29 +287,18 @@ async function provePillar3Phase1BSkinnyAndHydrate(sql) {
     }
 
     // --force bypasses same-day UTC skip
-    const forcedRows = await fetchCampaignTrackedPinsForWorker(tx, { workspaceId: wid, folderId: f.id, workerIndex: 0, workerTotal: 1, force: true, forceDeep: false });
+    const forcedRows = await discoverOrderedDueVelocityPins(tx, { mode: 'folder_pin_partition', workspaceId: wid, folderId: f.id, force: true, forceDeep: false });
     assert.deepEqual(forcedRows.map((r) => r.pin_id).sort(), [pMiss, pSat, pStale, pUnh].sort());
 
-    // EXPLAIN (FORMAT JSON) proving live idx_ctp_active_mod20 engages on 20-shard fetchCampaignTrackedPinsForWorker
-    await tx`
-      WITH fill AS (
-        INSERT INTO public.universal_master_pins (pin_id, title, is_hydrated, last_scraped_at, pin_status)
-        SELECT '9998423999000' || lpad(g::text, 5, '0'), 'Fill ' || g::text, FALSE, NOW() - INTERVAL '2 days', 'live'
-        FROM generate_series(1, 240) AS g RETURNING pin_id
-      )
-      INSERT INTO public.campaign_tracked_pins (folder_id, workspace_id, pin_id, source_type, is_active)
-      SELECT ${f.id}::int, ${wid}::int, pin_id, 'search', TRUE FROM fill;
+    // Verify Migration 017 dropped idx_ctp_active_mod20 while preserving idx_cbp_hashtext_mod20 & idx_wctp_active_mod20
+    const [idxCheck] = await tx`
+      SELECT
+        to_regclass('public.idx_ctp_active_mod20') AS dropped_ctp,
+        to_regclass('public.idx_cbp_hashtext_mod20') AS live_cbp,
+        to_regclass('public.idx_wctp_active_mod20') AS live_wctp;
     `;
-    await tx`ANALYZE public.campaign_tracked_pins, public.universal_master_pins;`;
-    const captured = [];
-    const recTx = createExplainRecorder(tx, captured);
-    await fetchCampaignTrackedPinsForWorker(recTx, { workspaceId: wid, folderId: f.id, workerIndex: 0, workerTotal: 20, force: false });
-    assert.equal(captured.length, 1);
-    await tx`SET LOCAL enable_seqscan = off;`;
-    const ctpPlan = await explainCaptured(tx, captured[0]);
-    await tx`SET LOCAL enable_seqscan = on;`;
-    const ctpAnalysis = analyzeExplainPlan(ctpPlan);
-    assert.ok(ctpAnalysis.indexNames.includes('idx_ctp_active_mod20'), `Expected idx_ctp_active_mod20 in EXPLAIN, got [${ctpAnalysis.indexNames.join(', ')}]`);
+    assert.equal(idxCheck.dropped_ctp, null, 'Migration 017 must drop obsolete idx_ctp_active_mod20');
+    assert.ok(idxCheck.live_cbp && idxCheck.live_wctp, 'Migration 017 must preserve idx_cbp_hashtext_mod20 & idx_wctp_active_mod20');
 
     // Pass 2 PK hydration drops ump.description and preserves existing PG16 description on upsert
     const hydrated = await hydratePhase1BChunkPins(tx, dueRows, { workspaceId: wid, folderId: f.id, includeSerpKeywordIds: true });
@@ -341,11 +330,13 @@ async function provePillar4ZeroDdlAndDeadMod20(sql) {
       to_regclass('public.idx_cgn_seed_mod20') AS dead_seed,
       to_regclass('public.idx_cgn_candidate_mod20') AS dead_cand,
       to_regclass('public.idx_cpgs_queued_mod20') AS dead_cpgs,
-      to_regclass('public.idx_ctp_active_mod20') AS live_ctp;
+      to_regclass('public.idx_ctp_active_mod20') AS dropped_ctp,
+      to_regclass('public.idx_cbp_hashtext_mod20') AS live_cbp,
+      to_regclass('public.idx_wctp_active_mod20') AS live_wctp;
   `;
   assert.deepEqual([inv.tables, inv.matviews, inv.funcs, inv.triggers, inv.migrations], [EXPECTED_V6_BASE_TABLE_COUNT, 0, 4, 4, expectedMigCount]);
-  assert.deepEqual([inv.dead_seed, inv.dead_cand, inv.dead_cpgs], [null, null, null], 'All 3 dead mod20 indexes must be dropped');
-  assert.ok(inv.live_ctp, 'Live idx_ctp_active_mod20 MUST be preserved');
+  assert.deepEqual([inv.dead_seed, inv.dead_cand, inv.dead_cpgs, inv.dropped_ctp], [null, null, null, null], 'Dead mod20 & obsolete idx_ctp_active_mod20 indexes must be dropped');
+  assert.ok(inv.live_cbp && inv.live_wctp, 'Live idx_cbp_hashtext_mod20 & idx_wctp_active_mod20 MUST be preserved');
 
   const recorded = [];
   const recSql = createExplainRecorder(sql, recorded);

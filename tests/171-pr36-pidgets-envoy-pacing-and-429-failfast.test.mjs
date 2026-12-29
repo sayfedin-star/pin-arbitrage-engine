@@ -421,7 +421,7 @@ describe('171.5 Full retryAfter Propagation Across All Downstream Pidgets Caller
           return { ok: false, status: 429, retryAfter: 'not-a-number', breakerRecorded: true, data: null };
         }
       });
-      assert.ok(preBadHdr.rateLimited && preBadHdr.retryAfter >= 40 && preBadHdr.retryAfter <= 45, `Expected ~45s fallback, got ${preBadHdr.retryAfter}`);
+      assert.ok(preBadHdr.rateLimited && preBadHdr.retryAfter >= 595 && preBadHdr.retryAfter <= 600, `Expected ~600s fallback, got ${preBadHdr.retryAfter}`);
 
       resetAll();
       const preThrown = await pretriageCandidatesWithPidgets(['930000000022'], {

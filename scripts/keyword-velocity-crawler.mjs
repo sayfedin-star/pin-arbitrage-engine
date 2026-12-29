@@ -13,7 +13,6 @@
 
 import { isFatalPgSqlError } from '../src/db/retry.mjs';
 import { setDefaultDispatcher } from '../src/core/pinterest/index.mjs';
-import { createFleetPidgetsCooldownState } from '../src/core/pinterest/pin-pidgets-cooldown.mjs';
 import { DEEP_DNA_RECHECK_WINDOW_MS } from '../src/domain/pin-intelligence-meta.mjs';
 import { validateIntakeBatchId } from '../src/modules/keywords/intake-helpers.mjs';
 import { redactSecrets } from '../src/http/security-and-response.mjs';
@@ -47,7 +46,7 @@ import {
 import { runGlobalKeywordSweepMode } from './lib/keyword-velocity-mode-a.mjs';
 import { fetchIntakeBatchKeywordsForDispatch } from './lib/keyword-fleet-dispatch-queries.mjs';
 import { loadDailyPulseManifestSnapshot } from './lib/keyword-fleet-manifest.mjs';
-import { PHASE1B_SOFT_WALL_CLOCK_MS } from './lib/keyword-velocity-pools.mjs';
+import { PHASE1B_SOFT_WALL_CLOCK_MS } from './lib/keyword-velocity-phase1b.mjs';
 
 export {
   DEEP_DNA_RECHECK_WINDOW_MS,
@@ -135,8 +134,7 @@ function readWorkerRuntimeConfig() {
     rawTargetKeyword, targetKeyword, keywordIdInput,
     serpKeywordIdsInput, allSerpKeywordIdsInput: [], velocityKeywordIdsInput,
     folderIdInput, workspaceIdInput, intakeBatchId,
-    targetUtcDate: null, shardSalt: null, dueMod20Buckets: null,
-    pidgetsCooldownState: createFleetPidgetsCooldownState(),
+    targetUtcDate: null,
     cookie: null,
     stepSummaryPath: process.env.GITHUB_STEP_SUMMARY || null,
     explicitMaxSerpPins, maxCatalogInspect, enableSerpHarvest
@@ -182,10 +180,6 @@ async function run({ sql: dbSql, signal = null } = {}) {
         cfg.hasExplicitExpansionIdsEnv = true;
       }
       if (snap.targetUtcDate) cfg.targetUtcDate = snap.targetUtcDate;
-      if (snap.shardSalt) cfg.shardSalt = snap.shardSalt;
-      if (Array.isArray(snap.dueMod20Buckets) && snap.dueMod20Buckets.length > 0) {
-        cfg.dueMod20Buckets = snap.dueMod20Buckets;
-      }
     }
   }
 

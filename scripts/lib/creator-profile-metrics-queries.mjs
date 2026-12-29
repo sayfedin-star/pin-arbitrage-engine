@@ -46,7 +46,7 @@ export { buildCreatorProfileMetricRecord } from './creator-profile-metrics-recor
 export { markExistingCreatorsPersonalChurn };
 
 export const MAX_CREATOR_METRICS_SHARDS = 20;
-const CREATOR_METRICS_PER_SHARD = 350;
+const CREATOR_METRICS_PER_SHARD = 200;
 
 export function computeCreatorMetricsShardCount(dueCount, optionsOrMax = {}) {
   const opts = (typeof optionsOrMax === 'number' || typeof optionsOrMax === 'string')

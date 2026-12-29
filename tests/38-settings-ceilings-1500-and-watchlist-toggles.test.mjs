@@ -24,7 +24,7 @@ import { getDatabaseMonetizationStats } from '../src/modules/domains/ad-network-
 import { isWatchlistFullSweepDue, loadWatchlistCreatorContext, stampWatchlistCreatorSweep, runPhase1BWatchlistFullSweep } from '../scripts/creator-velocity-crawler.mjs';
 import { runModeACreatorSweep } from '../scripts/lib/creator-velocity-phase1b.mjs';
 import { queryActiveCreatorsForDispatch, queryDispatchTelemetryCounts } from '../scripts/lib/creator-fleet-helpers.mjs';
-import { fetchWatchlistPinsForWorker } from '../scripts/lib/keyword-velocity-pools.mjs';
+import { discoverOrderedDueVelocityPins } from '../scripts/lib/phase1b-due-pins-sql.mjs';
 import { countDueVelocityPins } from '../scripts/lib/keyword-fleet-resume.mjs';
 import { PAE_SHELL_TEXT } from '../src/ui/shell-asset.mjs';
 import { getClientJsAsset } from '../src/ui/client-assets.mjs';
@@ -411,7 +411,7 @@ describe('38. Empirical Ceilings, 1500 Defaults & Dual Independent Watchlist Tog
     await stampWatchlistCreatorSweep(sqlSpy, { username: 'creator_on_on', workspaceId: 1 });
     await queryActiveCreatorsForDispatch(sqlSpy, { workspaceId: 1 });
     await queryDispatchTelemetryCounts(sqlSpy, { workspaceId: 1 });
-    await fetchWatchlistPinsForWorker(sqlSpy, { workerIndex: 0, workerTotal: 20, workspaceId: 1 });
+    await discoverOrderedDueVelocityPins(sqlSpy, { mode: 'keyword_sweep', workspaceId: 1 });
     await countDueVelocityPins(sqlSpy, { workspaceId: 1 });
 
     const allSql = sqlSpy.calls.map((c) => c.sql).join('\n---\n');

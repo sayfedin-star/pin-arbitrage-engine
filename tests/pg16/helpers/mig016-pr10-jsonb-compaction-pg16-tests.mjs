@@ -51,13 +51,14 @@ async function createIsoWs(db, slug) {
 }
 
 async function proveMig016ReplayAndCatalogInvariants(sql) {
-  assert.equal(CANONICAL_V6_MIGRATIONS.length, 16, 'Expected 16 canonical migrations (001..016)');
+  const expectedMigCount = CANONICAL_V6_MIGRATIONS.length;
+  assert.ok(expectedMigCount >= 16, `Expected at least 16 canonical migrations, got ${expectedMigCount}`);
   assert.deepEqual(CANONICAL_V6_MIGRATIONS.find((m) => m.version === '016'), { version: '016', name: 'pg16_jsonb_compaction_and_safe_indexes' });
 
   const force1 = await runMigrations({ sqlClient: sql, force: true });
   const force2 = await runMigrations({ sqlClient: sql, force: true });
   const pass2 = await runMigrations({ sqlClient: sql });
-  assert.deepEqual([force1.applied, force2.applied, pass2.applied, pass2.skipped], [16, 16, 0, 16]);
+  assert.deepEqual([force1.applied, force2.applied, pass2.applied, pass2.skipped], [expectedMigCount, expectedMigCount, 0, expectedMigCount]);
 
   const [inv] = await sql`
     SELECT
@@ -77,8 +78,8 @@ async function proveMig016ReplayAndCatalogInvariants(sql) {
   `;
   assert.deepEqual(
     [inv.tables, inv.matviews, inv.user_views, inv.funcs, inv.triggers, inv.migrations, inv.pdm_relkind, inv.ksdh_relkind],
-    [EXPECTED_V6_BASE_TABLE_COUNT, 0, 0, 4, 4, 16, 'r', 'r'],
-    'Migration 016 must preserve 45 tables, 0 matviews/views, 4 funcs, 4 triggers, 16 migrations, and unpartitioned PDM/KSDH'
+    [EXPECTED_V6_BASE_TABLE_COUNT, 0, 0, 4, 4, expectedMigCount, 'r', 'r'],
+    'Migration 016 must preserve canonical base tables, 0 matviews/views, 4 funcs, 4 triggers, canonical migrations, and unpartitioned PDM/KSDH'
   );
 
   const lz4Rows = await sql`
@@ -290,7 +291,7 @@ async function provePreservedIndexesDeferrableAndKsdhExplain(sql) {
     SELECT
       to_regclass('public.idx_ksdh_pin_id') AS retired_ksdh_pin_id,
       to_regclass('public.idx_ump_search_trgm') AS idx_ump_search_trgm,
-      to_regclass('public.idx_ksp_hashtext_mod20') AS idx_ksp_hashtext_mod20,
+      to_regclass('public.idx_cbp_hashtext_mod20') AS idx_cbp_hashtext_mod20,
       to_regclass('public.idx_ksp_ws_kw_displaced_cov') AS idx_ksp_ws_kw_displaced_cov,
       to_regclass('public.idx_ksdh_pin_null_sig') AS idx_ksdh_pin_null_sig,
       to_regclass('public.idx_ksdh_ws_pin_date') AS idx_ksdh_ws_pin_date,
@@ -301,7 +302,7 @@ async function provePreservedIndexesDeferrableAndKsdhExplain(sql) {
   `;
   assert.equal(idxState.retired_ksdh_pin_id, null, 'idx_ksdh_pin_id must be dropped by Migration 016');
   for (const col of [
-    'idx_ump_search_trgm', 'idx_ksp_hashtext_mod20', 'idx_ksp_ws_kw_displaced_cov',
+    'idx_ump_search_trgm', 'idx_cbp_hashtext_mod20', 'idx_ksp_ws_kw_displaced_cov',
     'idx_ksdh_pin_null_sig', 'idx_ksdh_ws_pin_date', 'idx_ksdh_ws_sig_date',
     'idx_ksdh_sig_entity_key', 'idx_ksdh_ws_recorded_date', 'idx_ksdh_keyword_id'
   ]) assert.ok(idxState[col], `Expected preserved index ${col} to exist`);

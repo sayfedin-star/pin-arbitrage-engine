@@ -156,12 +156,12 @@ describe('100.2 Track 7 — All 6+ SQL Upsert/Batch-Update Loophole Closures & M
       [0, 0, 0, 0, 0, 0]
     );
     assert.deepEqual(
-      [1, 15, 350, 351, 700, 1051, 3500, 4200].map((n) => computeCreatorMetricsShardCount(n)),
-      [1, 1, 1, 2, 2, 4, 10, 12]
+      [1, 15, 200, 201, 400, 601, 2000, 3000].map((n) => computeCreatorMetricsShardCount(n)),
+      [1, 1, 1, 2, 2, 4, 10, 15]
     );
     assert.deepEqual(
-      [4200, 5000, 7000, 10000].map((n) => computeCreatorMetricsShardCount(n)),
-      [12, 15, 20, 20]
+      [3000, 4000, 5757, 10000].map((n) => computeCreatorMetricsShardCount(n)),
+      [15, 20, 20, 20]
     );
     assert.equal(computeCreatorMetricsShardCount(3000, { triggerSource: 'fanout' }), 6);
 

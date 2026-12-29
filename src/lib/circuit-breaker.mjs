@@ -191,18 +191,6 @@ class CircuitBreaker {
     return (ts - this.probeStartedAt) < this.probeTimeoutMs;
   }
 
-  /**
-   * Expires an active OPEN cooldown latch so the next caller enters HALF_OPEN probe state
-   * via `canExecute()` without resetting `consecutiveTrips` or trip escalation history.
-   */
-  allowCooldownProbe(now = null) {
-    if (this.state !== 'OPEN') return false;
-    const ts = (typeof now === 'number' && Number.isFinite(now)) ? now : this._now();
-    this.openUntil = this.openUntil > 0 ? Math.min(this.openUntil, ts) : ts;
-    if (this.openedAt !== null) this.activeCooldownMs = Math.max(0, this.openUntil - this.openedAt);
-    return true;
-  }
-
   canExecute(now = null) {
     const ts = (typeof now === 'number' && Number.isFinite(now)) ? now : this._now();
     if (this.state === 'OPEN') {
@@ -382,7 +370,7 @@ export function createPinterestAuthCircuitBreaker(options = {}) {
 export const globalPinterestAuthCircuitBreaker = createPinterestAuthCircuitBreaker();
 
 export const globalPidgetsCircuitBreaker = new CircuitBreaker({
-  name: 'pinterest-pidgets', host: 'pidgets', failureThreshold: 5, baseCooldownMs: 15_000,
+  name: 'pinterest-pidgets', host: 'pidgets', failureThreshold: 5, baseCooldownMs: 600_000,
   maxCooldownMs: 600_000, maxRetryAfterMs: 600_000, immediateTripOn429: true
 });
 

@@ -17,7 +17,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { CircuitBreakerOpenError, globalPidgetsCircuitBreaker, resetAllPinterestCircuitBreakers } from '../src/lib/circuit-breaker.mjs';
-import { classifyPidgetsOpenBreaker, createFleetPidgetsCooldownState } from '../src/core/pinterest/pin-pidgets-cooldown.mjs';
+import { classifyPidgetsOpenBreaker, resolveOpenBreakerRetryAfterSec } from '../src/core/pinterest/pin-pidgets-cooldown.mjs';
 import { fetchPinsBatchFromPidgets } from '../src/core/pinterest/pin-pidgets.mjs';
 import { parseOptionalPidgetsMetric, parsePidgetsPinRecord } from '../src/core/pinterest/pin-pidgets-parser.mjs';
 import { parseCleanMetric } from '../src/core/pinterest/pin-metrics.mjs';
@@ -413,39 +413,30 @@ describe('227.9 P2 Fold-In & RT-3E.1 P2-2 — Hosts, URLs, Pre-AIMD Single Probe
     const settled4 = await Promise.allSettled([0, 1, 2].map(() => pinterestFetch('https://widgets.pinterest.com/v3/pidgets/pins/info/?pin_ids=910000000901', { circuitBreaker: expBreaker, aimdController: asyncAimd, fetchImpl: async () => { fetch4++; return okJson({ data: [] }); } })));
     assert.deepEqual([pace4, fetch4, settled4.filter((s) => s.status === 'fulfilled').length, settled4.filter((s) => s.status === 'rejected' && s.reason instanceof CircuitBreakerOpenError).length], [1, 1, 1, 2]);
 
-    let now5 = 1_700_000_000_000;
-    const b5 = new BreakerCtor({ host: 'pidgets', immediateTripOn429: true, baseCooldownMs: 15_000, nowFn: () => now5, jitterRatio: 0 });
-    let allowProbeCalls5 = 0;
-    const origAllow5 = b5.allowCooldownProbe.bind(b5);
-    b5.allowCooldownProbe = (...args) => { allowProbeCalls5++; return origAllow5(...args); };
-    await fetchPinsBatchFromPidgets(['910000000902'], {
-      cooldownRecovery: true, circuitBreaker: b5, aimdController: null, paceMinMs: 0, paceMaxMs: 0,
-      maxCooldownBudgetMs: 60_000, backoffScheduleMs: [15_000], deadlineMs: now5 + 40_000, nowFn: () => now5, randomFn: () => 0,
-      cooldownSleepFn: async () => { now5 += 45_000; },
-      fetchImpl: async () => new Response('429', { status: 429, headers: { 'retry-after': '15' } })
+    assert.equal('allowCooldownProbe' in globalPidgetsCircuitBreaker, false);
+    assert.equal(globalPidgetsCircuitBreaker.baseCooldownMs, 600_000);
+    const now5 = 1_700_000_000_000;
+    const b5 = new BreakerCtor({ host: 'pidgets', immediateTripOn429: true, baseCooldownMs: 600_000, maxCooldownMs: 600_000, maxRetryAfterMs: 600_000, nowFn: () => now5, jitterRatio: 0 });
+    assert.equal(resolveOpenBreakerRetryAfterSec(b5), null);
+    let [sleeps5, fetches5] = [0, 0];
+    const out5 = await fetchPinsBatchFromPidgets(['910000000902', ...Array.from({ length: 50 }, (_, i) => String(910000000903 + i))], {
+      concurrency: 1, circuitBreaker: b5, aimdController: null, nowFn: () => now5,
+      sleepFn: async () => { sleeps5++; }, retrySleepFn: async () => { sleeps5++; },
+      fetchImpl: async () => { fetches5++; return new Response('429', { status: 429 }); }
     });
-    assert.deepEqual([allowProbeCalls5, b5.state], [0, 'OPEN']);
+    assert.deepEqual([sleeps5, fetches5, b5.state, resolveOpenBreakerRetryAfterSec(b5), out5.rateLimited, out5.retryAfter], [0, 1, 'OPEN', 600, true, 600]);
+    assert.deepEqual(classifyPidgetsOpenBreaker(b5), { isRateLimited: true, status: 429, retryAfter: 600 });
 
     const ids100 = Array.from({ length: 100 }, (_, i) => String(910000001000 + i));
-    const b6 = new BreakerCtor({ host: 'pidgets', failureThreshold: 1, baseCooldownMs: 15_000, jitterRatio: 0 });
+    const b6 = new BreakerCtor({ host: 'pidgets', failureThreshold: 1, baseCooldownMs: 600_000, jitterRatio: 0 });
     let [paceSleeps6, fetchCalls6] = [0, 0];
     const out6 = await fetchPinsBatchFromPidgets(ids100, {
-      cooldownRecovery: true, circuitBreaker: b6, aimdController: null, paceMinMs: 1200, paceMaxMs: 1500, retryDelayMs: 0,
+      concurrency: 1, circuitBreaker: b6, aimdController: null, retryDelayMs: 0,
       sleepFn: async () => { paceSleeps6++; },
       fetchImpl: async () => { fetchCalls6++; return new Response('503', { status: 503 }); }
     });
     assert.deepEqual([paceSleeps6, fetchCalls6, out6.rateLimited, out6.failedChunks, out6.get(ids100[99])?.status], [0, 1, false, 2, 503]);
-
-    const cdState7 = createFleetPidgetsCooldownState({ maxCooldownBudgetMs: 60_000 });
-    const ac7 = new AbortController();
-    const b7 = new BreakerCtor({ host: 'pidgets', immediateTripOn429: true, baseCooldownMs: 15_000, jitterRatio: 0 });
-    await fetchPinsBatchFromPidgets(['910000000903'], {
-      cooldownRecovery: true, signal: ac7.signal, circuitBreaker: b7, aimdController: null,
-      paceMinMs: 0, paceMaxMs: 0, cooldownState: cdState7, randomFn: () => 0,
-      cooldownSleepFn: async () => { ac7.abort(new DOMException('cancel', 'AbortError')); throw ac7.signal.reason; },
-      fetchImpl: async () => new Response('429', { status: 429, headers: { 'retry-after': '15' } })
-    });
-    assert.deepEqual([cdState7.remainingBudgetMs, cdState7.cooldownAttempt, cdState7.exhausted], [60_000, 0, false]);
+    assert.deepEqual(classifyPidgetsOpenBreaker(b6), { isRateLimited: false, status: 503, retryAfter: null });
 
     let n4Calls = 0;
     const n4Runner = createZoneABurstRunner({

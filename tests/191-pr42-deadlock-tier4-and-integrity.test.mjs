@@ -8,8 +8,8 @@
  *     barriers) & PR #28/#41 `promoteUnresolvedGuestPinsBatch` 3-statement + `sig:%` lock contracts.
  *  3. Pure `resolveGuestPinsFourTier` & `resolveGuestCandidatesWithMultiSignal` (dead
  *     `persistTier4Unresolved` removed; 0 un-transactional Tier-4 DB writes).
- *  4. Idempotent live-safe drop of ONLY the 3 verified dead `mod20` indexes in
- *     `runPostMigrationDataHygiene` (strictly preserving `public.idx_ctp_active_mod20`).
+ *  4. Idempotent live-safe drop of ONLY the 3 PR-42 dead `mod20` indexes in
+ *     `runPostMigrationDataHygiene` (never touching unrelated indexes handled by migrations).
  *  5. Exact composite PK-join retention deletes (`keyword_serp_daily_history`, `trends_cache`,
  *     `pinterest_interest_taxonomy`) with zero `ctid` references.
  */
@@ -246,7 +246,7 @@ describe('191.3 Pure Guest Pin Resolver (Dead persistTier4Unresolved Removed)', 
 });
 
 describe('191.4 Idempotent Dead mod20 Index Hygiene (Non-Blocking CONCURRENTLY + Active-Tx Fallback)', () => {
-  it('drops ONLY present dead mod20 indexes via CONCURRENTLY outside transactions, falls back inside active tx, preserves idx_ctp_active_mod20 & no-ops on repeat', async () => {
+  it('drops ONLY present PR-42 dead mod20 indexes via CONCURRENTLY outside transactions, falls back inside active tx, never probes unrelated indexes & no-ops on repeat', async () => {
     assert.deepEqual(await runPostMigrationDataHygiene(null), { strippedWnpRows: 0, dirtiedFolders: 0, droppedDeadIndexes: [] });
 
     // 1. Partial presence on top-level pool -> non-blocking DROP INDEX CONCURRENTLY IF EXISTS (outside tx!)

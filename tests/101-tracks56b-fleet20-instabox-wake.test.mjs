@@ -100,8 +100,8 @@ describe('101A. Track 5 — Full 1..20 Dynamic Shard Parallelism (Domains, Creat
       [0, 0, 0, 0, 0, 0]
     );
     assert.deepEqual(
-      [1, 350, 351, 700, 3150, 4200, 9000].map((n) => computeCreatorMetricsShardCount(n)),
-      [1, 1, 2, 2, 9, 12, 20]
+      [1, 200, 201, 400, 1800, 4000, 9000].map((n) => computeCreatorMetricsShardCount(n)),
+      [1, 1, 2, 2, 9, 20, 20]
     );
     assert.equal(computeCreatorMetricsShardCount(5000, { triggerSource: 'fanout' }), 6);
 

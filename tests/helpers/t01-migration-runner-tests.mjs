@@ -198,7 +198,7 @@ export async function runMigrationCliAndBaselineTests() {
   assert.throws(() => validateMigrationContent({ version: '001', filename: '001_bad.sql', numericPrefix: 1 }, "DELETE FROM public.schema_migrations WHERE version = '001';\n"), /DELETE FROM schema_migrations/i);
   assert.throws(() => validateMigrationContent({ version: '001', filename: '001_bad.sql', numericPrefix: 1 }, 'CREATE INDEX CONCURRENTLY idx_x ON t(c);\nUPDATE t SET c = 1;\n'), /CONCURRENTLY/);
 
-  // Validate real on-disk V6 migrations strictly against canonical 001..014 lock
+  // Validate real on-disk V6 migrations strictly against canonical 001..017 lock
   const files = getMigrationFiles();
   assert.deepEqual(CANONICAL_V6_MIGRATIONS, EXPECTED_CANONICAL_MIGRATIONS);
   assert.equal(files.length, EXPECTED_CANONICAL_MIGRATIONS.length, `Expected strictly ${EXPECTED_CANONICAL_MIGRATIONS.length} canonical V6 migration files in scripts/migrations/`);
@@ -237,6 +237,7 @@ export async function runMigrationCliAndBaselineTests() {
   await assertMig(byVer('014'), ['DROP TABLE IF EXISTS public.cluster_arbitrage_metrics', 'taxonomy_refresh_days SMALLINT NOT NULL DEFAULT 7', 'taxonomy_scope_include_related BOOLEAN NOT NULL DEFAULT TRUE', 'chk_ws_taxonomy_refresh_days', 'DROP COLUMN IF EXISTS extraction_targets', 'chk_nr_run_type', 'DROP COLUMN IF EXISTS owner_user_id']);
   await assertMig(byVer('015'), ['$mig015_ws$', 'aimd_target_rps', 'aimd_generation', 'backoff_strike_count', 'fillfactor = 50', 'idx_wk_active_lease_claim', 'auth_max_concurrent_shards_per_cookie >= 1 AND auth_max_concurrent_shards_per_cookie <= 20']);
   await assertMig(byVer('016'), ['SET COMPRESSION lz4', 'board_cover_url', 'annotations_with_links', 'pinterest_interest_taxonomy', 'DROP INDEX IF EXISTS public.idx_ksdh_pin_id']);
+  await assertMig(byVer('017'), ['CREATE TABLE IF NOT EXISTS public.phase1b_work_batches', 'idx_p1b_wb_workspace_id', 'idx_p1b_wb_claimable', 'idx_p1b_wb_created_at', 'DROP INDEX IF EXISTS public.idx_ksp_hashtext_mod20', 'DROP INDEX IF EXISTS public.idx_ctp_active_mod20', 'DROP INDEX IF EXISTS public.idx_wnp_active_mod20', 'DROP INDEX IF EXISTS public.idx_ww_pin_active_mod20']);
 
   const rawBytes = await loadMigrationBytes('001_clean_schema.sql');
   const crCount = rawBytes.filter((b) => b === 13).length;
@@ -361,9 +362,9 @@ export async function runMigrationCliAndBaselineTests() {
   assert.equal(case1aRes.skipped, CANONICAL_V6_MIGRATIONS.length, 'Case 1A (V6 fully applied) must skip all canonical V6 migrations');
   assert.equal(case1a.ddlExecuted.length, 0, 'Case 1A (V6 fully applied) must execute 0 DDL');
 
-  // Case 1C (Pre-PR-10 superseded 003/004/010/012 digests): read-only skip 001..015 without mutating schema_migrations, apply pending 016
+  // Case 1C (Pre-PR-13 superseded 003/004/010/012 digests): read-only skip 001..016 without mutating schema_migrations, apply pending 017
   const prePr09Rows = files
-    .filter((f) => f.version !== '016')
+    .filter((f) => f.version !== '017')
     .map((f) => ({
       version: f.version,
       name: f.name,
@@ -371,9 +372,9 @@ export async function runMigrationCliAndBaselineTests() {
     }));
   const case1c = makeCaseSql(prePr09Rows);
   const case1cRes = await runMigrations({ sqlClient: case1c.c });
-  assert.equal(case1cRes.skipped, files.length - 1, 'Case 1C must read-only skip 001..015 including superseded 003/004/010/012');
-  assert.equal(case1cRes.applied, 1, 'Case 1C must apply ONLY pending 016');
-  assert.deepEqual(case1c.insertedRows.map((r) => [r[0], r[1]]), [['016', 'pg16_jsonb_compaction_and_safe_indexes']]);
+  assert.equal(case1cRes.skipped, files.length - 1, 'Case 1C must read-only skip 001..016 including superseded 003/004/010/012');
+  assert.equal(case1cRes.applied, 1, 'Case 1C must apply ONLY pending 017');
+  assert.deepEqual(case1c.insertedRows.map((r) => [r[0], r[1]]), [['017', 'phase1b_work_batches']]);
 
   // Case 1D (Tampered or cross-version checksum mismatch): fail closed without --force
   const tampered003 = prePr09Rows.map((r) => (r.version === '003' ? { ...r, checksum: 'f'.repeat(64) } : r));
