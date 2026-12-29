@@ -175,10 +175,10 @@ async function proveMig017SplitIndexExplains(sql) {
     await tx`
       INSERT INTO public.phase1b_work_batches (run_key, mode, workspace_id, batch_no, priority_tier, pin_ids, status, completed_at, created_at)
       SELECT ${otherRun}, 'keyword_sweep',
-             CASE WHEN g < 80 THEN ${wsExp} ELSE NULL END,
+             CASE WHEN g < 80 THEN ${wsExp}::int ELSE NULL::int END,
              g, (1 + (g % 3))::smallint, ARRAY['900179400' || lpad(g::text, 4, '0')]::text[],
              CASE WHEN g < 1100 THEN 'completed' ELSE 'pending' END,
-             CASE WHEN g < 1100 THEN NOW() - INTERVAL '1 hour' ELSE NULL END,
+             CASE WHEN g < 1100 THEN NOW() - INTERVAL '1 hour' ELSE NULL::timestamptz END,
              CASE WHEN g < 20 OR (g >= 80 AND g < 100) THEN NOW() - INTERVAL '30 hours' ELSE NOW() - INTERVAL '1 hour' END
       FROM generate_series(0, 1499) AS g;
     `;
