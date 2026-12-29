@@ -219,16 +219,18 @@ async function proveBtreeHygieneAndPinDeletePlans(sql) {
     );
     await tx`SET LOCAL enable_seqscan = on;`;
 
-    // Sole-owner deletePinAtomicallyInWorkspace purges UMP/KSDH while preserving WS1 & WS2 tombstones (Gap B1)
-    const delRes = await deletePinAtomicallyInWorkspace(tx, targetPin, wid1);
-    assert.equal(delRes.isSoleOwner, true);
-    const [rem] = await tx`
-      SELECT
-        (SELECT COUNT(*)::int FROM public.keyword_ignored_pins WHERE pin_id = ${targetPin}) AS kip,
-        (SELECT COUNT(*)::int FROM public.keyword_serp_daily_history WHERE pin_id = ${targetPin}) AS ksdh,
-        (SELECT COUNT(*)::int FROM public.campaign_dismissed_pins WHERE pin_id = ${targetPin}) AS cdp;
-    `;
-    assert.deepEqual([rem.kip, rem.ksdh, rem.cdp], [2, 0, 2]);
+    // L12 17-table isolation: wid2 kip/ksdh/cdp block sole-owner purge; clearing wid2 unlocks UMP/KSDH purge while keeping wid1 tombstones
+    const countRem = async () => (await tx`SELECT (SELECT COUNT(*)::int FROM public.universal_master_pins WHERE pin_id = ${targetPin}) AS ump, (SELECT COUNT(*)::int FROM public.keyword_ignored_pins WHERE pin_id = ${targetPin}) AS kip, (SELECT COUNT(*)::int FROM public.keyword_serp_daily_history WHERE pin_id = ${targetPin}) AS ksdh, (SELECT COUNT(*)::int FROM public.campaign_dismissed_pins WHERE pin_id = ${targetPin}) AS cdp;`)[0];
+    assert.equal((await deletePinAtomicallyInWorkspace(tx, targetPin, wid1)).isSoleOwner, false);
+    const remBlocked = await countRem();
+    assert.deepEqual([remBlocked.ump, remBlocked.kip, remBlocked.ksdh, remBlocked.cdp], [1, 2, 1, 2]);
+    await tx`DELETE FROM public.keyword_ignored_pins WHERE workspace_id = ${wid2} AND pin_id = ${targetPin};`;
+    await tx`DELETE FROM public.campaign_dismissed_pins WHERE workspace_id = ${wid2} AND pin_id = ${targetPin};`;
+    await tx`DELETE FROM public.keyword_serp_daily_history WHERE workspace_id = ${wid2} AND pin_id = ${targetPin};`;
+    await tx`INSERT INTO public.campaign_tracked_pins (folder_id, workspace_id, pin_id, source_type, is_active) VALUES (${f1.id}, ${wid1}, ${targetPin}, 'search', TRUE);`;
+    assert.equal((await deletePinAtomicallyInWorkspace(tx, targetPin, wid1)).isSoleOwner, true);
+    const remSole = await countRem();
+    assert.deepEqual([remSole.ump, remSole.kip, remSole.ksdh, remSole.cdp], [0, 1, 0, 1]);
   });
 }
 

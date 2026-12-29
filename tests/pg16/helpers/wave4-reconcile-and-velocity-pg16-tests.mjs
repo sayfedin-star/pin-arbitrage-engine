@@ -369,9 +369,15 @@ export async function runPg16Gate11InvariantsAndColdBenchTests(sql) {
         maxBaseMs: win === '24h' ? 25.0 : 30.0,
         maxSharedBlocks: win === '24h' ? 1200 : 4000,
         maxTempWrittenBlocks: 0,
-        requiredIndex: win === '3d' ? 'pins_daily_metrics_pkey' : null,
+        requiredIndex: null,
         requireOneTimeFilter: true
       });
+      if (win === '3d') {
+        assert.ok(
+          radarExplain.analysis.indexNames.includes('idx_pdm_pin_date_desc_cov') || radarExplain.analysis.indexNames.includes('pins_daily_metrics_pkey'),
+          `gate11c.breakoutRadar500(3d): expected idx_pdm_pin_date_desc_cov or pins_daily_metrics_pkey, saw [${radarExplain.analysis.indexNames.join(', ')}]`
+        );
+      }
       assert.equal(
         /"Rows Removed by Join Filter":\s*[1-9]\d{3,}/.test(JSON.stringify(radarExplain.bestPlan)),
         false,

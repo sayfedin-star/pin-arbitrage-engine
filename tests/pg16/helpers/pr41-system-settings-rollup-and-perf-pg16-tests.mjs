@@ -406,17 +406,15 @@ async function provePillar6TombstonePreservation(sql) {
     const [kw] = await tx`INSERT INTO public.tracked_keywords (keyword, canonical_keyword) VALUES (${`pr41 p6 ${suffix}`}, ${`pr41-p6-${suffix}`}) RETURNING id;`;
 
     const [pinSole, pinShared] = ['999841600000000001', '999841600000000002'];
-    for (const pid of [pinSole, pinShared]) {
-      await tx`INSERT INTO public.universal_master_pins (pin_id, title, pin_status) VALUES (${pid}, 'PR41 Tombstone Pin', 'live');`;
-      await tx`INSERT INTO public.keyword_ignored_pins (workspace_id, keyword_id, pin_id) VALUES (${wid1}, ${kw.id}, ${pid}), (${wid2}, ${kw.id}, ${pid});`;
-      await tx`INSERT INTO public.campaign_dismissed_pins (workspace_id, folder_id, pin_id) VALUES (${wid1}, ${f1.id}, ${pid}), (${wid2}, ${f2.id}, ${pid});`;
-      await tx`INSERT INTO public.keyword_serp_daily_history (workspace_id, keyword_id, recorded_date, entity_key, pin_id, auth_rank) VALUES (${wid1}, ${kw.id}, CURRENT_DATE, ${pid}, ${pid}, 1), (${wid2}, ${kw.id}, CURRENT_DATE - 1, ${pid}, ${pid}, 3);`;
-    }
+    await tx`INSERT INTO public.universal_master_pins (pin_id, title, pin_status) VALUES (${pinSole}, 'PR41 Tombstone Pin', 'live'), (${pinShared}, 'PR41 Tombstone Pin', 'live');`;
+    await tx`INSERT INTO public.keyword_ignored_pins (workspace_id, keyword_id, pin_id) VALUES (${wid1}, ${kw.id}, ${pinSole}), (${wid1}, ${kw.id}, ${pinShared}), (${wid2}, ${kw.id}, ${pinShared});`;
+    await tx`INSERT INTO public.campaign_dismissed_pins (workspace_id, folder_id, pin_id) VALUES (${wid1}, ${f1.id}, ${pinSole}), (${wid1}, ${f1.id}, ${pinShared}), (${wid2}, ${f2.id}, ${pinShared});`;
+    await tx`INSERT INTO public.keyword_serp_daily_history (workspace_id, keyword_id, recorded_date, entity_key, pin_id, auth_rank) VALUES (${wid1}, ${kw.id}, CURRENT_DATE, ${pinSole}, ${pinSole}, 1), (${wid1}, ${kw.id}, CURRENT_DATE, ${pinShared}, ${pinShared}, 1), (${wid2}, ${kw.id}, CURRENT_DATE - 1, ${pinShared}, ${pinShared}, 3);`;
     await tx`INSERT INTO public.campaign_tracked_pins (folder_id, workspace_id, pin_id, source_type, is_active) VALUES (${f1.id}, ${wid1}, ${pinSole}, 'search', TRUE), (${f1.id}, ${wid1}, ${pinShared}, 'search', TRUE), (${f2.id}, ${wid2}, ${pinShared}, 'search', TRUE);`;
 
     assert.equal((await deletePinAtomicallyInWorkspace(tx, pinSole, wid1)).isSoleOwner, true);
     const [sole] = await tx`SELECT (SELECT COUNT(*)::int FROM public.universal_master_pins WHERE pin_id = ${pinSole}) AS ump, (SELECT COUNT(*)::int FROM public.keyword_serp_daily_history WHERE pin_id = ${pinSole}) AS ksdh, (SELECT ARRAY_AGG(workspace_id ORDER BY workspace_id) FROM public.keyword_ignored_pins WHERE pin_id = ${pinSole}) AS kip_ws, (SELECT ARRAY_AGG(workspace_id ORDER BY workspace_id) FROM public.campaign_dismissed_pins WHERE pin_id = ${pinSole}) AS cdp_ws;`;
-    assert.deepEqual([sole.ump, sole.ksdh, (sole.kip_ws || []).map(Number), (sole.cdp_ws || []).map(Number)], [0, 0, [wid1, wid2], [wid1, wid2]]);
+    assert.deepEqual([sole.ump, sole.ksdh, (sole.kip_ws || []).map(Number), (sole.cdp_ws || []).map(Number)], [0, 0, [wid1], [wid1]]);
 
     assert.equal((await deletePinAtomicallyInWorkspace(tx, pinShared, wid1)).isSoleOwner, false);
     const [shared] = await tx`SELECT (SELECT COUNT(*)::int FROM public.universal_master_pins WHERE pin_id = ${pinShared}) AS ump, (SELECT COUNT(*)::int FROM public.keyword_serp_daily_history WHERE workspace_id = ${wid1} AND pin_id = ${pinShared}) AS ksdh_ws1, (SELECT COUNT(*)::int FROM public.keyword_serp_daily_history WHERE workspace_id = ${wid2} AND pin_id = ${pinShared}) AS ksdh_ws2, (SELECT ARRAY_AGG(workspace_id ORDER BY workspace_id) FROM public.keyword_ignored_pins WHERE pin_id = ${pinShared}) AS kip_ws, (SELECT ARRAY_AGG(workspace_id ORDER BY workspace_id) FROM public.campaign_dismissed_pins WHERE pin_id = ${pinShared}) AS cdp_ws;`;

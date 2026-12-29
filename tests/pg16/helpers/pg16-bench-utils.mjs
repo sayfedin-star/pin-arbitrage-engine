@@ -70,7 +70,7 @@ export function analyzeExplainPlan(planJson) {
     }
     if (typeof node['Index Name'] === 'string' && node['Index Name'].length > 0) indexNamesSet.add(node['Index Name']);
     if (typeof node['One-Time Filter'] === 'string' && node['One-Time Filter'].length > 0) hasOneTimeFilter = true;
-    if (typeof node['Subplan Name'] === 'string' && node['Subplan Name'].length > 0) subPlanCount += 1;
+    if (node['Parent Relationship'] === 'SubPlan' || (typeof node['Subplan Name'] === 'string' && /^SubPlan\b/.test(node['Subplan Name']))) subPlanCount += 1;
     if (Array.isArray(node.Plans)) for (const child of node.Plans) visit(child);
   };
   visit(plan);
