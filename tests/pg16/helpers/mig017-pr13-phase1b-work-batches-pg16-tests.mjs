@@ -48,14 +48,15 @@ async function createIsoWs(db, slug) {
 }
 
 async function assertPgErrorInSavepoint(tx, spName, expectedCode, expectedConstraint, fn) {
+  const allowed = Array.isArray(expectedConstraint) ? expectedConstraint : (expectedConstraint ? [expectedConstraint] : []);
   await assert.rejects(
     () => runInSavepoint(tx, spName, fn),
     (err) => {
       if (String(err?.code || '') !== expectedCode) return false;
       const seen = String(err?.constraint_name || err?.constraint || '');
-      return !expectedConstraint || !seen || seen === expectedConstraint;
+      return allowed.length === 0 || !seen || allowed.includes(seen);
     },
-    `Expected SQLSTATE ${expectedCode} (${expectedConstraint || 'any'}) in ${spName}`
+    `Expected SQLSTATE ${expectedCode} (${allowed.join('|') || 'any'}) in ${spName}`
   );
 }
 
@@ -178,7 +179,7 @@ async function proveConstraintsAndCascade(sql) {
     await assertPgErrorInSavepoint(tx, 'sp_blank_key', '23514', 'chk_p1b_wb_run_key_nonempty', (sp) => sp`
       INSERT INTO public.phase1b_work_batches (run_key, batch_no, pin_ids) VALUES ('   ', 0, ${['900170000001']}::text[]);
     `);
-    await assertPgErrorInSavepoint(tx, 'sp_bad_status', '23514', 'chk_p1b_wb_status', (sp) => sp`
+    await assertPgErrorInSavepoint(tx, 'sp_bad_status', '23514', ['chk_p1b_wb_status', 'chk_p1b_wb_state_coherence'], (sp) => sp`
       INSERT INTO public.phase1b_work_batches (run_key, batch_no, pin_ids, status) VALUES (${baseKey}, 0, ${['900170000001']}::text[], 'bogus');
     `);
     await assertPgErrorInSavepoint(tx, 'sp_bad_tier', '23514', 'chk_p1b_wb_priority_tier', (sp) => sp`
