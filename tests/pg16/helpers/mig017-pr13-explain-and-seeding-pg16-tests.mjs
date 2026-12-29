@@ -171,7 +171,7 @@ async function proveMig017SplitIndexExplains(sql) {
              1::smallint, NOW() - INTERVAL '1 hour'
       FROM generate_series(0, 24) AS g;
     `;
-    // Background rows (1,500 total): 20 old wsExp + 60 fresh wsExp + 20 old NULL-ws + 1,400 fresh NULL-ws
+    // Background rows (1,500 total): 20 old wsExp (-26h) + 60 fresh wsExp + 600 older NULL-ws (-30h) + 820 fresh NULL-ws
     await tx`
       INSERT INTO public.phase1b_work_batches (run_key, mode, workspace_id, batch_no, priority_tier, pin_ids, status, completed_at, created_at)
       SELECT ${otherRun}, 'keyword_sweep',
@@ -179,7 +179,9 @@ async function proveMig017SplitIndexExplains(sql) {
              g, (1 + (g % 3))::smallint, ARRAY['900179400' || lpad(g::text, 4, '0')]::text[],
              CASE WHEN g < 1100 THEN 'completed' ELSE 'pending' END,
              CASE WHEN g < 1100 THEN NOW() - INTERVAL '1 hour' ELSE NULL::timestamptz END,
-             CASE WHEN g < 20 OR (g >= 80 AND g < 100) THEN NOW() - INTERVAL '30 hours' ELSE NOW() - INTERVAL '1 hour' END
+             CASE WHEN g < 20 THEN NOW() - INTERVAL '26 hours'
+                  WHEN g >= 80 AND g < 680 THEN NOW() - INTERVAL '30 hours'
+                  ELSE NOW() - INTERVAL '1 hour' END
       FROM generate_series(0, 1499) AS g;
     `;
     await tx`ANALYZE public.phase1b_work_batches;`;
