@@ -397,10 +397,14 @@ describe('185.5 Pillar 3a — Stage 4 Creator Profile Metrics Worker Failure Thr
         const ids = Array.isArray(vals[0]) ? vals[0] : [];
         return ids.map((id) => ({ id, username: `creator_${id}`, is_watchlisted: watchlistedIds.has(id) }));
       }
-      if (/UPDATE competitor_profiles AS cp/i.test(q) && /removed_404/i.test(q)) {
-        return (Array.isArray(vals[2]) ? vals[2] : []).map((id) => ({ id, username: `creator_${id}`, removed_at: '2026-12-23T00:00:00.000Z' }));
+      if (/AS is_new_utc_day/i.test(q) && /FOR NO KEY UPDATE/i.test(q)) {
+        const ids = vals.find((v) => Array.isArray(v)) || [];
+        return ids.map((id) => ({ id, username: `creator_${id}`, profile_status: 'active', dead_strike_count: 2, dead_strike_last_date: '2026-01-01', effective_strike_count: 3, is_new_utc_day: true }));
       }
-      if (/DELETE FROM folder_competitor_items/i.test(q)) return [{ churned_count: 1, unlinked_count: 1 }];
+      if (/UPDATE competitor_profiles AS cp/i.test(q) && /removed_404/i.test(q)) {
+        return (vals.find((v) => Array.isArray(v)) || []).map((id) => ({ id, username: `creator_${id}`, removed_at: '2026-12-23T00:00:00.000Z' }));
+      }
+      if (/DELETE FROM folder_competitor_items/i.test(q)) return [{ churned_count: 1, churned_ids: [10], unlinked_count: 1 }];
       return [];
     });
   }

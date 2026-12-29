@@ -6,44 +6,48 @@
  */
 
 import { cancelResponseBody, readBoundedResponseJson } from '../../lib/bounded-response.mjs';
-import {
-  getPinterestXhrHeaders,
-  randomJitterMs,
-  sleep,
-  getDefaultDispatcher,
-  pinterestFetch
-} from './client.mjs';
+import { getPinterestXhrHeaders, randomJitterMs, sleep, getDefaultDispatcher, pinterestFetch } from './client.mjs';
 import { encodeHeaderPath } from './header-encoding.mjs';
 import { decodeHtmlEntities, normalizeUtcTimestampIso } from '../../domain/normalizers.mjs';
 import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { formatPin } from './pin-formatter.mjs';
 import { parseCleanMetric } from './pin-metrics.mjs';
-import {
-  fetchUserProfileUnauth,
-  fetchBoardDetailUnauth
-} from './creators-ssr.mjs';
-import {
-  fetchBoardSectionsResource,
-  fetchBoardsResource,
-  fetchBoardFeedResource
-} from './creators-boards.mjs';
-import {
-  fetchCreatorLatestPinsPidgets,
-  fetchBoardPinsPidgets,
-  fetchBoardRssPubDates,
-  fetchSectionPinsPidgets
-} from './creators-pidgets.mjs';
+import { fetchUserProfileUnauth, fetchBoardDetailUnauth } from './creators-ssr.mjs';
+import { fetchBoardSectionsResource, fetchBoardsResource, fetchBoardFeedResource } from './creators-boards.mjs';
+import { fetchCreatorLatestPinsPidgets, fetchBoardPinsPidgets, fetchBoardRssPubDates, fetchSectionPinsPidgets } from './creators-pidgets.mjs';
 
 export {
-  fetchCreatorLatestPinsPidgets,
-  fetchBoardPinsPidgets,
-  fetchBoardRssPubDates,
-  fetchSectionPinsPidgets,
-  fetchBoardSectionsResource,
-  fetchBoardsResource,
-  fetchBoardFeedResource,
-  fetchBoardDetailUnauth
+  fetchCreatorLatestPinsPidgets, fetchBoardPinsPidgets, fetchBoardRssPubDates, fetchSectionPinsPidgets,
+  fetchBoardSectionsResource, fetchBoardsResource, fetchBoardFeedResource, fetchBoardDetailUnauth
 };
+
+function resolveFallbackNotFound(primaryStatus, unauthRes, fallbackErr = 'no_data') {
+  if (unauthRes?.ok) return unauthRes;
+  const pStatus = Number(primaryStatus) || 0;
+  const uStatus = Number(unauthRes?.status) || 0;
+  const uHttp = Number(unauthRes?.httpStatus) || 0;
+  if (
+    !unauthRes || unauthRes.hardTransient || unauthRes.rate_limited || unauthRes.softBlocked ||
+    uStatus === 429 || uStatus === 403 || uStatus >= 500 || uHttp === 429 || uHttp === 403 || uHttp >= 500
+  ) {
+    const st = uStatus || uHttp || 503;
+    return {
+      ok: false, transient: true, status: st, httpStatus: uHttp || st,
+      rate_limited: Boolean(unauthRes?.rate_limited || st === 429),
+      error: unauthRes?.error || 'ssr_fallback_transient'
+    };
+  }
+  if (pStatus === 404 || pStatus === 410 || unauthRes.notFound === true) {
+    const code = (pStatus === 410 || uStatus === 410 || uHttp === 410) ? 410 : 404;
+    const source = (pStatus === 404 || pStatus === 410)
+      ? (unauthRes.notFound ? 'primary_and_ssr_http' : (unauthRes.ssrShowError ? 'primary_and_ssr_error' : 'primary_404_ssr_unconfirmed'))
+      : (unauthRes.source || 'ssr_http');
+    return { ok: false, notFound: true, status: code, httpStatus: code, source, error: 'user_not_found' };
+  }
+  return { ok: false, transient: true, status: 200, httpStatus: 200, error: unauthRes.error || fallbackErr };
+}
+
+export { resolveFallbackNotFound as resolveFallbackNotFoundForTest };
 
 /**
  * Creator Profile Client (`UserResource/get`, strict ZERO_COOKIE, zero inline 429/403 retries).
@@ -79,50 +83,21 @@ export async function fetchUserResource(username, _activeCookie = '', options = 
         return { ok: false, status: res.status, httpStatus: res.status, rate_limited: res.status === 429 };
       }
       const unauthRes = await fetchUserProfileUnauth(cleanUser, { dispatcher, signal: options.signal, timeoutMs, ...breakerOpt });
-      if (unauthRes.ok) return unauthRes;
-      if (
-        res.status === 404 || res.status === 410 ||
-        unauthRes.status === 404 || unauthRes.status === 410 ||
-        unauthRes.httpStatus === 404 || unauthRes.httpStatus === 410 ||
-        unauthRes.notFound === true || unauthRes.error === 'user_not_found'
-      ) {
-        const httpStatus = (res.status === 410 || unauthRes.status === 410 || unauthRes.httpStatus === 410) ? 410 : 404;
-        return { ok: false, notFound: true, status: httpStatus, httpStatus, error: 'user_not_found' };
-      }
-      return { ok: false, status: res.status, httpStatus: res.status };
+      return resolveFallbackNotFound(res.status, unauthRes, `HTTP ${res.status}`);
     }
 
     const json = await readBoundedResponseJson(res, 4 * 1024 * 1024);
     const rrHttpStatus = Number(json.resource_response?.http_status ?? json.resource_response?.error?.http_status ?? json.resource_response?.code ?? 0);
     if (json.resource_response?.status === 'failure' || json.resource_response?.error) {
       const unauthRes = await fetchUserProfileUnauth(cleanUser, { dispatcher, signal: options.signal, timeoutMs, ...breakerOpt });
-      if (unauthRes.ok) return unauthRes;
-      if (
-        rrHttpStatus === 404 || rrHttpStatus === 410 ||
-        unauthRes.status === 404 || unauthRes.status === 410 ||
-        unauthRes.httpStatus === 404 || unauthRes.httpStatus === 410 ||
-        unauthRes.notFound === true || unauthRes.error === 'user_not_found'
-      ) {
-        const httpStatus = (rrHttpStatus === 410 || unauthRes.status === 410 || unauthRes.httpStatus === 410) ? 410 : 404;
-        return { ok: false, notFound: true, status: httpStatus, httpStatus, error: 'user_not_found' };
-      }
       const errMsg = json.resource_response?.error?.message || json.resource_response?.message || 'Pinterest resource failure';
-      return { ok: false, error: errMsg };
+      return resolveFallbackNotFound(rrHttpStatus, unauthRes, errMsg);
     }
 
     const data = json.resource_response?.data;
     if (!data) {
       const unauthRes = await fetchUserProfileUnauth(cleanUser, { dispatcher, signal: options.signal, timeoutMs, ...breakerOpt });
-      if (unauthRes.ok) return unauthRes;
-      if (
-        unauthRes.status === 404 || unauthRes.status === 410 ||
-        unauthRes.httpStatus === 404 || unauthRes.httpStatus === 410 ||
-        unauthRes.notFound === true || unauthRes.error === 'user_not_found'
-      ) {
-        const httpStatus = (unauthRes.status === 410 || unauthRes.httpStatus === 410) ? 410 : 404;
-        return { ok: false, notFound: true, status: httpStatus, httpStatus, error: 'user_not_found' };
-      }
-      return { ok: false, error: 'no_data' };
+      return resolveFallbackNotFound(rrHttpStatus, unauthRes, 'no_data');
     }
 
     const monthlyViews = parseCleanMetric(data.profile_views ?? data.monthly_views ?? 0, 0, { preserveCeiling: true, cap: 0 });

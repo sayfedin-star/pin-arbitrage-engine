@@ -26,7 +26,7 @@ import {
   V6_BUDGETS, extractActiveWorkspaces, selectRepresentativePinId, evaluateSsrBootstrap,
   evaluateTaxonomyV6Contract, evaluateTaxonomyRetiredSurfaceRejection, evaluateRadarWindowsContract,
   evaluateDomainsPageContract, evaluateDomainsV6Contract, evaluateDomainEnrichmentTelemetry,
-  evaluatePinDossierHtmlContract, evaluatePinDossierV6Contract
+  evaluatePinDossierHtmlContract, evaluatePinDossierV6Contract, evaluateWakeShieldCronReadiness
 } from './lib/verify-live-v6-evaluators.mjs';
 import {
   CAMPAIGN_SETTINGS_G1_MARKERS, evaluateCampaignHeaderRoomParity, evaluateExternalDomainDossierContract,
@@ -37,7 +37,7 @@ export {
   WAKE_SHIELD_PROTOCOL_REV, shaMatches, evaluateHtmlBudgetsAndSymbols, evaluatePulsePayload, evaluateTaxonomyPayload,
   evaluateCreatorsPayload, evaluateDomainsPayload, evaluateWorkspaceSettingsPayload,
   selectSecondaryWorkspaceId, selectRepresentativeKeywordId, evaluateCookieWriteOnlyPayload,
-  evaluateCloudflareProxyTrustConfig, evaluateWakeShieldEdgeRevision, evaluatePgReadOnlyPayload
+  evaluateCloudflareProxyTrustConfig, evaluateWakeShieldEdgeRevision, evaluateWakeShieldCronReadiness, evaluatePgReadOnlyPayload
 };
 
 const ORGANIC_LINKLESS_NAMES = new Set(['uploaded by user', 'uploaded-by-user', 'organic']);
@@ -307,6 +307,10 @@ export async function runLiveReadOnlyVerification(env = process.env, { fetchImpl
   const wsRevEval = evaluateWakeShieldEdgeRevision({ cfRayHeader: health.cfRay, wakeShieldRevHeader: health.wakeShieldRev });
   if (!wsRevEval.pass || wsRevEval.hasCfRay || wsRevEval.actualRev) {
     addCheck('Cloudflare Wake-Shield Edge Protocol Revision (x-pae-wake-shield-rev)', wsRevEval.pass, wsRevEval.detail);
+  }
+  const wsCronEval = evaluateWakeShieldCronReadiness({ cfRayHeader: health.cfRay, wakeShieldRevHeader: health.wakeShieldRev, wakeShieldCronReadyHeader: health.wakeShieldCronReady });
+  if (wsCronEval.viaEdge) {
+    addCheck('Cloudflare Wake-Shield Cron Readiness (Diagnostic Telemetry)', wsCronEval.pass, wsCronEval.detail, { state: wsCronEval.state, cronReady: wsCronEval.cronReady, warning: wsCronEval.warning });
   }
 
   const vendorSpecs = [

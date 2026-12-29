@@ -328,14 +328,14 @@ async function proveTrackCDAndEClosures(tx) {
 
   // (C+D) Personal churn unlinks folder_competitor_items across BOTH app layer & fleet layer while keeping tombstone rows
   const [cpApp] = await tx`INSERT INTO public.competitor_profiles (username, display_name, profile_status) VALUES ('pw4_churn_app', 'App Churn', 'active') RETURNING id;`;
-  const [cpFleet] = await tx`INSERT INTO public.competitor_profiles (username, display_name, profile_status) VALUES ('pw4_churn_fleet', 'Fleet Churn', 'active') RETURNING id;`;
+  const [cpFleet] = await tx`INSERT INTO public.competitor_profiles (username, display_name, profile_status, dead_strike_count, dead_strike_last_date) VALUES ('pw4_churn_fleet', 'Fleet Churn', 'active', 2, (NOW() AT TIME ZONE 'UTC')::date - 1) RETURNING id;`;
   await tx`
     INSERT INTO public.folder_competitor_items (folder_id, workspace_id, competitor_id, is_active)
     VALUES (${folder.id}, ${ws.id}, ${cpApp.id}, TRUE), (${folder.id}, ${ws.id}, ${cpFleet.id}, TRUE);
   `;
   await markExistingCreatorPersonal(tx, cpApp.id, { touchSynced: true });
   const fleetChurnRes = await markExistingCreatorsPersonalChurn(tx, [cpFleet.id]);
-  assert.deepEqual(fleetChurnRes, { churned_count: 1, unlinked_count: 1, deactivated_pins_count: 0, paused_watchlist_count: 0 });
+  assert.deepEqual([fleetChurnRes.churned_count, fleetChurnRes.unlinked_count, fleetChurnRes.deactivated_pins_count, fleetChurnRes.paused_watchlist_count], [1, 1, 0, 0]);
   const churnedProfiles = await tx`
     SELECT username, profile_status, deleted_at FROM public.competitor_profiles WHERE id IN (${cpApp.id}, ${cpFleet.id}) ORDER BY username ASC;
   `;

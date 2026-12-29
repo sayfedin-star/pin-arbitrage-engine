@@ -21,7 +21,7 @@ import { executePostCrawlFanout, _resetFanoutBurstWindowForTest } from '../../..
 import { reapStaleNewbornRuns } from '../../../src/modules/newborn/run-queue-state.mjs';
 import { loadPinMasterAndDomainSummary } from '../../../src/modules/pins/dossier-domain-summary.mjs';
 import { upsertClusterKeywords, queryClusterKeywordsPage } from '../../../src/modules/newborn/cluster-keywords-repo.mjs';
-import { autoLinkSerpCreatorsToFoldersBatch } from '../../../scripts/lib/creator-profile-metrics-links.mjs';
+import { linkSpecificCreatorsToEligibleFoldersSql } from '../../../src/modules/keywords/campaign-creators-autolink-sql.mjs';
 import { buildNewTrackedInsertPayloadsTx } from '../../../src/modules/keywords/keyword-knowledge-inheritance.mjs';
 
 export async function runV6RedteamClosuresPg16Tests(sql) {
@@ -189,7 +189,7 @@ export async function runV6RedteamClosuresPg16Tests(sql) {
       (${wid}, ${tkAct.id}, '998877665544332222', NULL, TRUE, 7)
     ON CONFLICT (workspace_id, keyword_id, pin_id) DO UPDATE SET rank_position = EXCLUDED.rank_position, is_displaced = EXCLUDED.is_displaced;
   `;
-  await autoLinkSerpCreatorsToFoldersBatch(sql, [
+  await linkSpecificCreatorsToEligibleFoldersSql(sql, [
     { competitor_id: cpAct.id, username: 'rt_serp_active_cr' },
     { competitor_id: cpDisp.id, username: 'rt_serp_disp_cr' },
     { competitor_id: cpDomOff.id, username: 'rt_dom_official_cr' }

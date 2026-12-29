@@ -133,7 +133,7 @@ describe('218.1 L2 www_auth {1,1,1}, Per-Cookie Pacing Slot Isolation & Zero-Sle
     const w20c = await aimd.paceHostRequest('www_auth', { pacingKey: 'www_auth:cookie:20', minMs: 2000, maxMs: 2000 });
     const wWidgets = await aimd.paceHostRequest('widgets');
     assert.deepEqual([w10c, w20c], [0, 0], 'reset("www_auth") must delete all www_auth:* slot cursors');
-    assert.equal(wWidgets, 650, 'reset("www_auth") must not clear widgets slot cursor');
+    assert.equal(wWidgets, 1200, 'reset("www_auth") must not clear widgets slot cursor');
 
     // NODE_ENV=test / NODE_TEST_CONTEXT zero wall-clock sleep guard without sleepFn
     const noSpyAimd = new AimdCtor({ nowFn: () => 100_000, randomFn: () => 0.5 });

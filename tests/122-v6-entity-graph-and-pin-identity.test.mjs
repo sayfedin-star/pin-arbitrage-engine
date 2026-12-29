@@ -22,31 +22,17 @@ import {
   loadKeywordPopularPinsHistory,
   fetchPinterestTrendsPopularPins
 } from '../src/modules/keywords/trends-popular-pins.mjs';
-import {
-  isPopularPinsHistoryFresh,
-  queryKeywordPopularPinsHistoryRows
-} from '../src/modules/keywords/trends-popular-pins-history-sql.mjs';
-import {
-  buildRollupOwnerSignalsCtesFrag,
-  persistWorkspaceDomainOwnersTx,
-  warmWorkspaceDomainOwnersCache,
-  readDossierDomainOwnerSignals
-} from '../src/modules/domains/domain-official-owners-cache.mjs';
+import { isPopularPinsHistoryFresh, queryKeywordPopularPinsHistoryRows } from '../src/modules/keywords/trends-popular-pins-history-sql.mjs';
+import { buildRollupOwnerSignalsCtesFrag, persistWorkspaceDomainOwnersTx, warmWorkspaceDomainOwnersCache, readDossierDomainOwnerSignals } from '../src/modules/domains/domain-official-owners-cache.mjs';
 import { resolveCreatorVerifiedDomainsFromDb } from '../src/modules/creators/creator-verified-domains-sql.mjs';
 import { loadPinMasterAndDomainSummary } from '../src/modules/pins/dossier-domain-summary.mjs';
 import { listWatchlist } from '../src/modules/workspaces/watchlist-queries.mjs';
 import { queryWatchlistCampaignMaps } from '../src/modules/workspaces/watchlist-campaign-maps.mjs';
 import { getCompetitorsOverview } from '../src/modules/creators/competitors-crud.mjs';
-import {
-  collectDueCreatorMetricsUsernames,
-  upsertCreatorProfileMetricsBatch,
-  markExistingCreatorsPersonalChurn
-} from '../scripts/lib/creator-profile-metrics-queries.mjs';
+import { collectDueCreatorMetricsUsernames, upsertCreatorProfileMetricsBatch, markExistingCreatorsPersonalChurn } from '../scripts/lib/creator-profile-metrics-queries.mjs';
+import { runCreatorMetricsFinalize } from '../scripts/lib/creator-profile-metrics-links.mjs';
 import { computeShardMaxTotal, parseDomainEnrichArgs } from '../scripts/domain-enrich.mjs';
-import {
-  buildDomainAggregationCtes,
-  buildZeroPinExplicitDomainsUnionSql
-} from '../src/modules/domains/rollup-sql-builders.mjs';
+import { buildDomainAggregationCtes, buildZeroPinExplicitDomainsUnionSql } from '../src/modules/domains/rollup-sql-builders.mjs';
 import { execComposedSql } from '../src/lib/sql-fragments.mjs';
 import { refreshDomainIntelligenceRollup } from '../src/modules/domains/rollup-refresh-service.mjs';
 import { getPinDetailsLeftRailHtml } from '../src/ui/pin-details/view-left-rail.mjs';
@@ -391,15 +377,19 @@ describe('122.3 Cross-Studio Entity Graph & Tenant Isolation', () => {
 
     const upsertSql = createMockSql((q) => {
       if (/INSERT INTO competitor_profiles/i.test(q)) return [{ id: 81, username: 'live_brand', profile_status: 'active' }, { id: 82, username: 'dead_brand', profile_status: 'removed_404' }];
-      if (/SELECT DISTINCT ef\.workspace_id/i.test(q)) return [{ workspace_id: 2 }];
       return [];
     });
     await upsertCreatorProfileMetricsBatch(upsertSql, [
       { username: 'live_brand', profile_status: 'active', monthly_reach: 12000, profile_views: 25000 },
       { username: 'dead_brand', profile_status: 'removed_404', monthly_reach: 0, profile_views: 0 }
     ]);
-    const autoLinkCall = upsertSql.calls.find((c) => /INSERT INTO folder_competitor_items/i.test(c.sql));
-    assert.ok(autoLinkCall, 'Active upserted creators must trigger set-based folder_competitor_items auto-link');
+    assert.equal(upsertSql.calls.some((c) => /INSERT INTO folder_competitor_items/i.test(c.sql)), false, 'Per-batch upsert must defer autolink to runCreatorMetricsFinalize');
+
+    const finSql = createMockSql((q) => (/SELECT DISTINCT ef\.workspace_id/i.test(q) ? [{ workspace_id: 2 }] : []));
+    await runCreatorMetricsFinalize(finSql, { activeRows: [{ competitor_id: 81, username: 'live_brand' }] });
+    const autoLinkCall = finSql.calls.find((c) => /INSERT INTO folder_competitor_items/i.test(c.sql));
+    assert.ok(autoLinkCall, 'runCreatorMetricsFinalize must execute set-based folder_competitor_items auto-link');
+    assert.match(autoLinkCall.sql, /pin_handles AS MATERIALIZED/i);
     assert.match(autoLinkCall.sql, /COALESCE\(kf\.auto_track_serp_creators,\s*ws\.auto_track_serp_creators,\s*TRUE\)\s*=\s*TRUE/i);
     assert.match(autoLinkCall.sql, /NOT EXISTS \(SELECT 1 FROM workspace_dismissed_creators wdc/i);
     assert.match(autoLinkCall.sql, /ON CONFLICT \(folder_id, competitor_id\) DO NOTHING/i);
@@ -407,11 +397,16 @@ describe('122.3 Cross-Studio Entity Graph & Tenant Isolation', () => {
     const linkedPayload = typeof rawLinked === 'string' ? JSON.parse(rawLinked) : rawLinked;
     assert.deepEqual(linkedPayload, [{ competitor_id: 81, username: 'live_brand' }]);
 
-    const churnSql = createMockSql(() => [{ churned_count: 1, unlinked_count: 2, deactivated_pins_count: 4, paused_watchlist_count: 1 }]);
+    const churnSql = createMockSql((q) => {
+      if (/FOR NO KEY UPDATE/i.test(q)) return [{ id: 81, username: 'live_brand', profile_status: 'active', dead_strike_count: 2, dead_strike_last_date: '2026-01-01', effective_strike_count: 3, is_new_utc_day: true }];
+      if (/DELETE FROM folder_competitor_items/i.test(q)) return [{ churned_count: 1, churned_ids: [81], unlinked_count: 2, deactivated_pins_count: 4, paused_watchlist_count: 1 }];
+      return [];
+    });
     const churnRes = await markExistingCreatorsPersonalChurn(churnSql, [81]);
-    assert.deepEqual(churnRes, { churned_count: 1, unlinked_count: 2, deactivated_pins_count: 4, paused_watchlist_count: 1 });
-    assert.match(churnSql.calls[0].sql, /UPDATE workspace_creator_tracked_pins[\s\S]*SET is_active = FALSE/i);
-    assert.match(churnSql.calls[0].sql, /UPDATE workspace_watchlist ww[\s\S]*SET is_paused = TRUE/i);
+    assert.deepEqual([churnRes.churned_count, churnRes.unlinked_count, churnRes.deactivated_pins_count, churnRes.paused_watchlist_count], [1, 2, 4, 1]);
+    const churnWrite = churnSql.calls.find((c) => /DELETE FROM folder_competitor_items/i.test(c.sql));
+    assert.match(churnWrite.sql, /UPDATE workspace_creator_tracked_pins[\s\S]*SET is_active = FALSE/i);
+    assert.match(churnWrite.sql, /UPDATE workspace_watchlist ww[\s\S]*SET is_paused = TRUE/i);
   });
 
   it('splits MAX_LIMIT across shards, includes 0-pin domains in rollup, retries/warns on lock & aligns Studio UI', async () => {

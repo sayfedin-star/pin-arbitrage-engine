@@ -306,8 +306,8 @@ describe('216.4 Fleet Pidgets 600s Fail-Fast on 429, Strict Purity & Unified Pre
       }
     });
     assert.deepEqual([midTrip.ok, midTrip.rateLimited, midTrip.failedChunks, midTrip.size, callIdx, probeSleeps.length], [false, true, 2, 150, 2, 0]);
-    assert.equal(globalPidgetsCircuitBreaker.isOpen(), true, '429 must leave pidgets circuit breaker OPEN for 600s');
-    assert.ok(globalPidgetsCircuitBreaker.getRemainingCooldownMs() > 590_000 && midTrip.retryAfter >= 595 && midTrip.retryAfter <= 600);
+    assert.equal(globalPidgetsCircuitBreaker.isOpen(), true, '429 must leave pidgets circuit breaker OPEN honoring Retry-After');
+    assert.ok(globalPidgetsCircuitBreaker.getRemainingCooldownMs() > 14_000 && midTrip.retryAfter >= 15 && midTrip.retryAfter <= 18);
 
     // Hard Retry-After: 600 on chunk 1 defers all 3 chunks immediately with 1 fetch & 0 sleeps
     globalPidgetsCircuitBreaker.reset();

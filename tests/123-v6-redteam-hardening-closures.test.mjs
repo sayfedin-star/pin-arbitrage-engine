@@ -36,7 +36,7 @@ import { enrichAndFormatCompetitorRows } from '../src/modules/creators/competito
 import { buildNewTrackedInsertPayloadsTx } from '../src/modules/keywords/keyword-knowledge-inheritance.mjs';
 import { getKeywordSERPComparison } from '../src/modules/keywords/serp-dossier-service.mjs';
 import { queryClusterKeywordsPage } from '../src/modules/newborn/cluster-keywords-repo.mjs';
-import { autoLinkSerpCreatorsToFoldersBatch } from '../scripts/lib/creator-profile-metrics-links.mjs';
+import { linkSpecificCreatorsToEligibleFoldersSql } from '../src/modules/keywords/campaign-creators-autolink-sql.mjs';
 import { finalizeTaxonomyHarvest } from '../src/modules/keywords/taxonomy-harvester-sync.mjs';
 
 const mkRes = (status, body = {}, headers = {}) => new Response(JSON.stringify(body), {
@@ -438,9 +438,9 @@ describe('123.5 P1-5 & P2-6..8: Active-Only Owner, Zero claimed_domains Bleed, N
     assert.ok(pageCall.values.includes('%50\\%\\_off\\\\deal%'));
 
     const linkCreatorSql = createMockSql((q) => (/SELECT DISTINCT ef\.workspace_id/i.test(q) ? [{ workspace_id: 1 }] : []));
-    await autoLinkSerpCreatorsToFoldersBatch(linkCreatorSql, [{ competitor_id: 11, username: 'chef_one' }]);
+    await linkSpecificCreatorsToEligibleFoldersSql(linkCreatorSql, [{ competitor_id: 11, username: 'chef_one' }]);
     const linkInsCall = linkCreatorSql.calls.find((c) => /INSERT INTO folder_competitor_items/i.test(c.sql));
-    assert.ok(linkInsCall, 'autoLinkSerpCreatorsToFoldersBatch must execute set-based folder_competitor_items insert');
+    assert.ok(linkInsCall, 'linkSpecificCreatorsToEligibleFoldersSql must execute set-based folder_competitor_items insert');
     assert.match(linkInsCall.sql, /ksp\.is_displaced = FALSE/i);
   });
 });

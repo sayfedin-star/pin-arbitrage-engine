@@ -130,6 +130,15 @@ function resolveValidatedConfig(env, options) {
   return { githubToken, repo, ref, workflowFile };
 }
 
+export function isScheduledCronReady(env, options = {}) {
+  try {
+    resolveValidatedConfig(env && typeof env === 'object' ? env : {}, options && typeof options === 'object' ? options : {});
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
 function resolveScheduledForUtc(controller, nowMs) {
   const scheduledTime = controller?.scheduledTime;
   if (typeof scheduledTime === 'number' && Number.isFinite(scheduledTime) && scheduledTime > 0) {

@@ -269,9 +269,12 @@ describe('226.3 C6 — HALF_OPEN Probe Fencing, 5xx Classification, Pre-AIMD Sho
     const board503 = await fetchBoardPinsPidgets('chef_a', 'dinners', { circuitBreaker: b503 });
     assert.deepEqual([batch503.ok, batch503.rateLimited, batch503.get('910000000010')?.status, board503.status, board503.rate_limited], [false, false, 503, 503, false]);
 
-    assert.equal(globalPidgetsCircuitBreaker.baseCooldownMs, 600_000);
+    assert.deepEqual(
+      [globalPidgetsCircuitBreaker.baseCooldownMs, globalPidgetsCircuitBreaker.maxCooldownMs, globalPidgetsCircuitBreaker.maxRetryAfterMs],
+      [15_000, 600_000, 600_000]
+    );
     assert.equal('allowCooldownProbe' in globalPidgetsCircuitBreaker, false);
-    const bFailFast = new BreakerCtor({ host: 'pidgets', immediateTripOn429: true, baseCooldownMs: 600_000, maxCooldownMs: 600_000, maxRetryAfterMs: 600_000, jitterRatio: 0 });
+    const bFailFast = new BreakerCtor({ host: 'pidgets', immediateTripOn429: true, baseCooldownMs: 15_000, maxCooldownMs: 600_000, maxRetryAfterMs: 600_000, jitterRatio: 0 });
     let escResets = 0;
     let escFetches = 0;
     const origEscReset = bFailFast.reset.bind(bFailFast);
@@ -281,7 +284,7 @@ describe('226.3 C6 — HALF_OPEN Probe Fencing, 5xx Classification, Pre-AIMD Sho
       fetchImpl: async () => { escFetches++; return new Response('429', { status: 429, headers: { 'retry-after': '15' } }); }
     });
     assert.deepEqual([escOut.ok, escOut.rateLimited, escFetches, escResets, bFailFast.getState().consecutiveTrips], [false, true, 1, 0, 1]);
-    assert.ok(bFailFast.getRemainingCooldownMs() > 590_000 && escOut.retryAfter >= 595 && escOut.retryAfter <= 600);
+    assert.ok(bFailFast.getRemainingCooldownMs() > 10_000 && escOut.retryAfter >= 10 && escOut.retryAfter <= 15);
 
     const ids100 = Array.from({ length: 100 }, (_, i) => String(910000000100 + i));
     const midAc = new AbortController();

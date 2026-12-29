@@ -389,8 +389,8 @@ export async function runPhase3aCreatorsDomainsPg16Tests(sql) {
     await assert.rejects(() => trackCompetitor(tx, { username: 'p3a_personal_user', workspaceId: wsA.id, folderId: fA.id }), (e) => e?.status === 422 && e?.code === 'PERSONAL_ACCOUNT_NOT_ELIGIBLE');
     await assert.rejects(() => upsertWatchlistItem(tx, { workspaceId: wsA.id, entityType: 'creator', entityKey: 'p3a_personal_user' }), (e) => e?.status === 422 && e?.code === 'PERSONAL_ACCOUNT_NOT_ELIGIBLE');
 
-    // E2. Confirmed 404/410 tombstone preservation, immutable removed_at, due-probe exclusion & 200 OK self-heal
-    const [tombComp] = await tx`INSERT INTO public.competitor_profiles (username, display_name, monthly_reach, profile_views, delta_reach_24h, last_synced_at) VALUES ('p3a_tomb_biz', 'Tomb Biz', 150000, 300000, 1200, NOW() - INTERVAL '25 hours') RETURNING id;`;
+    // E2. Confirmed 404/410 Strike-3 tombstone preservation, immutable removed_at, due-probe exclusion & 200 OK self-heal
+    const [tombComp] = await tx`INSERT INTO public.competitor_profiles (username, display_name, monthly_reach, profile_views, delta_reach_24h, last_synced_at, dead_strike_count, dead_strike_last_date) VALUES ('p3a_tomb_biz', 'Tomb Biz', 150000, 300000, 1200, NOW() - INTERVAL '25 hours', 2, (NOW() AT TIME ZONE 'UTC')::date - 1) RETURNING id;`;
     await tx`INSERT INTO public.folder_competitor_items (folder_id, workspace_id, competitor_id, is_active) VALUES (${fA.id}, ${wsA.id}, ${tombComp.id}, TRUE);`;
     await tx`INSERT INTO public.competitor_history_snapshots (competitor_id, monthly_reach, profile_views, recorded_date) VALUES (${tombComp.id}, 150000, 300000, (NOW() AT TIME ZONE 'UTC')::date - 1);`;
     assert.equal((await probeCreatorsDue(tx, { workspaceId: wsA.id, folderId: fA.id })).has_due, true);

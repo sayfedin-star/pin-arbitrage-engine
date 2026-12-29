@@ -169,23 +169,29 @@ describe('120.1 P0 Fleet Record Builder & chk_cp_* Write-Boundary Closures', () 
 });
 
 describe('120.2 Personal Churn Unlink Integrity in Fleet Metrics CLI & Phase 1A', () => {
-  it('marks existing personal creators with deleted_at = NULL and deletes folder_competitor_items atomically', async () => {
-    const churnSql = createMockSql(() => [{ churned_count: 2, unlinked_count: 3 }]);
+  it('marks existing personal creators with deleted_at = NULL and deletes folder_competitor_items atomically on Strike 3', async () => {
+    const mkStrike3Rows = (ids) => ids.map((id) => ({ id, username: `u_${id}`, profile_status: 'active', dead_strike_count: 2, dead_strike_last_date: '2026-01-01', effective_strike_count: 3, is_new_utc_day: true }));
+    const churnSql = createMockSql((q, vals) => {
+      if (/FOR NO KEY UPDATE/i.test(q)) return mkStrike3Rows(vals.find((v) => Array.isArray(v)) || []);
+      if (/DELETE FROM folder_competitor_items/i.test(q)) return [{ churned_count: 2, churned_ids: [12, 88], unlinked_count: 3 }];
+      return [];
+    });
     const res = await markExistingCreatorsPersonalChurn(churnSql, [88, 12, 88, -1, null]);
-    assert.deepEqual(res, { churned_count: 2, unlinked_count: 3 });
-    assert.equal(churnSql.calls.length, 1);
-    const q = churnSql.calls[0].sql;
-    assert.match(q, /UPDATE competitor_profiles[\s\S]*SET profile_status = 'personal',\s*deleted_at = NULL/i);
-    assert.match(q, /DELETE FROM folder_competitor_items WHERE competitor_id = ANY/i);
-    assert.equal(/DELETE FROM competitor_profiles/i.test(q), false, 'Tombstone row in competitor_profiles must be preserved');
-    assert.deepEqual(churnSql.calls[0].values[0], [12, 88]);
+    assert.deepEqual([res.churned_count, res.unlinked_count, res.strike_recorded_count], [2, 3, 0]);
+    const writeCall = churnSql.calls.find((c) => /DELETE FROM folder_competitor_items/i.test(c.sql));
+    assert.ok(writeCall, 'Strike 3 personal churn must run atomic unlink CTE');
+    assert.match(writeCall.sql, /UPDATE competitor_profiles[\s\S]*SET profile_status = 'personal',\s*deleted_at = NULL/i);
+    assert.match(writeCall.sql, /DELETE FROM folder_competitor_items WHERE competitor_id = ANY/i);
+    assert.equal(/DELETE FROM competitor_profiles/i.test(writeCall.sql), false, 'Tombstone row in competitor_profiles must be preserved');
+    assert.deepEqual(writeCall.values.find((v) => Array.isArray(v)), [12, 88]);
 
-    // creator-profile-metrics.mjs runWorkerForTest routes personal existing creator into churn CTE
-    const workerSql = createMockSql((sqlText) => {
+    // creator-profile-metrics.mjs runWorkerForTest routes personal existing creator into churn CTE on Strike 3
+    const workerSql = createMockSql((sqlText, vals) => {
       if (/WITH\s+raw_handles/i.test(sqlText)) {
         return [{ id: 77, username: 'churned_pinner', monthly_reach: 5000, profile_views: 10000, profile_status: 'active', metadata: {} }];
       }
-      if (/DELETE FROM folder_competitor_items/i.test(sqlText)) return [{ churned_count: 1, unlinked_count: 2 }];
+      if (/FOR NO KEY UPDATE/i.test(sqlText)) return mkStrike3Rows(vals.find((v) => Array.isArray(v)) || []);
+      if (/DELETE FROM folder_competitor_items/i.test(sqlText)) return [{ churned_count: 1, churned_ids: [77], unlinked_count: 2 }];
       return [];
     });
     await runWorkerForTest(
@@ -197,13 +203,17 @@ describe('120.2 Personal Churn Unlink Integrity in Fleet Metrics CLI & Phase 1A'
       }
     );
     const churnCall = workerSql.calls.find((c) => /DELETE FROM folder_competitor_items/i.test(c.sql));
-    assert.ok(churnCall, 'creator-profile-metrics worker must unlink folder_competitor_items on personal churn');
+    assert.ok(churnCall, 'creator-profile-metrics worker must unlink folder_competitor_items on Strike 3 personal churn');
     assert.match(churnCall.sql, /profile_status = 'personal',\s*deleted_at = NULL/i);
-    assert.deepEqual(churnCall.values[0], [77]);
+    assert.deepEqual(churnCall.values.find((v) => Array.isArray(v)), [77]);
 
     // Phase 1A pulse enforces classifyFetchedCreatorProfile and routes personal accounts to churn (never flush)
     const flushed = [];
-    const p1aSql = createMockSql((sqlText) => (/DELETE FROM folder_competitor_items/i.test(sqlText) ? [{ churned_count: 1, unlinked_count: 1 }] : []));
+    const p1aSql = createMockSql((sqlText, vals) => {
+      if (/FOR NO KEY UPDATE/i.test(sqlText)) return mkStrike3Rows(vals.find((v) => Array.isArray(v)) || []);
+      if (/DELETE FROM folder_competitor_items/i.test(sqlText)) return [{ churned_count: 1, churned_ids: [91], unlinked_count: 1 }];
+      return [];
+    });
     const p1aRes = await runPhase1ABatchPulse(
       p1aSql,
       [
@@ -225,7 +235,7 @@ describe('120.2 Personal Churn Unlink Integrity in Fleet Metrics CLI & Phase 1A'
     assert.equal(flushed[0].last_pin_at, '2025-12-04T09:00:00.000Z');
     assert.equal(p1aRes.personalChurnedCount, 1);
     assert.equal(p1aRes.personalIds.has(91), true);
-    assert.ok(p1aSql.calls.some((c) => /DELETE FROM folder_competitor_items/i.test(c.sql) && Array.isArray(c.values[0]) && c.values[0][0] === 91));
+    assert.ok(p1aSql.calls.some((c) => /DELETE FROM folder_competitor_items/i.test(c.sql) && (c.values.find((v) => Array.isArray(v)) || [])[0] === 91));
   });
 });
 

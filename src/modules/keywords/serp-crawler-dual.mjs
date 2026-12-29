@@ -6,11 +6,11 @@
  */
 
 import { parseJsonObject } from '../../utils.mjs';
-import { isFatalPgSqlError } from '../../db/retry.mjs';
+import { isFatalPgSqlError, withDbRetry } from '../../db/retry.mjs';
 import { isCircuitBreakerOpenError } from '../../http/circuit-breaker-guard.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { isAbortError } from '../../lib/validators.mjs';
-import { effectiveSerpTopNSql } from '../../lib/sql-guards.mjs';
+import { activeNewbornCampaignFilterSql, effectiveSerpTopNSql, makeRawSqlFragment } from '../../lib/sql-guards.mjs';
 import { fetchSerpSearchPages } from './serp-crawler-fetch.mjs';
 import { executeZoneASerpAuthBurst } from './serp-crawler-shard-ctx.mjs';
 import {
@@ -58,7 +58,7 @@ export async function loadKeywordCrawlContext(sql, { workspaceId, keywordId, exp
        WHERE kfi_n.keyword_id = tk.id
          AND kfi_n.workspace_id = ${workspaceId}
          AND kfi_n.is_active = TRUE
-         AND kf_n.newborn_crawl_enabled = TRUE
+         AND ${activeNewbornCampaignFilterSql(sql, 'kf_n')}
          AND (${explicitFolderId}::int IS NULL OR kfi_n.folder_id = ${explicitFolderId}::int)
        ORDER BY kfi_n.folder_id ASC
        LIMIT 1) AS newborn_enabled_folder_id,
@@ -79,32 +79,26 @@ export async function loadKeywordCrawlContext(sql, { workspaceId, keywordId, exp
 }
 
 export async function acquireKeywordCrawlLease(sql, { workspaceId, keywordId, callerLeaseToken, effectiveToken }) {
-  const leaseQuery = callerLeaseToken
-    ? sql`
-        INSERT INTO workspace_keywords (workspace_id, keyword_id, crawl_lease_token, crawl_lease_until, updated_at)
-        VALUES (${workspaceId}, ${keywordId}, ${effectiveToken}::uuid, NOW() + INTERVAL '15 minutes', NOW())
-        ON CONFLICT (workspace_id, keyword_id) DO UPDATE SET
-          crawl_lease_token = ${effectiveToken}::uuid,
-          crawl_lease_until = GREATEST(COALESCE(workspace_keywords.crawl_lease_until, NOW()), NOW() + INTERVAL '15 minutes'),
-          updated_at = NOW()
-        WHERE workspace_keywords.crawl_lease_token = ${effectiveToken}::uuid
-           OR workspace_keywords.crawl_lease_until IS NULL
-           OR workspace_keywords.crawl_lease_until < NOW()
-        RETURNING keyword_id AS id;
-      `
-    : sql`
-        INSERT INTO workspace_keywords (workspace_id, keyword_id, crawl_lease_token, crawl_lease_until, updated_at)
-        VALUES (${workspaceId}, ${keywordId}, ${effectiveToken}::uuid, NOW() + INTERVAL '90 seconds', NOW())
-        ON CONFLICT (workspace_id, keyword_id) DO UPDATE SET
-          crawl_lease_token = ${effectiveToken}::uuid,
-          crawl_lease_until = NOW() + INTERVAL '90 seconds',
-          updated_at = NOW()
-        WHERE workspace_keywords.crawl_lease_until IS NULL
-           OR workspace_keywords.crawl_lease_until < NOW()
-           OR workspace_keywords.crawl_lease_token = ${effectiveToken}::uuid
-        RETURNING keyword_id AS id;
-      `;
-  const leaseResult = await leaseQuery;
+  const leaseSql = sql?.noRetry || sql;
+  const ttlExpr = callerLeaseToken ? "INTERVAL '15 minutes'" : "INTERVAL '90 seconds'";
+  const conflictExpr = callerLeaseToken
+    ? `GREATEST(COALESCE(workspace_keywords.crawl_lease_until, NOW()), NOW() + ${ttlExpr})`
+    : `NOW() + ${ttlExpr}`;
+  const leaseResult = await withDbRetry(
+    () => leaseSql`
+      INSERT INTO workspace_keywords (workspace_id, keyword_id, crawl_lease_token, crawl_lease_until, updated_at)
+      VALUES (${workspaceId}, ${keywordId}, ${effectiveToken}::uuid, NOW() + ${makeRawSqlFragment(leaseSql, ttlExpr)}, NOW())
+      ON CONFLICT (workspace_id, keyword_id) DO UPDATE SET
+        crawl_lease_token = ${effectiveToken}::uuid,
+        crawl_lease_until = ${makeRawSqlFragment(leaseSql, conflictExpr)},
+        updated_at = NOW()
+      WHERE workspace_keywords.crawl_lease_token = ${effectiveToken}::uuid
+         OR workspace_keywords.crawl_lease_until IS NULL
+         OR workspace_keywords.crawl_lease_until < NOW()
+      RETURNING keyword_id AS id;
+    `,
+    { maxRetries: 2, baseDelayMs: 300, maxDelayMs: 1500 }
+  );
   return leaseResult.length > 0;
 }
 

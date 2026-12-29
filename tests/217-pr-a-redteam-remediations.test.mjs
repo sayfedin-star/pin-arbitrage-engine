@@ -379,12 +379,12 @@ describe('217.6 [P1-4] + [P2-1] Shard-Scoped Multi-Batch 600s Fail-Fast & Forens
         }
       });
 
-      assert.deepEqual(sleepCalls, [], '600s fail-fast must execute 0 probe sleeps across all 3 streaming batches');
+      assert.deepEqual(sleepCalls, [], 'Fail-fast must execute 0 probe sleeps across all 3 streaming batches');
       assert.equal(fetchCalls, 1, 'Only 1 fetch on first 429 across all 3 streaming batches');
       assert.equal(breakerResets, 0, 'Must perform 0 destructive breaker resets');
       assert.equal(globalPidgetsCircuitBreaker.getState().consecutiveTrips, 1);
       assert.equal(globalPidgetsCircuitBreaker.isOpen(), true, 'First 429 must leave pidgets circuit breaker OPEN');
-      assert.ok(globalPidgetsCircuitBreaker.getRemainingCooldownMs() > 590_000, 'Breaker must stay OPEN for ~600s');
+      assert.ok(globalPidgetsCircuitBreaker.getRemainingCooldownMs() > 10_000 && globalPidgetsCircuitBreaker.getRemainingCooldownMs() <= 15_000, 'Breaker must stay OPEN honoring 15s Retry-After');
       assert.equal(res.transientDeferredCount, 750, 'All 750 pins across all 3 batches must be cleanly deferred');
 
       // [P2-1] Sanitized forensic 429 header logging with zero set-cookie leakage

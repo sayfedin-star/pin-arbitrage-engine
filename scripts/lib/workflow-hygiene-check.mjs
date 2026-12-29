@@ -3,7 +3,7 @@
  *
  * Automated CI / Static Hygiene Lock (`<= 418 NL`, split alongside `workflow-hygiene-rules.mjs`):
  *   - Enforces 9 GitHub workflows (incl. 24/7-VPS-native `overnight-orchestrator.yml`), Node 24
- *     `setup-db-bridge`, 25 DB-connected jobs, 0 `secrets: inherit`, static concurrency slugs,
+ *     `setup-db-bridge`, 26 DB-connected jobs, 0 `secrets: inherit`, static concurrency slugs,
  *     0 worker cron schedules, PG_POOL_MAX tiers (`1` matrix / `2` single / `4` maintenance),
  *     0 hardcoded machine IDs, 0 secret leaks, and multi-line YAML anti-bypass checks.
  */
@@ -30,7 +30,7 @@ const IF_KEY_SET = new Set(['if']);
 const CACHE_PATH_KEY_SET = new Set(['path']);
 const SECRETS_KEY_SET = new Set(['secrets']);
 const WORKER_WORKFLOW_SET = new Set(WORKER_WORKFLOWS);
-const SLIM_NOTIFY_CACHE_SCOPES = Object.freeze({ 'creator-profile-metrics.yml': ['creators', 'watchlist', 'pins', 'folders', 'pulse'], 'domain-intelligence.yml': ['domains', 'pins', 'folders', 'pulse'] });
+const SLIM_NOTIFY_CACHE_SCOPES = Object.freeze({ 'domain-intelligence.yml': ['domains', 'pins', 'folders', 'pulse'] });
 
 function checkSetupBridgeSteps(fileName, jobId, steps, hasParentDbUrl, errors, stats, { requireShardIndex = false } = {}) {
   let setupCount = 0;
@@ -291,6 +291,11 @@ function checkSingleWorkflow(fileName, yamlText, errors, stats, { strictHardenin
     if (SETUP_BRIDGE_ACTION_RE.test(notifyJob)) errors.push(`${fileName} [job:notify-cache]: zero-DB notify job must not invoke setup-db-bridge.`);
     if (/body\.workspace_id|^\s*workspace-id:/m.test(notifyJob)) errors.push(`${fileName} [job:notify-cache]: cache invalidation must be global (omit workspace_id).`);
     for (const scope of SLIM_NOTIFY_CACHE_SCOPES[fileName]) if (!new RegExp(`\\b${scope}\\b`).test(notifyJob)) errors.push(`${fileName}: cache invalidation missing scope "${scope}".`);
+  }
+  if (fileName === 'creator-profile-metrics.yml') {
+    const finJob = (jobs.get('finalize-and-notify') || []).join('\n');
+    if (/body\.workspace_id|^\s*workspace-id:/m.test(finJob)) errors.push('creator-profile-metrics.yml [job:finalize-and-notify]: cache invalidation must be global (omit workspace_id).');
+    for (const scope of ['creators', 'watchlist', 'pins', 'folders', 'pulse']) if (!new RegExp(`\\b${scope}\\b`).test(finJob)) errors.push(`creator-profile-metrics.yml: cache invalidation missing scope "${scope}".`);
   }
 }
 

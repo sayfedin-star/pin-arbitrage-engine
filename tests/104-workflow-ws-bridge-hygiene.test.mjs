@@ -29,10 +29,11 @@ import {
   runNotifyFanoutForTest
 } from '../.github/actions/notify-fanout/main.mjs';
 
-const EXPECTED_25_DB_JOBS = Object.freeze([
+const EXPECTED_26_DB_JOBS = Object.freeze([
   'crawler-pipeline.yml:consolidate',
   'crawler-pipeline.yml:crawl-fleet',
   'crawler-pipeline.yml:dispatch',
+  'creator-profile-metrics.yml:finalize-and-notify',
   'creator-profile-metrics.yml:plan-metrics',
   'creator-profile-metrics.yml:sync-metrics',
   'domain-intelligence.yml:enrich-domains',
@@ -132,9 +133,10 @@ function makeBaseWorkflows() {
       '    timeout-minutes: 30',
       '    steps:',
       makeGoodBridgeStep(),
-      '  notify-cache:',
-      '    runs-on: ubuntu-slim',
+      '  finalize-and-notify:',
+      '    timeout-minutes: 30',
       '    steps:',
+      makeGoodBridgeStep(),
       '      - run: for SCOPE in creators watchlist pins folders pulse; do echo $SCOPE; done'
     ].join('\n') + '\n',
     'domain-intelligence.yml': [
@@ -223,14 +225,14 @@ function makeBaseWorkflows() {
   };
 }
 
-describe('104. Node 24 setup-db-bridge Action, 25-Job Workflow Hygiene & Subprocess E2E', () => {
-  it('1. verifies live repository Node 24 action, all 25 DB-connected jobs & bare-Node import closure (0 capsule AST imports)', () => {
+describe('104. Node 24 setup-db-bridge Action, 26-Job Workflow Hygiene & Subprocess E2E', () => {
+  it('1. verifies live repository Node 24 action, all 26 DB-connected jobs & bare-Node import closure (0 capsule AST imports)', () => {
     const live = verifyWorkflowVaultAndDualModeHygiene(process.cwd());
     assert.deepEqual([live.ok, live.workflowCount, live.errors.length], [true, 9, 0]);
-    assert.equal(live.dbJobCount, 25, 'All 25 DB-connected jobs across the fleet + overnight orchestrator must be audited');
-    assert.equal(live.setupActionCount, 25, 'All 25 DB-connected jobs must invoke ./.github/actions/setup-db-bridge');
-    assert.deepEqual([...live.dbJobs].sort(), [...EXPECTED_25_DB_JOBS]);
-    assert.equal(live.dbJobs.includes('creator-profile-metrics.yml:notify-cache'), false);
+    assert.equal(live.dbJobCount, 26, 'All 26 DB-connected jobs across the fleet + overnight orchestrator must be audited');
+    assert.equal(live.setupActionCount, 26, 'All 26 DB-connected jobs must invoke ./.github/actions/setup-db-bridge');
+    assert.deepEqual([...live.dbJobs].sort(), [...EXPECTED_26_DB_JOBS]);
+    assert.equal(live.dbJobs.includes('creator-profile-metrics.yml:finalize-and-notify'), true);
     assert.equal(live.dbJobs.includes('domain-intelligence.yml:notify-cache'), false);
 
     // Bare-Node closure lock for .github/actions/{setup-db-bridge,notify-fanout}/*.mjs (0 third-party deps, 0 scripts/instabox/ imports)
@@ -305,8 +307,9 @@ describe('104. Node 24 setup-db-bridge Action, 25-Job Workflow Hygiene & Subproc
       '        run: echo /tmp/pae-cloudflared.pid'
     ].join('\n') + '\n';
     dirty['creator-profile-metrics.yml'] = dirty['creator-profile-metrics.yml']
-      .replace('runs-on: ubuntu-slim', 'runs-on: ubuntu-latest')
       .replace('timeout-minutes: 30', 'timeout-minutes: 10');
+    dirty['domain-intelligence.yml'] = dirty['domain-intelligence.yml']
+      .replace('runs-on: ubuntu-slim', 'runs-on: ubuntu-latest');
     dirty['newborn-hunter.yml'] = "on:\n  schedule:\n    - cron: '0 0 * * *'\n  workflow_dispatch:\n" + dirty['newborn-hunter.yml'].slice(dirty['newborn-hunter.yml'].indexOf('jobs:'));
     dirty['keyword-intelligence-velocity.yml'] += '      - run: echo /api/newborn/scheduled-rehunt/trigger /api/watchlist/pins/scheduled-related/trigger\n';
     dirty['taxonomy-harvester.yml'] += [
@@ -352,8 +355,8 @@ describe('104. Node 24 setup-db-bridge Action, 25-Job Workflow Hygiene & Subproc
     }
 
     const parMsg = await captureErr({
-      'domain-intelligence.yml': "env:\n  PG_POOL_MAX: '2'\njobs:\n  enrich-domains:\n    strategy:\n      max-parallel: 5\n  notify-cache:\n    runs-on: ubuntu-slim\n    steps:\n      - name: 2. Invalidate VPS Domains Cache\n        uses: ./.github/actions/notify-fanout\n        with:\n          app-public-url: https://bad.example\n          workspace-id: '2'\n",
-      'creator-profile-metrics.yml': "env:\n  PG_POOL_MAX: '4'\njobs:\n  sync-metrics:\n    strategy:\n      max-parallel: 20\n  notify-cache:\n    runs-on: ubuntu-slim\n    steps:\n      - uses: ./.github/actions/setup-pae-node\n",
+      'domain-intelligence.yml': "env:\n  PG_POOL_MAX: '2'\njobs:\n  enrich-domains:\n    strategy:\n      max-parallel: 5\n  notify-cache:\n    runs-on: ubuntu-slim\n    steps:\n      - uses: ./.github/actions/setup-pae-node\n      - name: 2. Invalidate VPS Domains Cache\n        uses: ./.github/actions/notify-fanout\n        with:\n          app-public-url: https://bad.example\n          workspace-id: '2'\n",
+      'creator-profile-metrics.yml': "env:\n  PG_POOL_MAX: '4'\njobs:\n  sync-metrics:\n    strategy:\n      max-parallel: 20\n  finalize-and-notify:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n",
       'crawler-pipeline.yml': "jobs:\n  crawl-fleet:\n    strategy:\n      max-parallel: 20\n    steps:\n      - run: echo bun.lock\n",
       'related-pins-crawler.yml': "on:\n  workflow_dispatch:\njobs:\n  crawl-seeds:\n    strategy:\n      max-parallel: 20\n    steps:\n      - env:\n          MAX_PAGES: ${{ inputs.max_pages || '60' }}\n        run: node scripts/cluster-intelligence.mjs --job=crawl\n"
     }, goodAct);

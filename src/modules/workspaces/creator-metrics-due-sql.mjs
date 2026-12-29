@@ -110,10 +110,10 @@ export function buildValidCreatorHandleWhereSql(sql, handleExpr = 'vh.username')
  *   tombstone/cooldown when `!forceRefresh`
  */
 export function buildCreatorProfileDueWhereSql(sql, { forceRefresh = false } = {}) {
-  const notRemovedSql = creatorNotRemoved404Sql(sql, 'cp');
   if (forceRefresh) {
-    return sql`(${notRemovedSql} AND (cp.id IS NULL OR COALESCE(cp.profile_status, 'active') <> 'personal'))`;
+    return sql`(cp.id IS NULL OR COALESCE(cp.profile_status, 'active') <> 'personal')`;
   }
+  const notRemovedSql = creatorNotRemoved404Sql(sql, 'cp');
   return sql`(
     CASE
       WHEN (

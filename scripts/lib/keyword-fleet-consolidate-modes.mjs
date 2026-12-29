@@ -7,7 +7,7 @@
  */
 
 import { winsorize } from '../../src/modules/keywords/analytics.mjs';
-import { activeVelocityCampaignFilterSql, effectiveSerpTopNSql } from '../../src/lib/sql-guards.mjs';
+import { activeSerpCampaignFilterSql, activeVelocityCampaignFilterSql, effectiveSerpTopNSql } from '../../src/lib/sql-guards.mjs';
 import { buildCampaignNotDismissedPinSql } from '../../src/modules/workspaces/campaign-dismissals-sql.mjs';
 import {
   MAX_VISUAL_ANNOTATION_TAGS,
@@ -357,7 +357,7 @@ export async function consolidateGlobalBroadcast(sql, env, workspaceId = null, t
           JOIN keyword_folders kf_a ON kf_a.id = kfi_a.folder_id AND kf_a.workspace_id = kfi_a.workspace_id
           WHERE kfi_a.keyword_id = tk.id AND kfi_a.is_active = TRUE
             AND (${workspaceId}::int IS NULL OR kfi_a.workspace_id = ${workspaceId})
-            AND (((${hasTargets}::boolean = TRUE OR ${hasBatch}::boolean = TRUE) AND kf_a.is_paused = FALSE AND kf_a.serp_crawl_enabled = TRUE) OR ${activeVelocityCampaignFilterSql(sql, 'kf_a')})
+            AND (((${hasTargets}::boolean = TRUE OR ${hasBatch}::boolean = TRUE) AND ${activeSerpCampaignFilterSql(sql, 'kf_a')}) OR ${activeVelocityCampaignFilterSql(sql, 'kf_a')})
         )
         OR EXISTS (
           SELECT 1 FROM workspace_keywords wk_a

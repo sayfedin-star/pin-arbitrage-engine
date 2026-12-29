@@ -7,36 +7,43 @@
  * - Natural-key shard ID resolver (`resolveLocalCompetitorId`)
  */
 
-import { jsonbParam } from '../../db/client.mjs';
+import { jsonbParam, runInRetryableTx } from '../../db/client.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { normalizePinterestUsername } from '../../domain/normalizers.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { redactCreator, redactText } from '../../lib/ci-redaction.mjs';
 import { executeDeadCreatorStrikesOrPurgeTx } from './competitors-dead-strikes-sql.mjs';
+import { partitionAndStampNonDestructiveStrikesTx } from './competitors-strike-gate-sql.mjs';
 
 /**
  * Non-destructive `Removed · 404` business competitor tombstone marker for confirmed HTTP `404` / `410`.
- * Preserves 100% of `competitor_profiles`, `folder_competitor_items`, `competitor_history_snapshots`,
- * and `workspace_creator_tracked_pins` while freezing 24h deltas to `0`, stamping `profile_status = 'removed_404'`,
- * `metadata.http_status = 404 | 410`, and preserving the first-seen `cp.deleted_at` timestamp immutably
- * (zero `cp.metadata` status / removed_at mirrors — `chk_cp_no_mirror_meta`).
+ * Routed through the unified 3-day 3-strike gate (`partitionAndStampNonDestructiveStrikesTx`):
+ * - Strikes 1 & 2 stamp unindexed `(dead_strike_count, dead_strike_last_date, last_synced_at, updated_at)`
+ *   only (100% HOT, 0 `metadata` write, profile stays `'active'`).
+ * - Strike 3+ (and already-`removed_404` HTTP status refreshes) preserve 100% of `competitor_profiles`,
+ *   `folder_competitor_items`, `competitor_history_snapshots`, and `workspace_creator_tracked_pins`,
+ *   freeze 24h deltas to `0`, stamp `profile_status = 'removed_404'`, `metadata.http_status = 404 | 410`,
+ *   and keep the first-seen `cp.deleted_at` timestamp immutable (`chk_cp_no_mirror_meta`).
  */
 export async function markCompetitorRemoved404(sql, {
   competitorIds = null,
   entries = null,
   httpStatus = 404,
-  nowIso = new Date().toISOString()
+  nowIso = new Date().toISOString(),
+  utcDateIso = null
 } = {}) {
-  const emptyRes = { tombstoned_count: 0, tombstoned_ids: [], tombstoned_rows: [] };
+  const emptyRes = {
+    tombstoned_count: 0, tombstoned_ids: [], tombstoned_rows: [],
+    strike_recorded_count: 0, strike_recorded_ids: [], same_day_skipped_ids: []
+  };
   if (typeof sql !== 'function') return emptyRes;
 
-  const byStatus = new Map();
+  const statusById = new Map();
   const addId = (rawId, rawStatus) => {
     const id = Number(rawId);
     if (!Number.isInteger(id) || id <= 0) return;
     const st = Number(rawStatus) === 410 ? 410 : 404;
-    if (!byStatus.has(st)) byStatus.set(st, new Set());
-    byStatus.get(st).add(id);
+    if (!statusById.has(id) || st === 410) statusById.set(id, st);
   };
   if (Array.isArray(entries)) {
     for (const entry of entries) addId(entry?.id ?? entry?.competitorId, entry?.httpStatus ?? entry?.status ?? httpStatus);
@@ -44,61 +51,79 @@ export async function markCompetitorRemoved404(sql, {
   if (Array.isArray(competitorIds)) {
     for (const id of competitorIds) addId(id, httpStatus);
   }
-  if (byStatus.size === 0) return emptyRes;
+  if (statusById.size === 0) return emptyRes;
 
+  const allIds = [...statusById.keys()].sort((a, b) => a - b);
   const stampIso = typeof nowIso === 'string' && nowIso.trim() ? nowIso.trim() : new Date().toISOString();
-  const tombstonedIds = [];
-  const tombstonedRows = [];
+  const targetDate = typeof utcDateIso === 'string' && /^\d{4}-\d{2}-\d{2}/.test(utcDateIso.trim())
+    ? utcDateIso.trim().slice(0, 10)
+    : null;
 
-  for (const [statusCode, idSet] of byStatus.entries()) {
-    const sortedIds = [...idSet].sort((a, b) => a - b);
-    const basePatch = { http_status: statusCode };
-    const updated = await sql`
-      WITH locked AS (
-        SELECT id
-        FROM competitor_profiles
-        WHERE id = ANY(${sortedIds}::int[])
-        ORDER BY username ASC
-        FOR NO KEY UPDATE
-      )
-      UPDATE competitor_profiles AS cp
-      SET
-        profile_status = 'removed_404',
-        deleted_at = COALESCE(cp.deleted_at, ${stampIso}::timestamptz),
-        delta_reach_24h = 0,
-        delta_views_24h = 0,
-        delta_pins_24h = 0,
-        delta_boards_24h = 0,
-        last_synced_at = NOW(),
-        updated_at = NOW(),
-        metadata = (
-          CASE WHEN jsonb_typeof(cp.metadata) = 'object' THEN cp.metadata ELSE '{}'::jsonb END
-        ) || ${jsonbParam(sql, basePatch)}
-      FROM locked l
-      WHERE cp.id = l.id
-      RETURNING cp.id, cp.username, cp.deleted_at AS removed_at;
-    `;
-    const rows = Array.isArray(updated) && updated.length > 0
-      ? updated
-      : sortedIds.map((id) => ({ id, username: '', removed_at: stampIso }));
-    for (const r of rows) {
-      const rid = Number(r?.id);
-      if (Number.isInteger(rid) && rid > 0) tombstonedIds.push(rid);
-      tombstonedRows.push({
-        id: rid,
-        username: r?.username || '',
-        http_status: statusCode,
-        removed_at: r?.removed_at instanceof Date ? r.removed_at.toISOString() : (r?.removed_at || stampIso)
-      });
+  return runInRetryableTx(sql, async (tx) => {
+    const gate = await partitionAndStampNonDestructiveStrikesTx(tx, {
+      competitorIds: allIds,
+      utcDateIso: targetDate,
+      includeAlreadyRemoved404: true
+    });
+    const toTombstoneIds = [...new Set([...gate.strike3Ids, ...(gate.alreadyRemoved404Ids || [])])].sort((a, b) => a - b);
+    const byStatus = new Map();
+    for (const id of toTombstoneIds) {
+      const st = statusById.get(id) === 410 ? 410 : 404;
+      if (!byStatus.has(st)) byStatus.set(st, []);
+      byStatus.get(st).push(id);
     }
-  }
 
-  const dedupedIds = [...new Set(tombstonedIds)].sort((a, b) => a - b);
-  return {
-    tombstoned_count: dedupedIds.length,
-    tombstoned_ids: dedupedIds,
-    tombstoned_rows: tombstonedRows
-  };
+    const tombstonedIds = [];
+    const tombstonedRows = [];
+    for (const [statusCode, sortedIds] of byStatus.entries()) {
+      const basePatch = { http_status: statusCode };
+      const updated = await tx`
+        UPDATE competitor_profiles AS cp
+        SET
+          profile_status = 'removed_404',
+          deleted_at = COALESCE(cp.deleted_at, ${stampIso}::timestamptz),
+          dead_strike_count = 3::smallint,
+          dead_strike_last_date = GREATEST(
+            cp.dead_strike_last_date,
+            COALESCE(${targetDate}::date, (NOW() AT TIME ZONE 'UTC')::date)
+          ),
+          delta_reach_24h = 0,
+          delta_views_24h = 0,
+          delta_pins_24h = 0,
+          delta_boards_24h = 0,
+          last_synced_at = NOW(),
+          updated_at = NOW(),
+          metadata = (
+            CASE WHEN jsonb_typeof(cp.metadata) = 'object' THEN cp.metadata ELSE '{}'::jsonb END
+          ) || ${jsonbParam(tx, basePatch)}
+        WHERE cp.id = ANY(${sortedIds}::int[])
+        RETURNING cp.id, cp.username, cp.deleted_at AS removed_at;
+      `;
+      const rows = Array.isArray(updated) && updated.length > 0
+        ? updated
+        : sortedIds.map((id) => ({ id, username: '', removed_at: stampIso }));
+      for (const r of rows) {
+        const rid = Number(r?.id);
+        if (Number.isInteger(rid) && rid > 0) tombstonedIds.push(rid);
+        tombstonedRows.push({
+          id: rid,
+          username: r?.username || '',
+          http_status: statusCode,
+          removed_at: r?.removed_at instanceof Date ? r.removed_at.toISOString() : (r?.removed_at || stampIso)
+        });
+      }
+    }
+
+    const dedupedIds = [...new Set(tombstonedIds)].sort((a, b) => a - b);
+    return {
+      tombstoned_count: dedupedIds.length,
+      tombstoned_ids: dedupedIds,
+      tombstoned_rows: tombstonedRows,
+      strike_recorded_count: gate.strikeRecordedIds.length,
+      strike_recorded_ids: gate.strikeRecordedIds,
+      same_day_skipped_ids: gate.sameDaySkippedIds
+    };
+  });
 }
 
 /**
@@ -142,6 +167,7 @@ export async function pruneDeadZeroOneCreators(sql, {
     return {
       ...emptyRes,
       protected_ids: tombRes.tombstoned_ids,
+      strike_recorded_ids: tombRes.strike_recorded_ids || [],
       tombstoned_count: tombRes.tombstoned_count,
       tombstoned_ids: tombRes.tombstoned_ids,
       removed_404: tombRes.tombstoned_count > 0

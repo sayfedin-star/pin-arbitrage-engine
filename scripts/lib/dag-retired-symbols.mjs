@@ -101,6 +101,13 @@ const RETIRED_SYMBOL_REGISTRY = Object.freeze([
 ]);
 
 const MIGRATE_DATA_HYGIENE_REL = 'scripts/lib/migrate-data-hygiene.mjs';
+const KEYWORD_FOLDERS_RETIRED_COL_RE = /\b(?:keyword_folders|n?kf(?:2|_[a-z0-9]+)?)\s*\.\s*"?(is_paused|is_active)"?\b/gi;
+const KEYWORD_FOLDERS_ALIAS_RE = /\b(?:FROM|JOIN)\s+(?:public\.)?keyword_folders\s+(?:AS\s+)?([a-z_][a-z0-9_]*)\b/gi;
+const SQL_CLAUSE_KEYWORDS = new Set([
+  'on', 'where', 'join', 'left', 'right', 'inner', 'outer', 'full', 'cross', 'natural',
+  'using', 'set', 'group', 'order', 'limit', 'offset', 'having', 'union', 'except',
+  'intersect', 'returning', 'values', 'select', 'from', 'and', 'or', 'as'
+]);
 
 function escapeRegex(str) {
   return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -175,8 +182,50 @@ function inspectFileRetiredSymbols(ast, code, relPath, compiled = DEFAULT_COMPIL
     if (rule) recordViolation(rule, node);
   };
 
+  const checkDirectKeywordFoldersCols = (rawText, node) => {
+    KEYWORD_FOLDERS_RETIRED_COL_RE.lastIndex = 0;
+    let hit;
+    while ((hit = KEYWORD_FOLDERS_RETIRED_COL_RE.exec(rawText)) !== null) {
+      recordViolation({ kind: 'column', symbol: `keyword_folders.${hit[1].toLowerCase()}` }, node);
+    }
+  };
+
+  const checkAliasedKeywordFoldersCols = (fullText, fallbackNode, quasiNodes = null) => {
+    if (typeof fullText !== 'string' || !/keyword_folders/i.test(fullText)) return;
+    KEYWORD_FOLDERS_ALIAS_RE.lastIndex = 0;
+    const aliases = new Set();
+    let m;
+    while ((m = KEYWORD_FOLDERS_ALIAS_RE.exec(fullText)) !== null) {
+      const alias = m[1].toLowerCase();
+      if (!SQL_CLAUSE_KEYWORDS.has(alias)) aliases.add(alias);
+    }
+    for (const alias of aliases) {
+      const re = new RegExp(`\\b${escapeRegex(alias)}\\s*\\.\\s*"?(is_paused|is_active)"?\\b`, 'gi');
+      if (Array.isArray(quasiNodes)) {
+        for (let i = 0; i < quasiNodes.length; i++) {
+          const qText = String(quasiNodes[i]?.value?.cooked ?? quasiNodes[i]?.value?.raw ?? '');
+          re.lastIndex = 0;
+          let hit;
+          while ((hit = re.exec(qText)) !== null) {
+            recordViolation({ kind: 'column', symbol: `keyword_folders.${hit[1].toLowerCase()}` }, quasiNodes[i]);
+          }
+        }
+      } else {
+        re.lastIndex = 0;
+        let hit;
+        while ((hit = re.exec(fullText)) !== null) {
+          recordViolation({ kind: 'column', symbol: `keyword_folders.${hit[1].toLowerCase()}` }, fallbackNode);
+        }
+      }
+    }
+  };
+
   const checkText = (rawText, node, inSqlContext) => {
     if (typeof rawText !== 'string' || rawText.length === 0) return;
+    if (inSqlContext) {
+      checkDirectKeywordFoldersCols(rawText, node);
+      checkAliasedKeywordFoldersCols(rawText, node);
+    }
     if (anySymbolRe && !anySymbolRe.test(rawText)) return;
     for (let i = 0; i < rules.length; i++) {
       const rule = rules[i];
@@ -234,9 +283,14 @@ function inspectFileRetiredSymbols(ast, code, relPath, compiled = DEFAULT_COMPIL
       }
       walk(node.tag, node, scope, inSqlContext, inRawSqlArg);
       const tagIsSql = isSqlTagExpr(node.tag, scope);
+      const effectiveSqlCtx = inSqlContext || tagIsSql;
       const quasis = node.quasi?.quasis || [];
       for (let i = 0; i < quasis.length; i++) {
-        checkText(String(quasis[i]?.value?.cooked ?? quasis[i]?.value?.raw ?? ''), quasis[i], inSqlContext || tagIsSql);
+        checkText(String(quasis[i]?.value?.cooked ?? quasis[i]?.value?.raw ?? ''), quasis[i], effectiveSqlCtx);
+      }
+      if (effectiveSqlCtx && quasis.length > 1) {
+        const joinedQuasis = quasis.map((q) => String(q?.value?.cooked ?? q?.value?.raw ?? '')).join(' ');
+        checkAliasedKeywordFoldersCols(joinedQuasis, node.quasi, quasis);
       }
       if ((node.quasi?.expressions?.length || 0) > 0) {
         // Check partial-template concatenation for global retired symbols without leaking tagIsSql into bound JS params

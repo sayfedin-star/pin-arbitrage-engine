@@ -33,7 +33,7 @@ export function computePerWorkerPacingRps(aimdTargetRps, activeWorkersOnCookie =
   return Math.max(MIN_WORKER_PACING_RPS, Number((safeRps / Math.max(1, Math.floor(Number(activeWorkersOnCookie) || 1))).toFixed(4)));
 }
 
-/** Records a pure wire-RTT latency sample into the 20-sample rolling window (`sorted[18]` = true p95) and proposes proactive `* 0.75` step-down when `p95 >= 1800ms`. */
+/** Records a pure wire-RTT latency sample into the 20-sample rolling window (`sorted[18]` = true p95) and proposes proactive `* 0.75` step-down (floored at `1.0 RPS`) when `p95 >= 5000ms`. */
 export function recordSlotLatencyAndCheckStepDown(slot, latencyMs) {
   if (!slot || typeof slot !== 'object') return { hasFullWindow: false, p95Ms: 0, latencyStepDownTriggered: false, stepDownProposal: null };
   if (!Array.isArray(slot.recentLatenciesMs)) slot.recentLatenciesMs = [];
@@ -46,10 +46,12 @@ export function recordSlotLatencyAndCheckStepDown(slot, latencyMs) {
   const p95Ms = computeP95Ms(slot.recentLatenciesMs);
   if (hasFullWindow && p95Ms >= AIMD_RPS_POLICY.p95StepDownMs) {
     const curRps = clampAimdRps(slot.aimdTargetRps, AIMD_RPS_POLICY.defaultRps);
-    const nextTargetRps = clampAimdRps(curRps * AIMD_RPS_POLICY.proactiveFactor, AIMD_RPS_POLICY.minRps);
-    slot.consecutiveHealthyCount = 0;
-    slot.recentLatenciesMs = [];
+    const nextTargetRps = curRps <= AIMD_RPS_POLICY.latencyFloorRps
+      ? curRps
+      : Math.max(AIMD_RPS_POLICY.latencyFloorRps, clampAimdRps(curRps * AIMD_RPS_POLICY.proactiveFactor, AIMD_RPS_POLICY.latencyFloorRps));
     if (nextTargetRps < curRps) {
+      slot.consecutiveHealthyCount = 0;
+      slot.recentLatenciesMs = [];
       return {
         hasFullWindow, p95Ms, latencyStepDownTriggered: true,
         stepDownProposal: {
@@ -60,7 +62,7 @@ export function recordSlotLatencyAndCheckStepDown(slot, latencyMs) {
         }
       };
     }
-    return { hasFullWindow, p95Ms, latencyStepDownTriggered: true, stepDownProposal: null };
+    return { hasFullWindow, p95Ms, latencyStepDownTriggered: false, stepDownProposal: null };
   }
   return { hasFullWindow, p95Ms, latencyStepDownTriggered: false, stepDownProposal: null };
 }

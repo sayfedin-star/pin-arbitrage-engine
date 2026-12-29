@@ -414,9 +414,9 @@ describe('227.9 P2 Fold-In & RT-3E.1 P2-2 — Hosts, URLs, Pre-AIMD Single Probe
     assert.deepEqual([pace4, fetch4, settled4.filter((s) => s.status === 'fulfilled').length, settled4.filter((s) => s.status === 'rejected' && s.reason instanceof CircuitBreakerOpenError).length], [1, 1, 1, 2]);
 
     assert.equal('allowCooldownProbe' in globalPidgetsCircuitBreaker, false);
-    assert.equal(globalPidgetsCircuitBreaker.baseCooldownMs, 600_000);
+    assert.deepEqual([globalPidgetsCircuitBreaker.baseCooldownMs, globalPidgetsCircuitBreaker.maxCooldownMs], [15_000, 600_000]);
     const now5 = 1_700_000_000_000;
-    const b5 = new BreakerCtor({ host: 'pidgets', immediateTripOn429: true, baseCooldownMs: 600_000, maxCooldownMs: 600_000, maxRetryAfterMs: 600_000, nowFn: () => now5, jitterRatio: 0 });
+    const b5 = new BreakerCtor({ host: 'pidgets', immediateTripOn429: true, baseCooldownMs: 15_000, maxCooldownMs: 600_000, maxRetryAfterMs: 600_000, nowFn: () => now5, jitterRatio: 0 });
     assert.equal(resolveOpenBreakerRetryAfterSec(b5), null);
     let [sleeps5, fetches5] = [0, 0];
     const out5 = await fetchPinsBatchFromPidgets(['910000000902', ...Array.from({ length: 50 }, (_, i) => String(910000000903 + i))], {
@@ -424,11 +424,11 @@ describe('227.9 P2 Fold-In & RT-3E.1 P2-2 — Hosts, URLs, Pre-AIMD Single Probe
       sleepFn: async () => { sleeps5++; }, retrySleepFn: async () => { sleeps5++; },
       fetchImpl: async () => { fetches5++; return new Response('429', { status: 429 }); }
     });
-    assert.deepEqual([sleeps5, fetches5, b5.state, resolveOpenBreakerRetryAfterSec(b5), out5.rateLimited, out5.retryAfter], [0, 1, 'OPEN', 600, true, 600]);
-    assert.deepEqual(classifyPidgetsOpenBreaker(b5), { isRateLimited: true, status: 429, retryAfter: 600 });
+    assert.deepEqual([sleeps5, fetches5, b5.state, resolveOpenBreakerRetryAfterSec(b5), out5.rateLimited, out5.retryAfter], [0, 1, 'OPEN', 15, true, 15]);
+    assert.deepEqual(classifyPidgetsOpenBreaker(b5), { isRateLimited: true, status: 429, retryAfter: 15 });
 
     const ids100 = Array.from({ length: 100 }, (_, i) => String(910000001000 + i));
-    const b6 = new BreakerCtor({ host: 'pidgets', failureThreshold: 1, baseCooldownMs: 600_000, jitterRatio: 0 });
+    const b6 = new BreakerCtor({ host: 'pidgets', failureThreshold: 1, baseCooldownMs: 15_000, maxCooldownMs: 600_000, jitterRatio: 0 });
     let [paceSleeps6, fetchCalls6] = [0, 0];
     const out6 = await fetchPinsBatchFromPidgets(ids100, {
       concurrency: 1, circuitBreaker: b6, aimdController: null, retryDelayMs: 0,

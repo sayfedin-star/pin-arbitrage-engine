@@ -18,6 +18,24 @@ import { extractScriptBlocks } from './html-scan-helpers.mjs';
 import { cancelResponseBody, readBoundedResponseText } from '../../lib/bounded-response.mjs';
 
 const MAX_CREATOR_SSR_HTML_BYTES = 5 * 1024 * 1024;
+const SSR_SOFT_BLOCK_PATH_RE = /\/(?:login|challenge|captcha|checkpoint|auth)(?:\/|$)/i;
+const SSR_NOT_FOUND_MARKER_RE = /user not found|sorry!\s*we couldn(?:'|&#39;|&#x27;|&rsquo;|\u2019)t find that page/i;
+
+function inspectSsrFinalUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
+    return { isSoftBlock: false, isShowErrorRoot: false };
+  }
+  try {
+    const parsed = new URL(rawUrl);
+    const pathname = parsed.pathname || '';
+    return {
+      isSoftBlock: SSR_SOFT_BLOCK_PATH_RE.test(pathname),
+      isShowErrorRoot: (pathname === '/' || pathname === '') && parsed.searchParams.get('show_error') === 'true'
+    };
+  } catch (_) {
+    return { isSoftBlock: false, isShowErrorRoot: false };
+  }
+}
 
 export function parseSsrIsoTimestamp(rawVal) {
   if (!rawVal) return null;
@@ -60,12 +78,56 @@ export async function fetchUserProfileUnauth(username, options = {}) {
       ...breakerOpt
     });
 
+    const { isSoftBlock, isShowErrorRoot } = inspectSsrFinalUrl(res.url);
+    if (isSoftBlock) {
+      await cancelResponseBody(res);
+      return {
+        ok: false,
+        hardTransient: true,
+        transient: true,
+        softBlocked: true,
+        status: 403,
+        httpStatus: res.status || 200,
+        error: 'ssr_soft_block_redirect'
+      };
+    }
+
     if (!res.ok) {
       await cancelResponseBody(res);
       if (res.status === 404 || res.status === 410) {
-        return { ok: false, notFound: true, status: res.status, httpStatus: res.status, error: 'user_not_found' };
+        return {
+          ok: false,
+          notFound: true,
+          status: res.status,
+          httpStatus: res.status,
+          source: 'ssr_http',
+          error: 'user_not_found'
+        };
       }
-      return { ok: false, status: res.status, httpStatus: res.status, rate_limited: res.status === 429 };
+      const status = Number(res.status) || 503;
+      return {
+        ok: false,
+        hardTransient: true,
+        transient: true,
+        status,
+        httpStatus: status,
+        rate_limited: status === 429,
+        error: `HTTP ${status}`
+      };
+    }
+
+    if (isShowErrorRoot) {
+      await cancelResponseBody(res);
+      return {
+        ok: false,
+        notFound: false,
+        ssrShowError: true,
+        ssrMissingUserState: true,
+        transient: true,
+        status: 200,
+        httpStatus: res.status || 200,
+        error: 'ssr_show_error_redirect'
+      };
     }
     const html = await readBoundedResponseText(res, MAX_CREATOR_SSR_HTML_BYTES);
 
@@ -122,7 +184,27 @@ export async function fetchUserProfileUnauth(username, options = {}) {
     }
 
     if (!userData) {
-      return { ok: false, notFound: true, error: 'user_not_found', status: 404, httpStatus: 404 };
+      if (SSR_NOT_FOUND_MARKER_RE.test(html)) {
+        return {
+          ok: false,
+          notFound: false,
+          ssrShowError: true,
+          ssrMissingUserState: true,
+          transient: true,
+          status: 200,
+          httpStatus: res.status || 200,
+          error: 'ssr_show_error_redirect'
+        };
+      }
+      return {
+        ok: false,
+        notFound: false,
+        ssrMissingUserState: true,
+        transient: true,
+        status: 200,
+        httpStatus: res.status || 200,
+        error: 'ssr_missing_user_state'
+      };
     }
 
     const monthlyViews = parseCleanMetric(userData.profile_views ?? userData.monthly_views ?? 0, 0, { preserveCeiling: true, cap: 0 });
@@ -170,7 +252,17 @@ export async function fetchUserProfileUnauth(username, options = {}) {
       initial_boards: initialBoards
     };
   } catch (err) {
-    return { ok: false, error: err.message };
+    const isBreakerOpen = err?.code === 'CIRCUIT_BREAKER_OPEN';
+    const status = isBreakerOpen ? 429 : (Number(err?.status) || 503);
+    return {
+      ok: false,
+      hardTransient: true,
+      transient: true,
+      status,
+      httpStatus: status,
+      rate_limited: isBreakerOpen || status === 429,
+      error: err?.message || 'ssr_fetch_error'
+    };
   }
 }
 

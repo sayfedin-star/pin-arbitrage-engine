@@ -116,9 +116,9 @@ function normalizeExcludePairs(excludeWorkspaceIds, excludeKeywordIds) {
 }
 
 /**
- * Atomically claims a micro-batch of active `workspace_keywords` rows across `workspaceIds`
- * via `FOR UPDATE SKIP LOCKED`, matching `idx_wk_active_lease_claim` and excluding paused
- * SERP campaigns as well as `(workspace_id, keyword_id)` pairs already attempted in this sweep.
+ * Atomically claims a round-robin folder-interleaved micro-batch of active `workspace_keywords`
+ * rows across `workspaceIds` via a PG16-legal 3-CTE `FOR UPDATE OF wk SKIP LOCKED` query,
+ * excluding paused SERP campaigns and `(workspace_id, keyword_id)` pairs already attempted.
  */
 export async function claimPhase1AKeywordLeaseBatch(sql, {
   workspaceIds = [],
@@ -150,8 +150,25 @@ export async function claimPhase1AKeywordLeaseBatch(sql, {
     : sql``;
 
   const rows = await sql`
-    WITH claimed AS (
-      SELECT wk.workspace_id, wk.keyword_id
+    WITH eligible AS (
+      SELECT
+        wk.workspace_id,
+        wk.keyword_id,
+        wk.last_crawled_at,
+        COALESCE(
+          (
+            SELECT MIN(kfi.folder_id)
+            FROM keyword_folder_items kfi
+            JOIN keyword_folders kf
+              ON kf.id = kfi.folder_id
+             AND kf.workspace_id = kfi.workspace_id
+            WHERE kfi.workspace_id = wk.workspace_id
+              AND kfi.keyword_id = wk.keyword_id
+              AND kfi.is_active = TRUE
+              AND ${activeSerpCampaignFilterSql(sql, 'kf')}
+          ),
+          0
+        ) AS primary_folder_id
       FROM workspace_keywords wk
       WHERE wk.is_active = TRUE
         AND wk.workspace_id = ANY(${cleanWids}::int[])
@@ -159,9 +176,30 @@ export async function claimPhase1AKeywordLeaseBatch(sql, {
         ${staleFilterSql}
         ${activePhase1ASerpWorkspaceKeywordGuardSql(sql)}
         ${excludeFilterSql}
-      ORDER BY wk.workspace_id, wk.last_crawled_at ASC NULLS FIRST, wk.keyword_id
+    ),
+    ranked AS (
+      SELECT
+        e.workspace_id,
+        e.keyword_id,
+        e.primary_folder_id,
+        DATE_TRUNC('day', e.last_crawled_at AT TIME ZONE 'UTC') AS stale_day,
+        ROW_NUMBER() OVER (
+          PARTITION BY e.workspace_id, e.primary_folder_id
+          ORDER BY DATE_TRUNC('day', e.last_crawled_at AT TIME ZONE 'UTC') ASC NULLS FIRST, e.keyword_id ASC
+        ) AS folder_rn
+      FROM eligible e
+    ),
+    claimed AS (
+      SELECT wk.workspace_id, wk.keyword_id
+      FROM ranked r
+      JOIN workspace_keywords wk
+        ON wk.workspace_id = r.workspace_id
+       AND wk.keyword_id = r.keyword_id
+      WHERE wk.is_active = TRUE
+        AND (wk.crawl_lease_until IS NULL OR wk.crawl_lease_until < NOW())
+      ORDER BY r.stale_day ASC NULLS FIRST, r.folder_rn ASC, r.primary_folder_id ASC, r.workspace_id ASC, r.keyword_id ASC
       LIMIT ${limit}
-      FOR UPDATE SKIP LOCKED
+      FOR UPDATE OF wk SKIP LOCKED
     )
     UPDATE workspace_keywords target
     SET crawl_lease_token = ${cleanToken}::uuid,

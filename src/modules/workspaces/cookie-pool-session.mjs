@@ -266,7 +266,6 @@ export function createCookiePoolSession(sqlOrOpts = null, workspaceIdArg = null,
         if (!skipTelemetry && latencyMs !== undefined) {
           const lat = recordSlotLatencyAndCheckStepDown(slot, latencyMs);
           if (lat.stepDownProposal) { await persistAimdCas(slot, lat.stepDownProposal, { nowMs: now, reason: lat.stepDownProposal.reason }); latTriggered = true; }
-          else if (lat.latencyStepDownTriggered) latTriggered = true;
         }
         if (!latTriggered) {
           const aimdProp = evaluateAimdSuccessProposal(slot, { softBlockStrikes: pacer.getSoftBlockStrikes(slot.id) });

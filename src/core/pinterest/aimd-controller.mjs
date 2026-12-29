@@ -16,16 +16,16 @@ const HEALTHY_WINDOW_SIZE = 20;
 const P95_LATENCY_CEILING_MS = 1500;
 const AUTH_WWW_JITTER_MIN_MS = 150;
 const AUTH_WWW_JITTER_MAX_MS = 350;
-const WIDGETS_PACING_NORMAL_MIN_MS = 650;
-const WIDGETS_PACING_NORMAL_MAX_MS = 720;
-const WIDGETS_PACING_DEGRADED_MIN_MS = 1050;
-const WIDGETS_PACING_DEGRADED_MAX_MS = 1200;
+const WIDGETS_PACING_NORMAL_MIN_MS = 1200;
+const WIDGETS_PACING_NORMAL_MAX_MS = 1500;
+const WIDGETS_PACING_DEGRADED_MIN_MS = 1800;
+const WIDGETS_PACING_DEGRADED_MAX_MS = 2200;
 const WIDGETS_LATENCY_WINDOW_SIZE = 8;
 const WIDGETS_P95_STEPDOWN_MS = 1000;
 const WIDGETS_P95_RECOVER_MS = 800;
 
 const DEFAULT_HOST_PROFILES = Object.freeze({
-  [WIDGETS_HOST]: Object.freeze({ start: 2, min: 1, max: 2 }),
+  [WIDGETS_HOST]: Object.freeze({ start: 1, min: 1, max: 1 }),
   [DEFAULT_HOST]: Object.freeze({ start: 4, min: 1, max: 8 }),
   [WWW_AUTH_HOST]: WWW_AUTH_AIMD_PROFILE,
   [PINTEREST_HOSTS.TRENDS]: Object.freeze({ start: 2, min: 1, max: 4 }),
@@ -190,7 +190,7 @@ class AimdConcurrencyController {
 
     if (state.consecutiveHealthy >= this.healthyWindowSize) {
       const p95 = computeP95(state.latencies.slice(-this.healthyWindowSize));
-      if (p95 < this.p95ThresholdMs && state.limit < state.max) {
+      if ((state.host === WWW_AUTH_HOST || p95 < this.p95ThresholdMs) && state.limit < state.max) {
         state.limit = Math.min(state.max, state.limit + 1);
         state.lastAdjustmentAt = Number(this._nowFn());
         this._drain(state);

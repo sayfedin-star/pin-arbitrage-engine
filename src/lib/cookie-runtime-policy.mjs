@@ -25,14 +25,15 @@ export const WWW_AUTH_AIMD_PROFILE = Object.freeze({
 
 export const AIMD_RPS_POLICY = Object.freeze({
   minRps: 0.25,
+  latencyFloorRps: 1.0,
   defaultRps: 2.0,
   maxRps: 6.0,
   additiveStepRps: 0.15,
   healthyWindow: 20,
-  p95HealthyCeilingMs: 900,
-  p95RecoveryMaxMs: 1200,
+  p95HealthyCeilingMs: 3500,
+  p95RecoveryMaxMs: 4500,
   latencyWindow: 20,
-  p95StepDownMs: 1800,
+  p95StepDownMs: 5000,
   proactiveFactor: 0.75,
   backoffFactor: 0.5,
   strikeDecayHealthyWindow: 60
@@ -64,7 +65,7 @@ export function normalizeManualShardsPerCookie(raw, fallback = AUTO_ADAPTIVE_SHA
 /**
  * Computes the adaptive per-cookie concurrent shard allowance when manual override is `null`:
  * - `K <= 0`: returns `20` (guest / uncapped fallback)
- * - `K === 1`: returns `4` on deep queues (`queueDepth > 200`) with healthy AIMD (`minTargetRps >= 3.0`), else `2`
+ * - `K === 1`: returns `4` on deep queues (`queueDepth > 200`) with healthy AIMD (`minTargetRps >= 2.0`), else `2`
  * - `K >= 2`: returns `3` when constrained (`minTargetRps < 1.25`), else `4`
  */
 export function computeAutoAdaptiveShardsPerCookie({
@@ -79,7 +80,7 @@ export function computeAutoAdaptiveShardsPerCookie({
     ? AIMD_RPS_POLICY.defaultRps
     : Number(minTargetRps);
   const rps = Number.isFinite(rawRps) ? rawRps : AIMD_RPS_POLICY.defaultRps;
-  if (k === 1) return (q > 200 && rps >= 3.0) ? 4 : 2;
+  if (k === 1) return (q > 200 && rps >= 2.0) ? 4 : 2;
   return rps < 1.25 ? 3 : 4;
 }
 

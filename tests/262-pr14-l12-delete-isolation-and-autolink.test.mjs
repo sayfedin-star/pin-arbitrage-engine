@@ -243,7 +243,9 @@ describe('262.4 L13 — Tightened useKwFilter Edge Cases & SERP-Only consolidate
       }
       if (/AS active_count/i.test(q)) return [{ active_count: 5, total_active_saves: 500, total_active_repins: 50 }];
       if (/AS displaced_vault/i.test(q)) return [{ displaced_vault: 1 }];
-      if (/SELECT DISTINCT cl\.workspace_id, cl\.username/i.test(q)) return [{ workspace_id: 2, username: 'linen_maker' }];
+      if (/SELECT DISTINCT cl\.folder_id, cl\.workspace_id, cl\.competitor_id, cl\.username/i.test(q)) {
+        return [{ folder_id: 14, workspace_id: 2, competitor_id: 91, username: 'linen_maker', custom_label: 'SERP Auto • F14' }];
+      }
       if (/INSERT INTO folder_competitor_items/i.test(q)) return [{ folder_id: 14, workspace_id: 2, competitor_id: 91 }];
       return [];
     });
@@ -263,7 +265,7 @@ describe('262.4 L13 — Tightened useKwFilter Edge Cases & SERP-Only consolidate
       const s = makeConsolidateSql();
       const out = await runKeywordFleetConsolidate({ sql: s, env });
       assert.equal(out.skipped, false, label);
-      const linkCall = s.calls.find((c) => /SELECT DISTINCT cl\.workspace_id, cl\.username/i.test(c.sql));
+      const linkCall = s.calls.find((c) => /SELECT DISTINCT cl\.folder_id, cl\.workspace_id, cl\.competitor_id, cl\.username/i.test(c.sql));
       assert.ok(linkCall, `${label}: expected autolink query`);
       assert.equal(/kfi_scope\.keyword_id = ANY/i.test(linkCall.sql), expectKwFilter, `${label}: kfi_scope keywordIds filter mismatch`);
       if (expectedIds) {
@@ -271,7 +273,8 @@ describe('262.4 L13 — Tightened useKwFilter Edge Cases & SERP-Only consolidate
       }
       if (label === 'scoped CSV keyword_sweep forwards kwIds') {
         const bcCall = s.calls.find((c) => /AS target_pin_count[\s\S]*FROM tracked_keywords tk/i.test(c.sql));
-        assert.match(bcCall.sql, /\(\(\(\$\d+::boolean = TRUE OR \$\d+::boolean = TRUE\) AND kf_a\.is_paused = FALSE AND kf_a\.serp_crawl_enabled = TRUE\) OR /i);
+        assert.match(bcCall.sql, /\(\(\(\$\d+::boolean = TRUE OR \$\d+::boolean = TRUE\) AND \(COALESCE\(kf_a\.serp_crawl_enabled, TRUE\) = TRUE\)\) OR /i);
+        assert.equal(/kf_a\.is_paused/i.test(bcCall.sql), false);
       }
     }
   });

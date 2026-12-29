@@ -124,8 +124,8 @@ describe('251.1 cookie-runtime-policy.mjs SSOT Physics', () => {
     assert.equal(computeAutoAdaptiveShardsPerCookie({ healthyCookieCount: 0 }), 20);
     assert.equal(computeAutoAdaptiveShardsPerCookie({ healthyCookieCount: 1, queueDepth: 50, minTargetRps: 2.0 }), 2);
     assert.equal(computeAutoAdaptiveShardsPerCookie({ healthyCookieCount: 1, queueDepth: 200, minTargetRps: 3.5 }), 2);
-    assert.equal(computeAutoAdaptiveShardsPerCookie({ healthyCookieCount: 1, queueDepth: 201, minTargetRps: 2.99 }), 2);
-    assert.equal(computeAutoAdaptiveShardsPerCookie({ healthyCookieCount: 1, queueDepth: 201, minTargetRps: 3.0 }), 4);
+    assert.equal(computeAutoAdaptiveShardsPerCookie({ healthyCookieCount: 1, queueDepth: 201, minTargetRps: 1.99 }), 2);
+    assert.equal(computeAutoAdaptiveShardsPerCookie({ healthyCookieCount: 1, queueDepth: 201, minTargetRps: 2.0 }), 4);
     assert.equal(computeAutoAdaptiveShardsPerCookie({ healthyCookieCount: 2, minTargetRps: 2.0 }), 4);
     assert.equal(computeAutoAdaptiveShardsPerCookie({ healthyCookieCount: 3, minTargetRps: 1.25 }), 4);
     assert.equal(computeAutoAdaptiveShardsPerCookie({ healthyCookieCount: 2, minTargetRps: 1.24 }), 3);
@@ -133,7 +133,7 @@ describe('251.1 cookie-runtime-policy.mjs SSOT Physics', () => {
     assert.equal(resolveEffectiveZoneAShardCap({ plannedShards: 20, guestOnly: true, healthyCookieCount: 1, manualShardsPerCookie: 2 }), 20);
     assert.equal(resolveEffectiveZoneAShardCap({ plannedShards: 30, guestOnly: false, healthyCookieCount: 0 }), 20);
     assert.equal(resolveEffectiveZoneAShardCap({ plannedShards: 20, healthyCookieCount: 1, manualShardsPerCookie: null, queueDepth: 50, minTargetRps: 2.0 }), 2);
-    assert.equal(resolveEffectiveZoneAShardCap({ plannedShards: 20, healthyCookieCount: 1, manualShardsPerCookie: null, queueDepth: 250, minTargetRps: 3.2 }), 4);
+    assert.equal(resolveEffectiveZoneAShardCap({ plannedShards: 20, healthyCookieCount: 1, manualShardsPerCookie: null, queueDepth: 250, minTargetRps: 2.0 }), 4);
     assert.equal(resolveEffectiveZoneAShardCap({ plannedShards: 20, healthyCookieCount: 3, manualShardsPerCookie: 6 }), 18);
     assert.equal(resolveEffectiveZoneAShardCap({ plannedShards: 20, healthyCookieCount: 4, manualShardsPerCookie: 8 }), 20);
     assert.equal(resolveEffectiveZoneAShardCap({ plannedShards: 7, healthyCookieCount: 4, manualShardsPerCookie: 8 }), 7);
@@ -210,6 +210,11 @@ describe('251.3 client.mjs & aimd-controller.mjs Pre-Acquire Pacing, HALF_OPEN B
       });
       assert.equal(resOk.status, 200);
       assert.deepEqual([paceCalls, inFlightDuringPace, inFlightDuringFetch], [1, [0], [1]]);
+
+      // WWW_AUTH_HOST is exempt from P95_LATENCY_CEILING_MS=1500 so 20 healthy 200 OKs at 2200ms scale 1 -> 2
+      globalPinterestAimdController.reset('www_auth');
+      for (let i = 0; i < 20; i++) globalPinterestAimdController.recordSuccess('www_auth', 2200, 200);
+      assert.equal(globalPinterestAimdController.getLimit('www_auth'), 2);
 
       // HALF_OPEN busy rejects BEFORE pacing with 0 AIMD burn and 0 wire fetches
       let clockMs = 1_750_000_000_000;
@@ -320,13 +325,18 @@ describe('251.4 Unified CookieSessionRuntime & Generation-CAS Bidirectional AIMD
     for (let i = 21; i <= 60; i++) await h0.onAuthSuccess({ latencyMs: 350, nowMs: now + i * 10 });
     assert.deepEqual([h0.getState().aimdTargetRps, h0.getState().backoffStrikeCount], [1.45, 0]);
 
-    // PR-12 true p95 (latencyWindow=20, p95StepDownMs=1800, p95RecoveryMaxMs=1200):
-    // 1 spike (1900ms) keeps p95=400ms -> steps up 1.45 -> 1.6; 2 spikes -> p95=1900ms -> x0.75 step-down (1.6 -> 1.2)
-    assert.deepEqual([AIMD_RPS_POLICY.latencyWindow, AIMD_RPS_POLICY.p95StepDownMs, AIMD_RPS_POLICY.p95RecoveryMaxMs], [20, 1800, 1200]);
-    for (let i = 0; i < AIMD_RPS_POLICY.latencyWindow; i++) await h0.onAuthSuccess({ latencyMs: i === 19 ? 1900 : 400, nowMs: now + 1000 + i * 10 });
+    // Signal-primary AIMD (latencyWindow=20, healthy<3500ms, recovery<4500ms, brownout>=5000ms, latencyFloorRps=1.0):
+    // 1 spike (5200ms) keeps p95=2200ms -> steps up 1.45 -> 1.6; 2 spikes -> x0.75 step-down (1.6 -> 1.2 -> 1.0 floor)
+    assert.deepEqual(
+      [AIMD_RPS_POLICY.latencyWindow, AIMD_RPS_POLICY.p95HealthyCeilingMs, AIMD_RPS_POLICY.p95RecoveryMaxMs, AIMD_RPS_POLICY.p95StepDownMs, AIMD_RPS_POLICY.latencyFloorRps],
+      [20, 3500, 4500, 5000, 1.0]
+    );
+    for (let i = 0; i < AIMD_RPS_POLICY.latencyWindow; i++) await h0.onAuthSuccess({ latencyMs: i === 19 ? 5200 : 2200, nowMs: now + 1000 + i * 10 });
     assert.equal(h0.getState().aimdTargetRps, 1.6);
-    for (let i = 0; i < AIMD_RPS_POLICY.latencyWindow; i++) await h0.onAuthSuccess({ latencyMs: i >= 18 ? 1900 : 400, nowMs: now + 2000 + i * 10 });
+    for (let i = 0; i < AIMD_RPS_POLICY.latencyWindow; i++) await h0.onAuthSuccess({ latencyMs: i >= 18 ? 5200 : 2200, nowMs: now + 2000 + i * 10 });
     assert.equal(h0.getState().aimdTargetRps, 1.2);
+    for (let i = 0; i < AIMD_RPS_POLICY.latencyWindow; i++) await h0.onAuthSuccess({ latencyMs: i >= 18 ? 5200 : 2200, nowMs: now + 3000 + i * 10 });
+    assert.equal(h0.getState().aimdTargetRps, 1.0, 'Wire RTT step-down must clamp at latencyFloorRps=1.0');
 
     // Proactive x0.75 step-down on 1st Guest-Oracle soft-block strike (no cooldown yet)
     const oracleDb = createCasPoolSql({ id: 1, aimd_target_rps: 2.0, aimd_generation: 1, backoff_strike_count: 0 });

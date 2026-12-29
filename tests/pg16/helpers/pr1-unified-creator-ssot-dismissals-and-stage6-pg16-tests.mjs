@@ -373,8 +373,9 @@ async function provePillarCStage6OrphanSweepOnPg16(sql) {
     assert.equal(await stampCreatorProfileAttemptedBatch(tx, pairIds), 2);
     const flushed = await flushCreatorProfilesChunk(tx, [{ competitor_id: pairIds[0], monthly_reach: 12000, profile_views: 25000 }, { competitor_id: pairIds[1], monthly_reach: 15000, profile_views: 30000 }]);
     assert.equal(flushed.length, 2);
+    await tx`UPDATE public.competitor_profiles SET dead_strike_count = 2, dead_strike_last_date = (NOW() AT TIME ZONE 'UTC')::date - 1 WHERE id = ANY(${pairIds}::int[]);`;
     assert.equal((await markCompetitorRemoved404(tx, { competitorIds: pairIds, httpStatus: 404 })).tombstoned_count, 2);
-    await tx`UPDATE public.competitor_profiles SET profile_status = 'active', deleted_at = NULL, monthly_reach = 0, profile_views = 0, dead_strike_count = 2 WHERE id = ANY(${pairIds}::int[]);`;
+    await tx`UPDATE public.competitor_profiles SET profile_status = 'active', deleted_at = NULL, monthly_reach = 0, profile_views = 0, dead_strike_count = 2, dead_strike_last_date = (NOW() AT TIME ZONE 'UTC')::date - 1 WHERE id = ANY(${pairIds}::int[]);`;
     assert.equal((await pruneDeadZeroOneCreators(tx, { competitorIds: pairIds, includeUnsynced: true, deadReason: 'inactive' })).deleted_count, 2);
   });
 }

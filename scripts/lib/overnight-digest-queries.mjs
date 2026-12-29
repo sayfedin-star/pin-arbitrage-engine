@@ -18,6 +18,7 @@ import {
   readLatestPreviousOvernightDigest
 } from '../../src/modules/overnight/overnight-state-store.mjs';
 import { collectPhase1AAuthTelemetry } from './overnight-digest-phase1a-sql.mjs';
+import { countDueVelocityPins } from './keyword-fleet-resume.mjs';
 
 export { collectPhase1AAuthTelemetry };
 
@@ -66,6 +67,8 @@ export async function collectPhase1BTelemetry(sql, { utcDate, workspaceId, env, 
     { result: normalizeStageResult(env?.STAGE1P3_RESULT), needsResume: parseExplicitBoolOrNull(env?.STAGE1P3_NEEDS_RESUME), remDue: parseExplicitNonNegIntOrNull(env?.STAGE1P3_REMAINING_DUE) }
   ];
   const executedPasses = stagePasses.filter((p) => p.result === 'success' || p.result === 'failure');
+  const preflightFailed = normalizeStageResult(env?.STAGE0_RESULT) === 'failure';
+  const stage1Ran = !preflightFailed && stagePasses[0].result !== 'skipped' && executedPasses.length > 0;
   const terminalPass = executedPasses.length > 0 ? executedPasses[executedPasses.length - 1] : null;
   const terminalNeedsResumeExplicit = terminalPass ? terminalPass.needsResume : null;
   const terminalNeedsResume = terminalNeedsResumeExplicit === true;
@@ -163,6 +166,13 @@ export async function collectPhase1BTelemetry(sql, { utcDate, workspaceId, env, 
         const allScopeVals = Object.values(byScope).map((v) => toNonNegInt(v));
         base.remaining_due = Math.max(toNonNegInt(resumePayload.remaining_due), toNonNegInt(resumePayload.last_remaining_due), ...allScopeVals, 0);
       }
+    } else if (stage1Ran) {
+      try {
+        base.remaining_due = toNonNegInt(await countDueVelocityPins(sql, { todayUtcIso: utcDate, workspaceId }));
+      } catch (liveErr) {
+        if (isFatalPgSqlError(liveErr)) throw liveErr;
+        warnings.push(`phase1b_live_remaining_due: ${redactSecrets(liveErr?.message || String(liveErr)).slice(0, 180)}`);
+      }
     }
     const terminalManifestHasOwnDeferrals = manifests.length >= expectedPassCount && base.latest_transient_deferred > 0;
     const effectiveLatestDeferred = (terminalResumePassConfirmedZero && !terminalManifestHasOwnDeferrals)
@@ -253,29 +263,30 @@ export async function collectWakeShieldState(sql, { utcDate, triggerOrigin = 'ma
       LIMIT 1;
     `;
     const payload = parseJsonObject(rows?.[0]?.payload, { fallback: null });
-    if (!payload || payload.armed !== true) return base;
+    const armed = payload?.armed === true;
     const normDate = (v) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, 10) : null);
-    const lastFiredUtcDate = normDate(payload.last_fired_utc_date);
-    const lastFiredAt = typeof payload.last_fired_at === 'string' && payload.last_fired_at.trim() ? payload.last_fired_at.trim() : null;
-    let consecutiveMisses = toNonNegInt(payload.consecutive_misses);
-    let lastMissUtcDate = normDate(payload.last_miss_utc_date);
+    const lastFiredUtcDate = normDate(payload?.last_fired_utc_date);
+    const lastFiredAt = typeof payload?.last_fired_at === 'string' && payload.last_fired_at.trim() ? payload.last_fired_at.trim() : null;
+    let consecutiveMisses = toNonNegInt(payload?.consecutive_misses);
+    let lastMissUtcDate = normDate(payload?.last_miss_utc_date);
     const cleanOrigin = String(triggerOrigin || '').trim().toLowerCase();
     const cleanUtcDate = /^\d{4}-\d{2}-\d{2}$/.test(String(utcDate || '').trim()) ? String(utcDate).trim() : nowIso.slice(0, 10);
     if (cleanOrigin === 'github_schedule' && lastMissUtcDate !== cleanUtcDate) {
       consecutiveMisses += 1;
       lastMissUtcDate = cleanUtcDate;
       const nextPayload = {
-        armed: true, last_fired_utc_date: lastFiredUtcDate, last_fired_at: lastFiredAt,
+        armed, last_fired_utc_date: lastFiredUtcDate, last_fired_at: lastFiredAt,
         consecutive_misses: consecutiveMisses, last_miss_utc_date: lastMissUtcDate
       };
       const expiresAtIso = new Date(effNowMs + WAKE_SHIELD_STATE_TTL_MS).toISOString();
       await sql`
-        UPDATE public.trends_cache
-        SET payload = ${jsonbParam(sql, nextPayload)}, expires_at = ${expiresAtIso}::timestamptz, updated_at = ${nowIso}::timestamptz
-        WHERE cache_kind = ${OVERNIGHT_STATE_CACHE_KIND} AND country = 'US' AND filter_key = ${WAKE_SHIELD_STATE_KEY};
+        INSERT INTO public.trends_cache (cache_kind, country, filter_key, payload, expires_at, updated_at)
+        VALUES (${OVERNIGHT_STATE_CACHE_KIND}, 'US', ${WAKE_SHIELD_STATE_KEY}, ${jsonbParam(sql, nextPayload)}, ${expiresAtIso}::timestamptz, ${nowIso}::timestamptz)
+        ON CONFLICT (cache_kind, country, filter_key) DO UPDATE SET
+          payload = EXCLUDED.payload, expires_at = EXCLUDED.expires_at, updated_at = EXCLUDED.updated_at;
       `;
     }
-    return { armed: true, last_fired_utc_date: lastFiredUtcDate, last_fired_at: lastFiredAt, consecutive_misses: consecutiveMisses, last_miss_utc_date: lastMissUtcDate };
+    return { armed, last_fired_utc_date: lastFiredUtcDate, last_fired_at: lastFiredAt, consecutive_misses: consecutiveMisses, last_miss_utc_date: lastMissUtcDate };
   } catch (err) {
     if (isFatalPgSqlError(err)) throw err;
     warnings.push(`wake_shield_state: ${redactSecrets(err?.message || String(err)).slice(0, 180)}`);

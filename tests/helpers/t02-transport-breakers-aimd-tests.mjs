@@ -124,39 +124,39 @@ export async function runAimdControllerScalingTests() {
   try {
     assert.ok(aimd && typeof aimd.acquire === 'function');
 
-    // Host resolution & per-host profiles: widgets 2/1/2, www 4/1/8, trends 2/1/4, api 2/1/4
+    // Host resolution & per-host profiles: widgets 1/1/1, www 4/1/8, trends 2/1/4, api 2/1/4
     assert.equal(aimd.resolveHost('https://widgets.pinterest.com/v3/pidgets/pins/info/'), 'widgets.pinterest.com');
     assert.equal(aimd.resolveHost('widgets'), 'widgets.pinterest.com');
     assert.equal(aimd.resolveHost('https://www.pinterest.com/pin/123/'), 'www.pinterest.com');
     assert.equal(aimd.resolveHost('https://trends.pinterest.com/top_trends_filtered/'), 'trends.pinterest.com');
     assert.equal(aimd.resolveHost('https://api.pinterest.com/v3/pins/'), 'api.pinterest.com');
 
-    assert.equal(aimd.getLimit('widgets'), 2);
+    assert.equal(aimd.getLimit('widgets'), 1);
     assert.equal(aimd.getLimit('www'), 4);
     assert.equal(aimd.getLimit('trends'), 2);
     assert.equal(aimd.getLimit('api'), 2);
 
-    // widgets profile stays strictly capped at max 2 even after 100 fast 2xx responses
+    // widgets profile stays strictly capped at max 1 even after 100 fast 2xx responses
     for (let i = 0; i < 100; i++) aimd.recordSuccess('widgets', 220, 200);
-    assert.equal(aimd.getLimit('widgets'), 2, 'widgets concurrency must remain capped at max 2');
+    assert.equal(aimd.getLimit('widgets'), 1, 'widgets concurrency must remain capped at max 1');
 
-    // widgets proactive latency step-down (8-sample p95 >= 1000ms -> 2 -> 1 + degraded pacing) & <800ms recovery
+    // widgets proactive latency step-down (8-sample p95 >= 1000ms -> degraded 1800..2200ms pacing) & <800ms recovery
     for (let i = 0; i < 7; i++) aimd.recordSuccess('widgets', 220, 200);
     aimd.recordSuccess('widgets', 1100, 200);
-    assert.equal(aimd.getLimit('widgets'), 1, 'widgets p95 >= 1000ms must step down 2 -> 1');
+    assert.equal(aimd.getLimit('widgets'), 1, 'widgets concurrency stays at 1 on p95 >= 1000ms');
     assert.equal(aimd.getSnapshot()['widgets.pinterest.com'].pacingDegraded, true);
-    assert.ok(aimd.getHostPacingRangeMs('widgets').minMs >= 1050);
+    assert.ok(aimd.getHostPacingRangeMs('widgets').minMs >= 1800);
     for (let i = 0; i < 8; i++) aimd.recordSuccess('widgets', 250, 200);
-    assert.equal(aimd.getLimit('widgets'), 2, 'widgets clean 8-sample window < 800ms must recover 1 -> 2');
+    assert.equal(aimd.getLimit('widgets'), 1, 'widgets clean 8-sample window < 800ms stays at C=1 and clears degraded pacing');
     assert.equal(aimd.getSnapshot()['widgets.pinterest.com'].pacingDegraded, false);
-    assert.equal(aimd.getHostPacingRangeMs('widgets').minMs, 650);
+    assert.equal(aimd.getHostPacingRangeMs('widgets').minMs, 1200);
 
-    // Deterministic widgets pacing: 0ms on first idle call, 650..720ms on immediate second call
+    // Deterministic widgets pacing: 0ms on first idle call, 1200..1500ms on immediate second call
     const pacingSleeps = [];
     let fakeNow = 10_000;
     const w0 = await aimd.paceHostRequest('widgets', { nowFn: () => fakeNow, sleepFn: async (ms) => { pacingSleeps.push(ms); }, randomFn: () => 0 });
     const w1 = await aimd.paceHostRequest('widgets', { nowFn: () => fakeNow, sleepFn: async (ms) => { pacingSleeps.push(ms); }, randomFn: () => 0 });
-    assert.deepEqual([w0, w1, pacingSleeps], [0, 650, [650]]);
+    assert.deepEqual([w0, w1, pacingSleeps], [0, 1200, [1200]]);
 
     // Slow p95 gate on www: no +1 when 20-sample p95 >= 1500ms
     for (let i = 0; i < 18; i++) aimd.recordSuccess('www', 200, 200);
@@ -206,7 +206,7 @@ export async function runAimdControllerScalingTests() {
     const snap = aimd.getSnapshot();
     assert.ok(snap && snap['widgets.pinterest.com'] && snap['www.pinterest.com'] && snap['trends.pinterest.com'] && snap['api.pinterest.com']);
     aimd.reset();
-    assert.equal(aimd.getLimit('widgets'), 2);
+    assert.equal(aimd.getLimit('widgets'), 1);
     assert.equal(aimd.getLimit('www'), 4);
     assert.equal(aimd.getLimit('trends'), 2);
     assert.equal(aimd.getLimit('api'), 2);

@@ -104,12 +104,12 @@ export function evaluateOvernightAnomalies(telemetry, { env = process.env } = {}
   const wsArmed = wsState.armed === true;
   const wsConsecutiveMisses = toNonNegInt(wsState.consecutive_misses);
   if (triggerOrigin === 'github_schedule') {
-    const wsSeverity = (wsArmed && wsConsecutiveMisses >= 2) ? 'critical' : 'warning';
+    const wsSeverity = wsConsecutiveMisses >= 2 ? 'critical' : 'warning';
     anomalies.push({
       code: 'wake_shield_missed_rescue', severity: wsSeverity, trigger_origin: triggerOrigin,
       armed: wsArmed, consecutive_misses: wsConsecutiveMisses,
       message: wsSeverity === 'critical'
-        ? `Wake-Shield 01:17 UTC cron missed ${wsConsecutiveMisses} consecutive night(s) (armed=true); rescued by GitHub backup schedule (03:17 UTC)`
+        ? `Wake-Shield 01:17 UTC cron missed ${wsConsecutiveMisses} consecutive night(s) (armed=${wsArmed}); rescued by GitHub backup schedule (03:17 UTC)`
         : 'Overnight train was rescued by GitHub backup schedule (03:17 UTC) after Wake-Shield 01:17 UTC cron missed'
     });
   }

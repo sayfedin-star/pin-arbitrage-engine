@@ -3,7 +3,7 @@
  *
  * PR-13 Migration 017 Offline Behavioral Verification Suite (`<= 490 NL`, LF-only, 0 BOM, 0 `node:fs`, 0 public IPv4):
  *  - 259.1: `017_phase1b_work_batches.sql` LF/BOM/validator/parity/double-tx `applyMigration` replay
- *  - 259.2: L8 Single-SSOT AIMD pacing (`C=2`), `0` `allowCooldownProbe`, `600s` fail-fast on bare & `<600s` 429,
+ *  - 259.2: L8 Single-SSOT AIMD pacing (`C=1`), `0` `allowCooldownProbe`, `15s` base / `600s` max fail-fast on 429,
  *           canonical 5-export `pin-pidgets-cooldown.mjs` surface & header sanitization
  *  - 259.3: L9 Lazy seeding, adaptive batch sizing, `SKIP LOCKED` priority claiming, `attempt_count < 3` & `requeue_count < 10`,
  *           cross-IP 429 tail requeue + immediate banned-shard exit, unconditional `consolidate` cleanup & Class A 24h retention
@@ -37,6 +37,9 @@ import {
   resolveAdaptivePhase1BBatchSizeForTest
 } from '../scripts/lib/phase1b-work-batches.mjs';
 import { runKeywordFleetConsolidate } from '../scripts/lib/keyword-fleet-consolidate.mjs';
+import { runKeywordFleetDispatch } from '../scripts/lib/keyword-fleet-dispatch.mjs';
+import { inspectPinsConcurrently } from '../scripts/lib/keyword-velocity-inspect.mjs';
+import { acquireKeywordCrawlLease, loadKeywordCrawlContext } from '../src/modules/keywords/serp-crawler-dual.mjs';
 import { deleteStalePhase1BWorkBatchesBatch } from '../src/modules/system/retention-pruner-class-a-ephemeral-queries.mjs';
 import { runTelemetryRetentionPruner } from '../src/modules/system/retention-pruner.mjs';
 import {
@@ -125,8 +128,8 @@ describe('259.1 Migration 017 Integrity — LF, 0-BOM, Validator, Parity & Doubl
   });
 });
 
-describe('259.2 L8 Single-SSOT AIMD Pacing & 600s Pidgets Fail-Fast', () => {
-  it('locks 5 canonical cooldown exports, C=2 default concurrency, 0 allowCooldownProbe, and 600s fail-fast on bare & <600s 429', async () => {
+describe('259.2 L8 Single-SSOT AIMD Pacing (C=1) & 15s Base / 600s Max Pidgets Fail-Fast', () => {
+  it('locks 5 canonical cooldown exports, C=1 default concurrency, 0 allowCooldownProbe, and 15s base / 600s max fail-fast on 429', async () => {
     resetTransport();
     const origWarn = console.warn;
     console.warn = () => {};
@@ -149,10 +152,10 @@ describe('259.2 L8 Single-SSOT AIMD Pacing & 600s Pidgets Fail-Fast', () => {
           globalPidgetsCircuitBreaker.maxRetryAfterMs,
           globalPidgetsCircuitBreaker.immediateTripOn429
         ],
-        [false, 600_000, 600_000, 600_000, true]
+        [false, 15_000, 600_000, 600_000, true]
       );
 
-      // Default C=2 concurrency across 4 chunks (200 pins)
+      // Default C=1 concurrency across 4 chunks (200 pins) + inspectPinsConcurrently passes concurrency: 1
       const ids200 = Array.from({ length: 200 }, (_, i) => String(951000000000 + i));
       let [inFlight, peakInFlight] = [0, 0];
       const okMap = await fetchPinsBatchFromPidgets(ids200, {
@@ -167,11 +170,18 @@ describe('259.2 L8 Single-SSOT AIMD Pacing & 600s Pidgets Fail-Fast', () => {
           return okJson({ data: slice.map((id) => ({ id, aggregated_pin_data: { aggregated_stats: { saves: 50 } } })) });
         }
       });
-      assert.deepEqual([okMap.ok, okMap.size, peakInFlight], [true, 200, 2]);
+      assert.deepEqual([okMap.ok, okMap.size, peakInFlight], [true, 200, 1]);
 
-      // Bare 429 & <600s Retry-After both fail fast with 600s breaker cooldown, 1 fetch & 0 sleeps
+      let seenInspectConc = null;
+      await inspectPinsConcurrently([makeCompletePin('951000000501')], 'desk', 'W1', {
+        skipJitter: true,
+        batchPidgetsFn: async (_ids, opts) => { seenInspectConc = opts?.concurrency; return new Map([['951000000501', { pin_id: '951000000501', saves: 150, repins: 20, has_explicit_saves: true }]]); }
+      });
+      assert.equal(seenInspectConc, 1);
+
+      // Bare 429 (15s), short Retry-After (45s) & authoritative Retry-After (600s) fail fast with 1 fetch & 0 sleeps
       const ids150 = Array.from({ length: 150 }, (_, i) => String(952000000000 + i));
-      for (const [label, hdrs] of [['bare-429', {}], ['short-retry-after-45', { 'retry-after': '45' }]]) {
+      for (const [label, hdrs, lo, hi] of [['bare-429', {}, 10, 15], ['short-retry-after-45', { 'retry-after': '45' }, 40, 45], ['long-retry-after-600', { 'retry-after': '600' }, 595, 600]]) {
         resetTransport();
         let fetches = 0;
         const sleeps = [];
@@ -189,9 +199,9 @@ describe('259.2 L8 Single-SSOT AIMD Pacing & 600s Pidgets Fail-Fast', () => {
         const remSec = pidgetsCooldownMod.resolveOpenBreakerRetryAfterSec(globalPidgetsCircuitBreaker);
         const cls = pidgetsCooldownMod.classifyPidgetsOpenBreaker(globalPidgetsCircuitBreaker);
         assert.deepEqual([out.ok, out.rateLimited, out.failedChunks, fetches, sleeps.length], [false, true, 3, 1, 0], label);
-        assert.ok(remSec >= 595 && remSec <= 600, `${label}: expected 595..600s, got ${remSec}`);
-        assert.ok(out.retryAfter >= 595 && out.retryAfter <= 600, `${label}: expected out.retryAfter 595..600s`);
-        assert.deepEqual([cls.isRateLimited, cls.status, cls.retryAfter >= 595], [true, 429, true], label);
+        assert.ok(remSec >= lo && remSec <= hi, `${label}: expected ${lo}..${hi}s, got ${remSec}`);
+        assert.ok(out.retryAfter >= lo && out.retryAfter <= hi, `${label}: expected out.retryAfter ${lo}..${hi}s`);
+        assert.deepEqual([cls.isRateLimited, cls.status, cls.retryAfter >= lo], [true, 429, true], label);
       }
 
       // Pure telemetry & deadline helpers preserve allowlisted headers only (never cookie/set-cookie)
@@ -340,8 +350,41 @@ describe('259.3 L9 Dynamic Phase-1B Queue, Unconditional Consolidate Cleanup & C
         })
       );
       assert.deepEqual([workerOut.batchesClaimed, workerOut.transientDeferredCount, queue.length, requeued.length], [1, 2, 1, 1]);
-      assert.deepEqual(requeued[0], { pinIds: [pinA.pin_id, pinB.pin_id], backoffMs: 0, lastError: 'pidgets_circuit_open', batchId: 101 });
+      assert.deepEqual([requeued[0].pinIds, requeued[0].lastError, requeued[0].batchId], [[pinA.pin_id, pinB.pin_id], 'pidgets_circuit_open', 101]);
+      assert.ok(requeued[0].backoffMs >= 5_000 && requeued[0].backoffMs <= 15_000, `Pidgets 429 requeue backoff must be 5_000..15_000ms, got ${requeued[0].backoffMs}`);
       assert.equal(workerSql.calls.some((c) => /DELETE FROM public\.phase1b_work_batches/i.test(c.sql)), false, 'Manifest worker must defer cleanup to consolidate');
+
+      // Overnight Phase-1B pass2 (<=10) / pass3 (<=5) shard cap when same-day manifest recorded transient_deferred_count > 0
+      const todayIso = new Date().toISOString().slice(0, 10);
+      const mkOvDispSql = (deferredCnt, resumeCnt) => createMockSql((q) => {
+        if (/FROM tracked_keywords tk/i.test(q) && !/effective_serp_top_n/i.test(q)) return [{ id: 1 }, { id: 2 }];
+        if (/AS remaining/i.test(q)) return [{ remaining: 5000 }];
+        if (/SELECT cache_kind, payload FROM trends_cache/i.test(q)) {
+          return [
+            { cache_kind: 'daily_pulse_manifest', payload: { target_utc_date: todayIso, workspace_id: null, transient_deferred_count: deferredCnt } },
+            { cache_kind: 'daily_pulse_resume_count', payload: { resume_count: resumeCnt, resume_count_by_scope: { 'wall:global': resumeCnt } } }
+          ];
+        }
+        return [];
+      });
+      const [p2Cap, p3Cap, p2Clean] = await Promise.all([
+        runKeywordFleetDispatch({ sql: mkOvDispSql(42, 1), env: { WORKSPACE_ID: 'all', TRIGGER_SOURCE: 'overnight', ENABLE_SERP_HARVEST: 'false' } }),
+        runKeywordFleetDispatch({ sql: mkOvDispSql(42, 2), env: { WORKSPACE_ID: 'all', TRIGGER_SOURCE: 'overnight', ENABLE_SERP_HARVEST: 'false' } }),
+        runKeywordFleetDispatch({ sql: mkOvDispSql(0, 1), env: { WORKSPACE_ID: 'all', TRIGGER_SOURCE: 'overnight', ENABLE_SERP_HARVEST: 'false' } })
+      ]);
+      assert.deepEqual([p2Cap.phase1bTaskCount, p3Cap.phase1bTaskCount, p2Clean.phase1bTaskCount], [10, 5, 20]);
+
+      // serp-crawler-dual: activeNewbornCampaignFilterSql SSOT + withDbRetry transient recovery & fatal PG rethrow
+      let leaseTries = 0;
+      const leaseRetrySql = createMockSql(() => (++leaseTries === 1 ? Promise.reject(Object.assign(new Error('socket reset'), { code: 'ECONNRESET' })) : [{ id: 7 }]));
+      const leaseTok = '33333333-3333-4333-8333-333333333333';
+      assert.equal(await acquireKeywordCrawlLease(leaseRetrySql, { workspaceId: 1, keywordId: 7, callerLeaseToken: leaseTok, effectiveToken: leaseTok }), true);
+      assert.equal(leaseTries, 2);
+      const leaseFatalSql = createMockSql(() => { throw Object.assign(new Error('missing col'), { code: '42703' }); });
+      await assert.rejects(() => acquireKeywordCrawlLease(leaseFatalSql, { workspaceId: 1, keywordId: 7, callerLeaseToken: null, effectiveToken: leaseTok }), (e) => e?.code === '42703');
+      const ctxSql = createMockSql(() => [{ id: 7, keyword: 'desk' }]);
+      await loadKeywordCrawlContext(ctxSql, { workspaceId: 1, keywordId: 7, explicitFolderId: null });
+      assert.match(ctxSql.calls[0].sql, /COALESCE\(kf_n\.newborn_crawl_enabled,\s*TRUE\)\s*=\s*TRUE/i);
 
       // requeue_count === 9 (reaches cap 10) transitions to terminal failed instead of requeue, and ad-hoc single worker cleans up in finally
       resetTransport();
@@ -381,7 +424,7 @@ describe('259.3 L9 Dynamic Phase-1B Queue, Unconditional Consolidate Cleanup & C
       const okDel = okSql.calls.find((c) => /DELETE FROM public\.phase1b_work_batches WHERE run_key =/i.test(c.sql));
       assert.ok(okDel && okDel.values[0] === mKey, 'Success consolidate must delete phase1b_work_batches for MANIFEST_KEY');
 
-      // Outcome 2: mid-consolidate failure still runs cleanup in finally
+      // Outcome 2: mid-consolidate failure retains phase1b_work_batches for forensics (shouldRetainPhase1BWorkBatches)
       const failSql = createMockSql((q) => {
         if (/DELETE FROM public\.phase1b_work_batches/i.test(q)) return [{ batch_id: 1 }];
         if (/FROM tracked_keywords|FROM keyword_serp_positions|FROM pins_daily_metrics/i.test(q)) {
@@ -390,7 +433,7 @@ describe('259.3 L9 Dynamic Phase-1B Queue, Unconditional Consolidate Cleanup & C
         return [];
       });
       await assert.rejects(() => runKeywordFleetConsolidate({ sql: failSql, env: { MODE: 'keyword_sweep', TARGET_KEYWORD: 'all', MANIFEST_KEY: mKey } }), (e) => e?.code === '42703');
-      assert.ok(failSql.calls.some((c) => /DELETE FROM public\.phase1b_work_batches WHERE run_key =/i.test(c.sql) && c.values[0] === mKey), 'Failed consolidate must still clean up phase1b_work_batches');
+      assert.equal(failSql.calls.some((c) => /DELETE FROM public\.phase1b_work_batches WHERE run_key =/i.test(c.sql) && c.values[0] === mKey), false, 'Failed consolidate must retain phase1b_work_batches for forensics');
 
       // Outcome 3: deferred_to_phase1a_resume still runs cleanup in finally
       const p1aSql = createMockSql((q, vals) => {

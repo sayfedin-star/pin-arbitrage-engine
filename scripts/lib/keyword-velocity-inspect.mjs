@@ -255,6 +255,7 @@ export async function inspectPinsConcurrently(pins, kw, label = 'Worker', option
   if (pidgetsCandidateIds.length > 0 && !options.signal?.aborted && !isPastDeadline()) {
     try {
       const batchRes = await batchPidgetsFn(pidgetsCandidateIds, {
+        concurrency: 1,
         ...(options.signal ? { signal: options.signal } : {}),
         ...(deadlineMs !== null ? { deadlineMs } : {}),
         ...(options.circuitBreaker !== undefined ? { circuitBreaker: options.circuitBreaker } : {})

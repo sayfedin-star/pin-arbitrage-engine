@@ -212,20 +212,26 @@ export function checkOvernightOrchestratorWorkflow(jobs, fullText, errors) {
   for (const [jid, up] of [['phase1a-pass2', 'daily-pulse'], ['phase1a-pass3', 'phase1a-pass2']]) {
     const pLines = jobs.get(jid) || [];
     const pTxt = pLines.join('\n');
+    const pIfNorm = (collectMultilineKeyEntries(splitJobSteps(pLines).headerLines, new Set(['if']))[0]?.value || '').replace(/\s+/g, ' ');
+    const pass2CrashFallbackOk = jid !== 'phase1a-pass2' || (
+      pIfNorm.includes("needs.daily-pulse.result == 'failure' && needs.daily-pulse.outputs.needs_phase1a_resume == ''")
+    );
+    const pass3NoCascadeOk = jid !== 'phase1a-pass3' || !pIfNorm.includes("needs.phase1a-pass2.result == 'failure'");
     if (
       pLines.length > 0 &&
       (!new RegExp(`^\\s*needs:\\s*\\[[^\\]]*\\b${up}\\b[^\\]]*\\]`, 'm').test(pTxt) ||
-        !pTxt.includes(`needs.${up}.outputs.needs_phase1a_resume == 'true'`) ||
+        !pIfNorm.includes(`needs.${up}.outputs.needs_phase1a_resume == 'true'`) ||
+        !pass2CrashFallbackOk || !pass3NoCascadeOk ||
         !hasYamlKeyInSection(pLines, 4, 'with', 'enable_serp_harvest', /^['"]?true['"]?$/))
     ) {
-      errors.push(`overnight-orchestrator.yml [job:${jid}]: must depend on ${up}, gate on needs.${up}.outputs.needs_phase1a_resume == 'true', and set enable_serp_harvest: 'true'.`);
+      errors.push(`overnight-orchestrator.yml [job:${jid}]: must depend on ${up}, gate on needs.${up}.outputs.needs_phase1a_resume == 'true'${jid === 'phase1a-pass2' ? ' (with single-retry pre-output failure fallback)' : ' (without cascading pre-output failure retry)'}, and set enable_serp_harvest: 'true'.`);
     }
   }
   const p1b2Lines = jobs.get('phase1b-pass2') || [];
   if (p1b2Lines.length > 0) {
     const p1b2Head = splitJobSteps(p1b2Lines).headerLines;
     const p1b2HeadTxt = p1b2Head.join('\n');
-    const p1b2If = collectMultilineKeyEntries(p1b2Head, new Set(['if']))[0]?.value || '';
+    const p1b2If = (collectMultilineKeyEntries(p1b2Head, new Set(['if']))[0]?.value || '').replace(/\s+/g, ' ');
     for (const reqDep of ['daily-pulse', 'phase1a-pass2', 'phase1a-pass3']) {
       if (!new RegExp(`^\\s*needs:\\s*\\[[^\\]]*\\b${reqDep}\\b[^\\]]*\\]`, 'm').test(p1b2HeadTxt)) {
         errors.push(`overnight-orchestrator.yml [job:phase1b-pass2]: needs must include "${reqDep}".`);
@@ -237,12 +243,10 @@ export function checkOvernightOrchestratorWorkflow(jobs, fullText, errors) {
       p1b2If.includes("needs.daily-pulse.outputs.needs_resume == 'true'") &&
       p1b2If.includes("needs.phase1a-pass3.result == 'skipped'") &&
       p1b2If.includes("needs.phase1a-pass2.result == 'skipped'") &&
-      p1b2If.includes("needs.phase1a-pass3.result == 'failure'") &&
-      p1b2If.includes("needs.phase1a-pass3.outputs.needs_resume == ''") &&
-      p1b2If.includes("needs.phase1a-pass2.result == 'failure'") &&
-      p1b2If.includes("needs.phase1a-pass2.outputs.needs_resume == ''");
+      p1b2If.includes("needs.phase1a-pass3.result == 'failure' && needs.phase1a-pass3.outputs.needs_resume == '' && needs.phase1a-pass2.result != 'failure'") &&
+      p1b2If.includes("needs.phase1a-pass2.result == 'failure' && needs.phase1a-pass2.outputs.needs_resume == '' && needs.daily-pulse.result != 'failure'");
     if (!lastExecutedGateOk || !hasYamlKeyInSection(p1b2Lines, 4, 'with', 'enable_serp_harvest', /^['"]?false['"]?$/)) {
-      errors.push("overnight-orchestrator.yml [job:phase1b-pass2]: must gate strictly on the last executed Stage-1 pass's outputs.needs_resume == 'true' (with pre-output failure fallback on phase1a-pass2/pass3, no naive OR) and set enable_serp_harvest: 'false'.");
+      errors.push("overnight-orchestrator.yml [job:phase1b-pass2]: must gate strictly on the last executed Stage-1 pass's outputs.needs_resume == 'true' (with single-retry pre-output failure fallback guarded by prior-pass != 'failure') and set enable_serp_harvest: 'false'.");
     }
   }
   const p1b3Lines = jobs.get('phase1b-pass3') || [];

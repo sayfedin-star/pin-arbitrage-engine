@@ -138,7 +138,7 @@ describe('206.2 [P1-1 & P1-2] Deadlock-Free Lock Alignment & Watchlist FOR KEY S
 
     // 3. All 6 multi-row child FK batch INSERTs align to username ASC
     const fkSql = createMockSql((q) => {
-      if (/SELECT DISTINCT cl\.workspace_id, cl\.username/i.test(q)) return [{ workspace_id: 2, username: 'alpha' }];
+      if (/SELECT DISTINCT cl\.folder_id, cl\.workspace_id/i.test(q)) return [{ folder_id: 10, workspace_id: 2, competitor_id: 50, username: 'alpha', custom_label: 'SERP Auto • Camp' }];
       if (/SELECT DISTINCT ef\.workspace_id/i.test(q)) return [{ workspace_id: 2 }];
       if (/FROM keyword_folder_items kfi[\s\S]*JOIN keyword_folders f/i.test(q)) {
         return [{ id: 10, workspace_id: 2, name: 'Camp', auto_track_serp_creators: true, serp_crawl_enabled: true, newborn_crawl_enabled: true, velocity_tracking_enabled: true }];

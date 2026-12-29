@@ -32,6 +32,37 @@ import {
 
 export { countDueVelocityPins };
 
+export function shouldRetainPhase1BWorkBatches({ primaryErr = null, queueSummary = null } = {}) {
+  return Boolean(
+    primaryErr ||
+    queueSummary?.seedingIncomplete ||
+    Number(queueSummary?.unfinishedBatches || 0) > 0
+  );
+}
+
+export function isTerminalPhase1BIncomplete({
+  resumeRes = null,
+  phase1aResumeRes = null,
+  anyResumeDispatched = false,
+  queueSummary = null
+} = {}) {
+  return Boolean(
+    !resumeRes?.needs_resume &&
+    !phase1aResumeRes?.needs_phase1a_resume &&
+    !anyResumeDispatched &&
+    (
+      Number(resumeRes?.remaining_due || 0) > 25 ||
+      (
+        Number(resumeRes?.remaining_due || 0) > 0 &&
+        (
+          Number(queueSummary?.unfinishedBatches || 0) > 0 ||
+          Number(resumeRes?.transient_deferred_count || 0) > 0
+        )
+      )
+    )
+  );
+}
+
 const DAILY_PULSE_MANIFEST_CACHE_KIND = 'daily_pulse_manifest';
 const DAILY_PULSE_RESUME_CACHE_KIND = 'daily_pulse_resume_count';
 const MAX_DAILY_PULSE_RESUMES = 2;

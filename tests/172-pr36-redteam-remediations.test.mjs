@@ -87,7 +87,7 @@ describe('172.1 [P1-1] Strict deadlineMs Enforcement & Zero Discard of Already-F
     try {
       const ids100 = Array.from({ length: 100 }, (_, i) => String(960000000000 + i));
 
-      // 1a. Deadline fires while waiting inside aimdController.paceHostRequest (650ms slot vs 45ms deadline)
+      // 1a. Deadline fires while waiting inside aimdController.paceHostRequest (1200ms slot vs 45ms deadline)
       const pacedAimd = new AimdCtor({ enableHostPacing: true, nowFn: () => 10_000, randomFn: () => 0 });
       await pacedAimd.paceHostRequest('widgets');
       let pacerFetchCalls = 0;
@@ -102,7 +102,7 @@ describe('172.1 [P1-1] Strict deadlineMs Enforcement & Zero Discard of Already-F
       assert.deepEqual([pacerRes.get(ids100[0])?.is_transient_error, pacerRes.get(ids100[0])?.is_missing, pacerRes.get(ids100[0])?.status], [true, false, 0]);
       assert.deepEqual([pacerRes.get(ids100[99])?.is_transient_error, pacerRes.get(ids100[99])?.is_missing, pacerRes.get(ids100[99])?.status], [true, false, 0]);
       assert.deepEqual([globalPidgetsCircuitBreaker.getState().state, globalPidgetsCircuitBreaker.getState().consecutiveFailures, globalPidgetsCircuitBreaker.getState().totalTrips], ['CLOSED', 0, 0]);
-      assert.deepEqual([pacedAimd.getSnapshot()['widgets.pinterest.com'].totalThrottles, pacedAimd.getSnapshot()['widgets.pinterest.com'].pacingDegraded, pacedAimd.getLimit('widgets')], [0, false, 2]);
+      assert.deepEqual([pacedAimd.getSnapshot()['widgets.pinterest.com'].totalThrottles, pacedAimd.getSnapshot()['widgets.pinterest.com'].pacingDegraded, pacedAimd.getLimit('widgets')], [0, false, 1]);
 
       // 1b. Deadline fires mid-flight inside pinterestFetch (<500ms deadline composed with unaborted external signal)
       resetAll();
@@ -145,7 +145,7 @@ describe('172.1 [P1-1] Strict deadlineMs Enforcement & Zero Discard of Already-F
       assert.deepEqual([midRes.get(ids150[50])?.is_transient_error, midRes.get(ids150[50])?.is_missing, midRes.get(ids150[50])?.status], [true, false, 0]);
       assert.deepEqual([midRes.get(ids150[149])?.is_transient_error, midRes.get(ids150[149])?.is_missing, midRes.get(ids150[149])?.status], [true, false, 0]);
       assert.deepEqual([globalPidgetsCircuitBreaker.getState().state, globalPidgetsCircuitBreaker.getState().consecutiveFailures, globalPidgetsCircuitBreaker.getState().totalTrips], ['CLOSED', 0, 0]);
-      assert.deepEqual([midAimd.getSnapshot()['widgets.pinterest.com'].totalThrottles, midAimd.getSnapshot()['widgets.pinterest.com'].pacingDegraded, midAimd.getLimit('widgets')], [0, false, 2]);
+      assert.deepEqual([midAimd.getSnapshot()['widgets.pinterest.com'].totalThrottles, midAimd.getSnapshot()['widgets.pinterest.com'].pacingDegraded, midAimd.getLimit('widgets')], [0, false, 1]);
 
       // 1c. External options.signal abort fails closed across unstarted chunk 2 with transient error markers
       resetAll();
@@ -243,11 +243,11 @@ describe('172.2 [P1-2] Headerless-429 & x-pinterest-rate-limited Fallback (creat
           resetAll();
           const out = await withMockedGlobalFetch(async () => sc.mkRes(), invoke);
           assert.deepEqual([out.ok, out.status, out.rate_limited], [false, 429, true], `${sc.label}:${name}`);
-          assert.ok(out.retryAfter >= 595 && out.retryAfter <= 600, `${sc.label}:${name} expected ~600s, got ${out.retryAfter}`);
+          assert.ok(out.retryAfter >= 10 && out.retryAfter <= 15, `${sc.label}:${name} expected ~15s, got ${out.retryAfter}`);
 
           const outOpen = await withMockedGlobalFetch(async () => okJson({ data: [] }), invoke);
           assert.deepEqual([outOpen.ok, outOpen.status, outOpen.rate_limited], [false, 429, true], `${sc.label}:${name}:open`);
-          assert.ok(outOpen.retryAfter >= 595 && outOpen.retryAfter <= 600, `${sc.label}:${name}:open got ${outOpen.retryAfter}`);
+          assert.ok(outOpen.retryAfter >= 10 && outOpen.retryAfter <= 15, `${sc.label}:${name}:open got ${outOpen.retryAfter}`);
         }
       }
 
@@ -465,7 +465,7 @@ describe('172.4 [P2-3] Manifest Invalid nowMs Guard & Mode B/C transientDeferred
 });
 
 describe('172.5 [P2-4] AimdConcurrencyController Custom min === max === 1 Nominal Pacing', () => {
-  it('stays on nominal 650..720ms pacing when min === max === 1, degrades only on real stress, and recovers cleanly', async () => {
+  it('stays on nominal 1200..1500ms pacing when min === max === 1, degrades only on real stress, and recovers cleanly', async () => {
     let fakeNow = 50_000;
     const sleeps = [];
     const aimd = new AimdCtor({
@@ -474,13 +474,13 @@ describe('172.5 [P2-4] AimdConcurrencyController Custom min === max === 1 Nomina
       sleepFn: async (ms) => { sleeps.push(ms); fakeNow += ms; },
       randomFn: () => 0
     });
-    assert.deepEqual([aimd.getLimit('widgets'), aimd.getSnapshot()['widgets.pinterest.com'].pacingDegraded, aimd.getHostPacingRangeMs('widgets')], [1, false, { minMs: 650, maxMs: 720 }]);
-    assert.deepEqual([await aimd.paceHostRequest('widgets'), await aimd.paceHostRequest('widgets'), sleeps], [0, 650, [650]]);
+    assert.deepEqual([aimd.getLimit('widgets'), aimd.getSnapshot()['widgets.pinterest.com'].pacingDegraded, aimd.getHostPacingRangeMs('widgets')], [1, false, { minMs: 1200, maxMs: 1500 }]);
+    assert.deepEqual([await aimd.paceHostRequest('widgets'), await aimd.paceHostRequest('widgets'), sleeps], [0, 1200, [1200]]);
 
     for (let i = 0; i < 8; i++) aimd.recordSuccess('widgets', 1200, 200);
-    assert.deepEqual([aimd.getSnapshot()['widgets.pinterest.com'].pacingDegraded, aimd.getHostPacingRangeMs('widgets')], [true, { minMs: 1050, maxMs: 1200 }]);
+    assert.deepEqual([aimd.getSnapshot()['widgets.pinterest.com'].pacingDegraded, aimd.getHostPacingRangeMs('widgets')], [true, { minMs: 1800, maxMs: 2200 }]);
 
     for (let i = 0; i < 8; i++) aimd.recordSuccess('widgets', 200, 200);
-    assert.deepEqual([aimd.getSnapshot()['widgets.pinterest.com'].pacingDegraded, aimd.getHostPacingRangeMs('widgets')], [false, { minMs: 650, maxMs: 720 }]);
+    assert.deepEqual([aimd.getSnapshot()['widgets.pinterest.com'].pacingDegraded, aimd.getHostPacingRangeMs('widgets')], [false, { minMs: 1200, maxMs: 1500 }]);
   });
 });

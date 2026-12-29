@@ -16,27 +16,14 @@ import { validateIntakeBatchId } from '../../src/modules/keywords/intake-helpers
 import { isWildcardTarget, splitCsv } from './fleet-matrix.mjs';
 import { appendStepSummary, writeGitHubOutput } from './fleet-runner.mjs';
 import { parseOptionalWorkspaceId } from './keyword-fleet-dispatch-queries.mjs';
+import { loadDailyPulseManifestSnapshot, evaluateAndDispatchDailyPulseResume } from './keyword-fleet-manifest.mjs';
 import {
-  loadDailyPulseManifestSnapshot,
-  evaluateAndDispatchDailyPulseResume
-} from './keyword-fleet-manifest.mjs';
-import {
-  countDueVelocityPins,
-  evaluateAndDispatchPhase1AResume
+  countDueVelocityPins, evaluateAndDispatchPhase1AResume,
+  shouldRetainPhase1BWorkBatches, isTerminalPhase1BIncomplete
 } from './keyword-fleet-resume.mjs';
-import {
-  refreshRollingWindowGainsBatch,
-  pruneConsumedAndExpiredIntakeMetadata
-} from './keyword-fleet-gains.mjs';
-import {
-  consolidateFolderCluster,
-  consolidateSingleKeyword,
-  consolidateGlobalBroadcast
-} from './keyword-fleet-consolidate-modes.mjs';
-import {
-  cleanupPhase1BWorkBatchesForRun,
-  inspectPhase1BRunQueueSummary
-} from './phase1b-work-batches.mjs';
+import { refreshRollingWindowGainsBatch, pruneConsumedAndExpiredIntakeMetadata } from './keyword-fleet-gains.mjs';
+import { consolidateFolderCluster, consolidateSingleKeyword, consolidateGlobalBroadcast } from './keyword-fleet-consolidate-modes.mjs';
+import { cleanupPhase1BWorkBatchesForRun, inspectPhase1BRunQueueSummary } from './phase1b-work-batches.mjs';
 
 export { refreshRollingWindowGainsBatch };
 
@@ -198,9 +185,7 @@ export { catchPage1NewbornPinsSql as catchPage1NewbornPinsSqlForTest };
  */
 export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
   const manifestKey = String(env?.MANIFEST_KEY || '').trim();
-  let primaryErr = null;
-  let cleanupFatalErr = null;
-  let result = null;
+  let primaryErr = null, cleanupFatalErr = null, result = null, queueSummary = null;
   try {
     const mode = String(env.MODE || 'keyword_sweep').toLowerCase().trim();
     const targetKeyword = String(env.TARGET_KEYWORD || '').trim().toLowerCase();
@@ -319,7 +304,6 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
       console.warn('[!] Daily Pulse Phase-1A self-resume evaluation warning:', redactCredentialSecrets(p1aErr?.message || String(p1aErr)));
     }
 
-    let queueSummary = null;
     if (manifestKey && stage1bResult !== 'skipped' && stage1bResult !== 'cancelled' && typeof sql === 'function') {
       try {
         queueSummary = await inspectPhase1BRunQueueSummary(sql, manifestKey);
@@ -366,6 +350,7 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
       }
     }
     const anyResumeDispatched = Boolean(resumeRes.resume_dispatched || phase1aResumeRes.phase1a_resume_dispatched);
+    const phase1bIncompleteTerminal = isTerminalPhase1BIncomplete({ resumeRes, phase1aResumeRes, anyResumeDispatched, queueSummary });
     const ghOut = env.GITHUB_OUTPUT || null;
     await writeGitHubOutput('needs_resume', resumeRes.needs_resume ? 'true' : 'false', ghOut);
     await writeGitHubOutput('resume_dispatched', anyResumeDispatched ? 'true' : 'false', ghOut);
@@ -373,6 +358,7 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
     await writeGitHubOutput('needs_phase1a_resume', phase1aResumeRes.needs_phase1a_resume ? 'true' : 'false', ghOut);
     const remP1a = Number.isInteger(phase1aResumeRes.remaining_phase1a_due) && phase1aResumeRes.remaining_phase1a_due >= 0 ? phase1aResumeRes.remaining_phase1a_due : 0;
     await writeGitHubOutput('remaining_phase1a_due', String(remP1a), ghOut);
+    await writeGitHubOutput('phase1b_incomplete_terminal', phase1bIncompleteTerminal ? 'true' : 'false', ghOut);
 
     if (intakeBatchId) {
       try {
@@ -388,14 +374,15 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
     result = {
       mode, skipped: false, linked_serp_creators: linkedSerpCreators, newborn_page1_staged: newbornPage1Staged,
       folder_summary_refreshed: folderSummaryRefreshed, needs_resume: Boolean(resumeRes.needs_resume),
-      resume_dispatched: anyResumeDispatched, needs_phase1a_resume: Boolean(phase1aResumeRes.needs_phase1a_resume),
+      resume_dispatched: anyResumeDispatched, phase1b_incomplete_terminal: phase1bIncompleteTerminal,
+      needs_phase1a_resume: Boolean(phase1aResumeRes.needs_phase1a_resume),
       remaining_phase1a_due: remP1a, phase1a_resume: phase1aResumeRes, resume: resumeRes
     };
     }
   } catch (err) {
     primaryErr = err;
   } finally {
-    if (manifestKey && typeof sql === 'function') {
+    if (manifestKey && typeof sql === 'function' && !shouldRetainPhase1BWorkBatches({ primaryErr, queueSummary })) {
       try {
         await cleanupPhase1BWorkBatchesForRun(sql, manifestKey);
       } catch (cleanupErr) {

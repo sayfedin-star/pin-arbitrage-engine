@@ -82,9 +82,8 @@ export async function fetchReadOnly(
     contentType: res.headers.get('content-type') || '',
     cfRay: res.headers.get('cf-ray') || '',
     wakeShieldRev: res.headers.get('x-pae-wake-shield-rev') || '',
-    bytes,
-    text,
-    json
+    wakeShieldCronReady: res.headers.get('x-pae-wake-shield-cron-ready') || '',
+    bytes, text, json
   };
 }
 
