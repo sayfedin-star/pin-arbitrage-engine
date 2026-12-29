@@ -185,7 +185,7 @@ export async function runNewbornRollingGainsPropagationTests() {
 }
 
 export async function runCreatorFleetAndPhase1APurgeTests() {
-  // 1. creator-fleet dispatch & consolidate invoke single-strike pruneDeadZeroOneCreators (0 requireMultiStrike) and count workspace_creator_tracked_pins
+  // 1. creator-fleet dispatch & consolidate invoke 3-strike unscoped pruneDeadZeroOneCreators and count workspace_creator_tracked_pins
   const pruneInvocations = [];
   const mockPruneFn = async (_sql, opts) => {
     pruneInvocations.push(opts);
@@ -263,14 +263,11 @@ export async function runCreatorFleetAndPhase1APurgeTests() {
     'creator-fleet consolidate queries must align with idx_ump_creator_clean'
   );
 
-  // 2. Phase 1A immediate 0/0 & 1/1 purge in same pass (even if DB previously held non-zero reach), preserving asymmetric (1, 424208) and healthy creators
+  // 2. Phase 1A 3-strike dead-shell routing in same pass (even if DB previously held non-zero reach or non-zero pin counts), preserving asymmetric (1, 424208) and healthy creators
   const flushedChunks = [];
   const phase1aSql = createMockSql((q) => {
     if (q.includes('SELECT id, username') && q.includes('FROM public.competitor_profiles')) {
       return [{ id: 202, username: 'decayed_one_one' }];
-    }
-    if (q.includes('DELETE FROM public.competitor_seed_pins')) {
-      return [];
     }
     if (q.includes('DELETE FROM public.workspace_watchlist')) {
       return [{ id: 77 }];
@@ -294,7 +291,7 @@ export async function runCreatorFleetAndPhase1APurgeTests() {
       skipJitter: true,
       fetchUserResourceFn: async (username, passedCookie) => {
         userFetchCalls.push({ username, passedCookie });
-        if (username === 'dead_zero_zero') return { ok: true, monthly_reach: 0, profile_views: 0 };
+        if (username === 'dead_zero_zero') return { ok: true, monthly_reach: 0, profile_views: 0, total_pins: 120, total_boards: 6, follower_count: 500 };
         if (username === 'decayed_one_one') return { ok: true, monthly_reach: 1, profile_views: 1 };
         if (username === 'asymmetric_real') return { ok: true, monthly_reach: 1, profile_views: 424208, total_pins: 80, total_boards: 4 };
         return { ok: true, monthly_reach: 12000, profile_views: 30000, total_pins: 120, total_boards: 8 };
@@ -320,7 +317,8 @@ export async function runCreatorFleetAndPhase1APurgeTests() {
   assert.deepEqual(flushedIds, [203, 204], 'Only asymmetric (1/424208) and healthy creators may be flushed; 0/0 and 1/1 must be excluded');
   assert.equal(phase1aRes.deadIds.has(201), true);
   assert.equal(phase1aRes.deadIds.has(202), true);
-  assert.equal(phase1aRes.prunedCount, 1, 'Single-strike gate must delete non-watchlisted dead creators while protecting explicit watchlisted ones');
+  assert.equal(phase1aRes.personalIds.size, 0, 'Existing business profile returning (0,0) without account_type=personal must route to 3-strike dead_shell, never 1-strike personal churn');
+  assert.equal(phase1aRes.prunedCount, 1, '3-strike gate must delete eligible Strike-3 dead creators while protecting explicit watchlisted ones');
   assert.equal(
     phase1aSql.calls.some((c) => c.sql.includes('DELETE FROM public.competitor_profiles')),
     false,

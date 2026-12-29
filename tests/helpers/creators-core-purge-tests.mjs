@@ -32,16 +32,14 @@ import {
 import { createMockSql } from './mock-harness.mjs';
 
 export async function runDeadCreatorPurgeTests() {
-  const makePruneSql = ({ includeWatchlisted = false } = {}) => createMockSql((q) => {
-    if (q.includes('FROM competitor_profiles') && q.includes('monthly_reach')) {
+  const makePruneSql = ({ includeWatchlisted = false, includeDay1 = false, strikeCount = 2 } = {}) => createMockSql((q) => {
+    if (q.includes('FROM competitor_profiles') && q.includes('AS is_watchlisted')) {
       return [
-        { id: 88, username: 'dead_zero_bot', is_watchlisted: false },
-        { id: 89, username: 'dead_one_bot', is_watchlisted: false },
-        ...(includeWatchlisted ? [{ id: 90, username: 'watched_dead_creator', is_watchlisted: true }] : [])
+        { id: 88, username: 'dead_zero_bot', is_watchlisted: false, dead_strike_count: strikeCount, dead_strike_last_date: '2026-12-01' },
+        { id: 89, username: 'dead_one_bot', is_watchlisted: false, dead_strike_count: strikeCount, dead_strike_last_date: '2026-12-01' },
+        ...(includeWatchlisted ? [{ id: 90, username: 'watched_dead_creator', is_watchlisted: true, dead_strike_count: strikeCount, dead_strike_last_date: '2026-12-01' }] : []),
+        ...(includeDay1 ? [{ id: 91, username: 'dead_day1_bot', is_watchlisted: false, dead_strike_count: 0, dead_strike_last_date: null }] : [])
       ];
-    }
-    if (q.includes('DELETE FROM competitor_seed_pins')) {
-      return [{ pin_id: '111111111111111' }];
     }
     if (q.includes('DELETE FROM competitor_profiles')) {
       return [{ id: 88, username: 'dead_zero_bot' }, { id: 89, username: 'dead_one_bot' }];
@@ -49,18 +47,20 @@ export async function runDeadCreatorPurgeTests() {
     return [];
   });
 
-  // 1. Single-strike immediate purge of non-watchlisted live (0,0)/(1,1) dead shells + explicit watchlist protection
-  const scopedSql = makePruneSql({ includeWatchlisted: true });
-  const scopedRes = await pruneDeadZeroOneCreators(scopedSql, { competitorIds: [88, 89, 90], includeUnsynced: true, deadReason: 'inactive' });
+  // 1. 3-strike dead-creator SSOT: Strike 1 records strike without deleting; Strike 3 purges + writes 30d dead_shell cache; explicit watchlist stays protected
+  const scopedSql = makePruneSql({ includeWatchlisted: true, includeDay1: true });
+  const scopedRes = await pruneDeadZeroOneCreators(scopedSql, { competitorIds: [88, 89, 90, 91], includeUnsynced: true, deadReason: 'inactive' });
   assert.equal(scopedRes.deleted_count, 2);
   assert.deepEqual(scopedRes.deleted_usernames, ['dead_zero_bot', 'dead_one_bot']);
   assert.deepEqual(scopedRes.protected_ids, [90]);
+  assert.deepEqual(scopedRes.strike_recorded_ids, [91]);
   assert.equal(scopedRes.deleted_watchlist_count, 0);
   const scopedSelect = scopedSql.calls.find((c) => c.sql.includes('FROM competitor_profiles'));
   assert.equal(/account_type|dead_strike_dates|has_catalog_pins|has_catalog_boards/i.test(scopedSelect.sql), false, 'Must not reference retired account_type, dead_strike_dates, or catalog protection loopholes');
   assert.equal(scopedSql.calls.some((c) => /newborn_rookie_accounts|DELETE FROM universal_master_pins/i.test(c.sql)), false);
   assert.ok(scopedSql.calls.some((c) => /DELETE FROM workspace_creator_tracked_pins/i.test(c.sql)));
   assert.ok(scopedSql.calls.some((c) => /DELETE FROM folder_competitor_items/i.test(c.sql)));
+  assert.ok(scopedSql.calls.some((c) => /INSERT INTO trends_cache/i.test(c.sql)));
   const protectUpdate = scopedSql.calls.find((c) => /UPDATE competitor_profiles AS cp/i.test(c.sql) && /dead_shell_reason/i.test(c.sql));
   assert.ok(protectUpdate && /last_synced_at\s*=\s*NOW\(\)/i.test(protectUpdate.sql), 'Protected watchlisted creator must stamp last_synced_at = NOW() + dead_shell_reason');
   assert.equal(protectUpdate.values[0], 'inactive');
@@ -78,12 +78,13 @@ export async function runDeadCreatorPurgeTests() {
   assert.equal(tombRes.removed_404, true);
   assert.equal(tombSql.calls.some((c) => /^\s*DELETE\b/i.test(c.sql)), false, 'Confirmed 404/410 must NEVER execute DELETE statements');
 
-  // 2. Unscoped sweep (creator-fleet table-wide pass): protects newly UI-added creators via last_synced_at IS NOT NULL and excludes removed_404 tombstones
-  const unscopedSql = makePruneSql();
+  // 2. Unscoped sweep (creator-fleet table-wide pass): only reaps dead_strike_count >= 3, protects newly UI-added creators via last_synced_at IS NOT NULL and excludes removed_404 tombstones
+  const unscopedSql = makePruneSql({ strikeCount: 3 });
   const unscopedRes = await pruneDeadZeroOneCreators(unscopedSql, {});
   assert.equal(unscopedRes.deleted_count, 2);
   const unscopedSelect = unscopedSql.calls.find((c) => c.sql.includes('FROM competitor_profiles'));
   assert.equal(/last_synced_at IS NOT NULL/i.test(unscopedSelect.sql), true, 'Unscoped sweep must require last_synced_at IS NOT NULL to protect newly UI-added creators');
+  assert.equal(/dead_strike_count\s*>=\s*3/i.test(unscopedSelect.sql), true, 'Unscoped sweep must only reap dead_strike_count >= 3');
   assert.equal(/removed_404/i.test(unscopedSelect.sql), true, 'Unscoped sweep must exclude removed_404 business tombstones');
   assert.equal(/account_type/i.test(unscopedSelect.sql), false);
 }
@@ -120,10 +121,24 @@ export async function runIngestGateTests() {
     assert.equal(syncNew.profile_views, 1);
     assert.equal(newDeadSql.calls.some((c) => /INSERT INTO competitor_profiles/i.test(c.sql)), false);
 
-    // Existing non-watchlisted profile returning (0, 0) -> immediately deleted on single strike
+    // Existing non-watchlisted profile returning (0, 0) on Day 1 -> records Strike 1 (0 deletes, 0 trends_cache writes)
+    const existingDay1Sql = createMockSql((q) => {
+      if (q.includes('FROM competitor_profiles') && q.includes('AS is_watchlisted')) {
+        return [{ id: 501, username: 'dead_zero_new', is_watchlisted: false, dead_strike_count: 0, dead_strike_last_date: null }];
+      }
+      if (/FROM competitor_profiles/i.test(q) && /LIMIT 1/i.test(q)) {
+        return [{ id: 501, username: 'dead_zero_new', monthly_reach: 12000, profile_views: 45000, metadata: {} }];
+      }
+      return [];
+    });
+    const syncDay1 = await syncCompetitorProfile(existingDay1Sql, 'dead_zero_new', '', { disableGlobalCookieFallback: true });
+    assert.deepEqual([syncDay1.pruned, syncDay1.deleted, syncDay1.strike_recorded], [false, false, true]);
+    assert.equal(existingDay1Sql.calls.some((c) => /DELETE FROM competitor_profiles|INSERT INTO trends_cache/i.test(c.sql)), false);
+
+    // Existing non-watchlisted profile returning (0, 0) on Day 3 -> purged on Strike 3
     const existingDeadSql = createMockSql((q) => {
       if (q.includes('FROM competitor_profiles') && q.includes('AS is_watchlisted')) {
-        return [{ id: 501, username: 'dead_zero_new', is_watchlisted: false }];
+        return [{ id: 501, username: 'dead_zero_new', is_watchlisted: false, dead_strike_count: 2, dead_strike_last_date: '2026-12-01' }];
       }
       if (/FROM competitor_profiles/i.test(q) && /LIMIT 1/i.test(q)) {
         return [{ id: 501, username: 'dead_zero_new', monthly_reach: 12000, profile_views: 45000, metadata: {} }];
@@ -146,7 +161,7 @@ export async function runIngestGateTests() {
     assert.equal(tracked.deleted, true);
     assert.equal(trackDeadSql.calls.some((c) => /INSERT INTO competitor_profiles/i.test(c.sql)), false);
 
-    // syncCompetitorPins with dead profileTelemetry -> immediately purged on single strike when not watchlisted
+    // syncCompetitorPins with dead profileTelemetry on Strike 3 -> purged when not watchlisted
     const ingestDeadSql = createMockSql((q) => {
       if (/DELETE FROM competitor_profiles/i.test(q)) return [{ id: 502, username: 'dead_pin_sync' }];
       if (/FROM competitor_profiles/i.test(q)) {
@@ -158,6 +173,8 @@ export async function runIngestGateTests() {
           profile_views: 1,
           last_synced_at: '2026-12-01T00:00:00Z',
           is_watchlisted: false,
+          dead_strike_count: 2,
+          dead_strike_last_date: '2026-12-01',
           metadata: {}
         }];
       }

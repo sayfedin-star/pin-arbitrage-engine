@@ -208,7 +208,7 @@ export async function stampCreatorProfileAttemptedBatch(sql, competitorIds = [],
  * Classifies a zero-cookie `fetchUserResource` / `fetchUserProfileUnauth` response for the
  * Pre-Insertion Personal Account & Dead-Shell Gate (`business | personal | dead_shell | not_found | transient_error`).
  */
-export function classifyFetchedCreatorProfile(res, fallbackHandle = '') {
+export function classifyFetchedCreatorProfile(res, fallbackHandle = '', { isExistingBusinessProfile = false } = {}) {
   const handle = normalizePinterestUsername(res?.username || fallbackHandle) || '';
   const result = (classification, extra = {}) => ({
     handle,
@@ -259,6 +259,9 @@ export function classifyFetchedCreatorProfile(res, fallbackHandle = '') {
   });
 
   if (accountType === 'personal') return result('personal', { payload: buildCachePayload('personal') });
+  if (isExistingBusinessProfile === true && (hasNoBusinessReach || isOneOneSentinel)) {
+    return result('dead_shell', { shouldCache30d: false, payload: buildCachePayload('dead_shell') });
+  }
   if ((isZeroOrOneShellCounts && (hasNoBusinessReach || isOneOneSentinel) && followerCount <= 1) || isOneOneSentinel) {
     return result('dead_shell', { payload: buildCachePayload('dead_shell') });
   }

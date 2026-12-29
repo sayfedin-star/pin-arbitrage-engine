@@ -97,10 +97,12 @@ export async function pruneOrReportDeadCreator(
     const wasPurged = Number(pruneRes?.deleted_count || 0) > 0;
     const wasUnlinkedOnly = !wasPurged && Number(pruneRes?.unlinked_count || 0) > 0;
     const isProtected = Array.isArray(pruneRes?.protected_ids) && pruneRes.protected_ids.length > 0;
+    const strikeRecorded = !wasPurged && !wasUnlinkedOnly && !isProtected;
     return {
       pruned: wasPurged || wasUnlinkedOnly,
       deleted: wasPurged,
       unlinked_only: wasUnlinkedOnly,
+      strike_recorded: strikeRecorded,
       ...(isProtected ? { protected: true } : {}),
       username,
       monthly_reach: Number(monthlyReach || 0),

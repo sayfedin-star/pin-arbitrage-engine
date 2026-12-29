@@ -81,6 +81,8 @@ export async function flushCreatorProfilesChunk(targetSql, sortedChunk) {
       following_count = ${followingExpr()},
       profile_status = u.profile_status,
       deleted_at = ${deletedAtExpr()},
+      dead_strike_count = 0,
+      dead_strike_last_date = NULL,
       last_pin_at = ${lastPinExpr()},
       metadata = ${metaExpr()},
       last_synced_at = NOW(), updated_at = NOW()
@@ -89,6 +91,7 @@ export async function flushCreatorProfilesChunk(targetSql, sortedChunk) {
     WHERE cp.id = l.id
       AND (
         cp.last_synced_at IS NULL OR cp.last_synced_at <= NOW() - INTERVAL '15 minutes'
+        OR cp.dead_strike_count > 0 OR cp.dead_strike_last_date IS NOT NULL
         OR (
           COALESCE(NULLIF(u.display_name, ''), cp.display_name), COALESCE(NULLIF(u.avatar_url, ''), cp.avatar_url),
           COALESCE(NULLIF(u.bio, ''), cp.bio), COALESCE(NULLIF(u.website_url, ''), cp.website_url),

@@ -48,7 +48,7 @@ export async function purgeDeadCreatorsImmediate(
 ) {
   const emptyRes = {
     deleted_count: 0, deleted_ids: [], deleted_usernames: [],
-    deleted_watchlist_count: 0, protected_ids: [], tombstoned_count: 0, tombstoned_ids: []
+    deleted_watchlist_count: 0, protected_ids: [], strike_recorded_ids: [], tombstoned_count: 0, tombstoned_ids: []
   };
   if (!targetSql || !Array.isArray(deadEntries) || deadEntries.length === 0) return emptyRes;
 
@@ -68,6 +68,7 @@ export async function purgeDeadCreatorsImmediate(
   const deletedIdsSet = new Set();
   const deletedUsernamesSet = new Set();
   const protectedIdsSet = new Set();
+  const strikeRecordedIdsSet = new Set();
   const tombstonedIdsSet = new Set();
   let deletedWatchlistCount = 0;
 
@@ -87,6 +88,7 @@ export async function purgeDeadCreatorsImmediate(
       for (const id of (baseRes?.deleted_ids || [])) { const n = toPositiveIntOrNull(id); if (n !== null) deletedIdsSet.add(n); }
       for (const u of (baseRes?.deleted_usernames || [])) { const c = normalizePinterestUsername(u) || String(u || '').toLowerCase().trim(); if (c) deletedUsernamesSet.add(c); }
       for (const pid of (baseRes?.protected_ids || [])) { const n = toPositiveIntOrNull(pid); if (n !== null) protectedIdsSet.add(n); }
+      for (const sid of (baseRes?.strike_recorded_ids || [])) { const n = toPositiveIntOrNull(sid); if (n !== null) strikeRecordedIdsSet.add(n); }
       deletedWatchlistCount += Number(baseRes?.deleted_watchlist_count || 0);
     }
     const deletedIds = [...deletedIdsSet].sort((a, b) => a - b);
@@ -94,6 +96,7 @@ export async function purgeDeadCreatorsImmediate(
     return {
       deleted_count: deletedIds.length, deleted_ids: deletedIds, deleted_usernames: [...deletedUsernamesSet].sort(),
       deleted_watchlist_count: deletedWatchlistCount, protected_ids: [...protectedIdsSet].sort((a, b) => a - b),
+      strike_recorded_ids: [...strikeRecordedIdsSet].sort((a, b) => a - b),
       tombstoned_count: tombstonedIds.length, tombstoned_ids: tombstonedIds
     };
   } catch (err) {
@@ -192,7 +195,7 @@ export async function runPhase1ABatchPulse(
         return;
       }
       // Pre-flush Personal Account gate (1:1 with creator-profile-metrics.mjs): personal churns, never flushes.
-      const classified = classifyFetchedCreatorProfile(res, cleanUser);
+      const classified = classifyFetchedCreatorProfile(res, cleanUser, { isExistingBusinessProfile: true });
       if (classified.classification === 'personal') {
         personalIds.add(Number(acc.id));
         personalCacheEntries.push(classified);

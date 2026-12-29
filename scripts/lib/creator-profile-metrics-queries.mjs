@@ -316,6 +316,8 @@ export async function upsertCreatorProfileMetricsBatch(sql, records = [], { forc
         following_count = CASE WHEN EXCLUDED.following_count > 0 THEN EXCLUDED.following_count ELSE competitor_profiles.following_count END,
         profile_status = EXCLUDED.profile_status,
         deleted_at = ${cpDeletedAtExpr()},
+        dead_strike_count = 0,
+        dead_strike_last_date = NULL,
         last_pin_at = ${cpLastPinExpr()},
         metadata = ${cpMetaExpr()},
         last_synced_at = NOW(), updated_at = NOW()
@@ -344,6 +346,8 @@ export async function upsertCreatorProfileMetricsBatch(sql, records = [], { forc
         OR (CASE WHEN EXCLUDED.following_count > 0 THEN EXCLUDED.following_count ELSE competitor_profiles.following_count END) IS DISTINCT FROM competitor_profiles.following_count
         OR EXCLUDED.profile_status IS DISTINCT FROM competitor_profiles.profile_status
         OR (${cpDeletedAtExpr()}) IS DISTINCT FROM competitor_profiles.deleted_at
+        OR competitor_profiles.dead_strike_count > 0
+        OR competitor_profiles.dead_strike_last_date IS NOT NULL
         OR (${cpLastPinExpr()}) IS DISTINCT FROM competitor_profiles.last_pin_at
         OR (${cpMetaExpr()}) IS DISTINCT FROM competitor_profiles.metadata
       RETURNING id, username, monthly_reach, profile_views, follower_count, total_pins, total_boards, profile_status

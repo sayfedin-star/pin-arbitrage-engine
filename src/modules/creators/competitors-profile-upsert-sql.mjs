@@ -113,6 +113,14 @@ export async function upsertTrackedCompetitorProfileSql(sql, {
           WHEN ${hasSyncedTelemetry} AND competitor_profiles.profile_status IN ('removed_404', 'personal') THEN NULL
           ELSE competitor_profiles.deleted_at
         END,
+        dead_strike_count = CASE
+          WHEN ${hasSyncedTelemetry} THEN 0
+          ELSE competitor_profiles.dead_strike_count
+        END,
+        dead_strike_last_date = CASE
+          WHEN ${hasSyncedTelemetry} THEN NULL
+          ELSE competitor_profiles.dead_strike_last_date
+        END,
         last_synced_at = COALESCE(EXCLUDED.last_synced_at, competitor_profiles.last_synced_at),
         last_pin_at = GREATEST(competitor_profiles.last_pin_at, EXCLUDED.last_pin_at),
         metadata = ${metaExpr()},
@@ -128,6 +136,7 @@ export async function upsertTrackedCompetitorProfileSql(sql, {
         OR GREATEST(competitor_profiles.last_pin_at, EXCLUDED.last_pin_at) IS DISTINCT FROM competitor_profiles.last_pin_at
         OR (${metaExpr()}) IS DISTINCT FROM competitor_profiles.metadata
         OR (${hasSyncedTelemetry} = TRUE AND competitor_profiles.profile_status IN ('removed_404', 'personal'))
+        OR (${hasSyncedTelemetry} = TRUE AND (competitor_profiles.dead_strike_count > 0 OR competitor_profiles.dead_strike_last_date IS NOT NULL))
         OR (
           ${hasSyncedTelemetry} = TRUE
           AND (
@@ -226,6 +235,8 @@ export async function upsertSyncedCompetitorProfileSql(sql, {
         last_pin_at = GREATEST(competitor_profiles.last_pin_at, EXCLUDED.last_pin_at),
         profile_status = 'active',
         deleted_at = NULL,
+        dead_strike_count = 0,
+        dead_strike_last_date = NULL,
         metadata = ${metaExpr()},
         last_synced_at = NOW(),
         updated_at = NOW()
@@ -255,6 +266,8 @@ export async function upsertSyncedCompetitorProfileSql(sql, {
         OR GREATEST(competitor_profiles.last_pin_at, EXCLUDED.last_pin_at) IS DISTINCT FROM competitor_profiles.last_pin_at
         OR competitor_profiles.profile_status IS DISTINCT FROM 'active'
         OR competitor_profiles.deleted_at IS NOT NULL
+        OR competitor_profiles.dead_strike_count > 0
+        OR competitor_profiles.dead_strike_last_date IS NOT NULL
         OR (${metaExpr()}) IS DISTINCT FROM competitor_profiles.metadata
       RETURNING
         id, username, display_name, avatar_url, bio, website_url,

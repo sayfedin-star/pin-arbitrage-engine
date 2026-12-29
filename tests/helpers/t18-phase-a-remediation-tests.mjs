@@ -56,7 +56,7 @@ export async function runPhaseARemediationW1SyncPinsTests() {
   assert.equal(statusUpdates.length, 1);
   assert.equal(statusUpdates[0].reason, 'inactive');
 
-  // 1B. Workspace-scoped syncCompetitorPins (workspaceId: 2) on non-watchlisted shared creator unlinks WS2 only on single strike (0 global deletes)
+  // 1B. Workspace-scoped syncCompetitorPins (workspaceId: 2) on non-watchlisted shared creator unlinks WS2 only on Strike 3 (0 global deletes)
   let ws2Unlinked = false;
   let sharedGlobalPurged = false;
   const wsSql = createMockSql((q) => {
@@ -72,7 +72,7 @@ export async function runPhaseARemediationW1SyncPinsTests() {
       return [];
     }
     if (/FROM competitor_profiles/i.test(q)) {
-      return [{ id: 101, username: 'shared_chef', monthly_reach: 1, profile_views: 1, last_synced_at: new Date().toISOString(), is_watchlisted: false, metadata: {} }];
+      return [{ id: 101, username: 'shared_chef', monthly_reach: 1, profile_views: 1, last_synced_at: new Date().toISOString(), is_watchlisted: false, dead_strike_count: 2, dead_strike_last_date: '2026-12-01', metadata: {} }];
     }
     if (/DELETE FROM folder_competitor_items/i.test(q)) {
       ws2Unlinked = true;

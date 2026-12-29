@@ -1,19 +1,18 @@
 /**
  * src/modules/creators/competitors-seeds-repo.mjs
  *
- * Layer 1 helper extracted from `competitors-seeds-and-admin.mjs`:
- * - Immediate zero-tolerance (0, 0) & (1, 1) dead-account purge (`pruneDeadZeroOneCreators`)
+ * Layer-4 creator repository helpers:
+ * - Non-destructive `Removed · 404` business competitor tombstones (`markCompetitorRemoved404`)
+ * - 3-strike dead `(0,0)` / `(1,1)` shell creator pruning (`pruneDeadZeroOneCreators`)
  * - Natural-key shard ID resolver (`resolveLocalCompetitorId`)
  */
 
-import { jsonbParam, runInTx } from '../../db/client.mjs';
+import { jsonbParam } from '../../db/client.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { normalizePinterestUsername } from '../../domain/normalizers.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { redactCreator, redactText } from '../../lib/ci-redaction.mjs';
-import { reapOrphanedCreatorsAfterUnlink } from '../workspaces/entity-lifecycle.mjs';
-import { workspaceOwnsCreatorSql } from '../workspaces/ownership-sql.mjs';
-import { creatorNotRemoved404Sql } from '../workspaces/creator-metrics-due-sql.mjs';
+import { executeDeadCreatorStrikesOrPurgeTx } from './competitors-dead-strikes-sql.mjs';
 
 /**
  * Non-destructive `Removed · 404` business competitor tombstone marker for confirmed HTTP `404` / `410`.
@@ -103,11 +102,12 @@ export async function markCompetitorRemoved404(sql, {
 }
 
 /**
- * Single-strike dead `(0,0)` / `(1,1)` shell creator pruning.
- * - Confirmed `404` / `410` (`deadReason: 'not_found' | 'gone'`) NEVER deletes or unlinks enrolled
+ * 3-Strike dead `(0,0)` / `(1,1)` shell creator pruning (`L11` SSOT).
+ * - Confirmed `404` / `410` (`deadReason: 'not_found' | 'gone' | 'removed_404'`) NEVER deletes or unlinks enrolled
  *   business competitors: delegates to non-destructive `markCompetitorRemoved404`.
- * - Live `(0,0)` / `(1,1)` dead shells: immediately purges non-watchlisted dead shells while
- *   strictly protecting `removed_404` tombstones and explicit cross-workspace watchlisted handles.
+ * - Scoped live `(0,0)` / `(1,1)` calls record at most 1 strike per UTC day (Strikes 1 & 2 non-destructive),
+ *   purge non-watchlisted Strike-3+ rows with 30d `dead_shell` caching, and protect watchlisted handles forever.
+ * - Unscoped sweeps (`competitorIds == null`) never increment strikes and only reap `dead_strike_count >= 3`.
  */
 export async function pruneDeadZeroOneCreators(sql, {
   competitorIds = null,
@@ -121,6 +121,7 @@ export async function pruneDeadZeroOneCreators(sql, {
     deleted_count: 0, deleted_ids: [], deleted_usernames: [],
     unlinked_count: 0, unlinked_ids: [],
     deleted_watchlist_count: 0, protected_ids: [],
+    strike_recorded_ids: [],
     tombstoned_count: 0, tombstoned_ids: []
   };
   if (!sql) return emptyRes;
@@ -146,179 +147,13 @@ export async function pruneDeadZeroOneCreators(sql, {
       removed_404: tombRes.tombstoned_count > 0
     };
   }
-  const cleanDeadReason = 'inactive';
-
-  let deletedRows = [];
-  let unlinkedIds = [];
-  const protectedIds = [];
-
-  await runInTx(sql, async (tx) => {
-    const wsOwnerPredSql = scopedWid !== null ? workspaceOwnsCreatorSql(tx, scopedWid, 'cp') : tx`TRUE`;
-    const notRemoved404PredSql = creatorNotRemoved404Sql(tx, 'cp');
-    const anyWsWatchlistedPredSql = tx`EXISTS (
-      SELECT 1 FROM workspace_watchlist ww
-      WHERE (
-        ww.entity_type = 'creator'
-        AND ww.entity_key = cp.username
-      ) OR (
-        ww.entity_type = 'board'
-        AND (
-          ww.entity_key LIKE cp.username || '/%'
-          OR EXISTS (
-            SELECT 1 FROM competitor_boards cb_ww
-            WHERE cb_ww.competitor_id = cp.id
-              AND ww.entity_key = LOWER(cb_ww.board_id)
-          )
-        )
-      )
-    )`;
-    const doomedRows = scopedIds
-      ? await tx`
-          SELECT
-            cp.id, cp.username,
-            ${anyWsWatchlistedPredSql} AS is_watchlisted
-          FROM competitor_profiles cp
-          WHERE cp.id = ANY(${scopedIds}::int[])
-            AND ${wsOwnerPredSql}
-            AND ${notRemoved404PredSql}
-            AND (${includeUnsynced}::boolean = TRUE OR cp.last_synced_at IS NOT NULL)
-            AND (
-              ${Boolean(confirmedDead)}::boolean = TRUE
-              OR (COALESCE(cp.monthly_reach, 0) = 0 AND COALESCE(cp.profile_views, 0) = 0)
-              OR (COALESCE(cp.monthly_reach, 0) = 1 AND COALESCE(cp.profile_views, 0) = 1)
-            )
-          ORDER BY cp.username ASC
-          FOR UPDATE;
-        `
-      : await tx`
-          SELECT
-            cp.id, cp.username,
-            ${anyWsWatchlistedPredSql} AS is_watchlisted
-          FROM competitor_profiles cp
-          WHERE ${wsOwnerPredSql}
-            AND ${notRemoved404PredSql}
-            AND (${includeUnsynced}::boolean = TRUE OR cp.last_synced_at IS NOT NULL)
-            AND (
-              (COALESCE(cp.monthly_reach, 0) = 0 AND COALESCE(cp.profile_views, 0) = 0)
-              OR (COALESCE(cp.monthly_reach, 0) = 1 AND COALESCE(cp.profile_views, 0) = 1)
-            )
-          ORDER BY cp.username ASC
-          FOR UPDATE;
-        `;
-
-    if (!Array.isArray(doomedRows) || doomedRows.length === 0) return;
-
-    const eligibleRows = [];
-    for (const row of doomedRows) {
-      const numId = Number(row.id);
-      if (!Number.isInteger(numId) || numId <= 0) continue;
-      if (row.is_watchlisted === true) {
-        protectedIds.push(numId);
-      } else {
-        eligibleRows.push(row);
-      }
-    }
-
-    if (protectedIds.length > 0) {
-      const sortedProtectedIds = [...protectedIds].sort((a, b) => a - b);
-      await tx`
-        UPDATE competitor_profiles AS cp
-        SET last_synced_at = NOW(),
-            updated_at = NOW(),
-            metadata = (CASE WHEN jsonb_typeof(cp.metadata) = 'object' THEN cp.metadata ELSE '{}'::jsonb END)
-              || jsonb_build_object('dead_shell_reason', ${cleanDeadReason}::text)
-        WHERE cp.id = ANY(${sortedProtectedIds}::int[]);
-      `;
-    }
-
-    if (eligibleRows.length === 0) return;
-
-    const idsToDelete = eligibleRows.map((r) => Number(r.id)).filter((id) => Number.isInteger(id) && id > 0);
-    if (idsToDelete.length > 0) {
-      if (scopedWid !== null) {
-        await tx`
-          DELETE FROM workspace_creator_tracked_pins
-          WHERE workspace_id = ${scopedWid}
-            AND competitor_id = ANY(${idsToDelete}::int[]);
-        `;
-
-        await tx`
-          DELETE FROM folder_competitor_items fci
-          USING keyword_folders kf
-          WHERE fci.folder_id = kf.id
-            AND kf.workspace_id = ${scopedWid}
-            AND fci.competitor_id = ANY(${idsToDelete}::int[]);
-        `;
-
-        const reapedIds = await reapOrphanedCreatorsAfterUnlink(tx, idsToDelete, scopedWid);
-        const reapedSet = new Set(reapedIds);
-        deletedRows = eligibleRows.filter((r) => reapedSet.has(Number(r.id)));
-        unlinkedIds = idsToDelete.filter((id) => !reapedSet.has(id));
-      } else {
-        await tx`
-          DELETE FROM workspace_creator_tracked_pins wctp
-          USING competitor_profiles cp
-          WHERE wctp.competitor_id = cp.id
-            AND wctp.competitor_id = ANY(${idsToDelete}::int[])
-            AND NOT EXISTS (
-              SELECT 1 FROM workspace_watchlist ww
-              WHERE (ww.entity_type = 'creator' AND ww.entity_key = cp.username)
-                 OR (ww.entity_type = 'pin' AND ww.entity_key = wctp.pin_id)
-            );
-        `;
-
-        await tx`
-          DELETE FROM folder_competitor_items fci
-          USING competitor_profiles cp
-          WHERE fci.competitor_id = cp.id
-            AND fci.competitor_id = ANY(${idsToDelete}::int[])
-            AND NOT EXISTS (
-              SELECT 1 FROM workspace_watchlist ww
-              WHERE ww.entity_type = 'creator'
-                AND ww.entity_key = cp.username
-            );
-        `;
-
-        deletedRows = await tx`
-          DELETE FROM competitor_profiles cp
-          WHERE cp.id = ANY(${idsToDelete}::int[])
-            AND ${notRemoved404PredSql}
-            AND NOT EXISTS (
-              SELECT 1 FROM workspace_watchlist ww
-              WHERE (
-                ww.entity_type = 'creator'
-                AND ww.entity_key = cp.username
-              ) OR (
-                ww.entity_type = 'board'
-                AND (
-                  ww.entity_key LIKE cp.username || '/%'
-                  OR EXISTS (
-                    SELECT 1 FROM competitor_boards cb_ww
-                    WHERE cb_ww.competitor_id = cp.id
-                      AND ww.entity_key = LOWER(cb_ww.board_id)
-                  )
-                )
-              )
-            )
-          RETURNING cp.id, cp.username;
-        `;
-      }
-    }
+  return executeDeadCreatorStrikesOrPurgeTx(sql, {
+    scopedIds,
+    scopedWid,
+    includeUnsynced,
+    confirmedDead,
+    cleanDeadReason: 'inactive'
   });
-
-  return {
-    deleted_count: Array.isArray(deletedRows) ? deletedRows.length : 0,
-    deleted_ids: (Array.isArray(deletedRows) ? deletedRows : []).map((r) => Number(r.id)),
-    deleted_usernames: (Array.isArray(deletedRows) ? deletedRows : [])
-      .map((r) => normalizePinterestUsername(r.username) || String(r.username || '').replace(/^@+/, '').trim().toLowerCase())
-      .filter(Boolean),
-    unlinked_count: unlinkedIds.length,
-    unlinked_ids: unlinkedIds,
-    deleted_watchlist_count: 0,
-    protected_ids: protectedIds,
-    tombstoned_count: 0,
-    tombstoned_ids: []
-  };
 }
 
 /**

@@ -222,8 +222,8 @@ export async function runRoutesIdorAndRetirementsTests({ rulesShimRetired = fals
       await foreignApp.close();
     }
 
-    // Single-strike dead pruning: explicit user-watchlisted creators stay protected (stamped last_synced_at + profile_status);
-    // non-watchlisted dead creators unlink & reap immediately across quickPulseCreator & runFullSweepCreator
+    // 3-strike dead pruning: explicit user-watchlisted creators stay protected (stamped last_synced_at + profile_status);
+    // non-watchlisted Strike-3 dead creators unlink & reap across quickPulseCreator & runFullSweepCreator
     const makeDeadSql = ({ isWatchlisted = false } = {}) => createMockSql((q) => {
       if (/BOOL_OR\(wid\s*=|WITH creator_workspaces AS/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
       if (/FROM competitor_profiles cp[\s\S]*NOT EXISTS/i.test(q)) return [{ id: 88 }];
@@ -237,6 +237,8 @@ export async function runRoutesIdorAndRetirementsTests({ rulesShimRetired = fals
           total_boards: 0,
           follower_count: 0,
           is_watchlisted: isWatchlisted,
+          dead_strike_count: 2,
+          dead_strike_last_date: '2026-12-01',
           metadata: {}
         }];
       }
@@ -254,7 +256,7 @@ export async function runRoutesIdorAndRetirementsTests({ rulesShimRetired = fals
     assert.equal(protectedSql.calls.some((c) => /dead_strike_dates/i.test(c.sql)), false);
     assert.ok(protectedSql.calls.some((c) => /UPDATE competitor_profiles/i.test(c.sql) && /dead_shell_reason/i.test(c.sql) && /last_synced_at\s*=\s*NOW\(\)/i.test(c.sql)));
 
-    // Non-watchlisted dead creator unlinks & reaps immediately on single strike across quickPulseCreator & runFullSweepCreator
+    // Non-watchlisted dead creator unlinks & reaps on Strike 3 across quickPulseCreator & runFullSweepCreator
     const qpSql = makeDeadSql({ isWatchlisted: false });
     const qpRes = await quickPulseCreator(qpSql, 88, '', { disableGlobalCookieFallback: true, workspaceId: 2 });
     assert.equal(qpRes.pruned, true);

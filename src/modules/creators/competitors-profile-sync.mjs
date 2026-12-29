@@ -99,7 +99,7 @@ export async function trackCompetitor(
   if (fetchLive) {
     const fetchFn = typeof fetchUserOverride === 'function' ? fetchUserOverride : fetchUserResource;
     const res = await fetchFn(cleanUsername, '');
-    const classified = classifyFetchedCreatorProfile(res, cleanUsername);
+    const classified = classifyFetchedCreatorProfile(res, cleanUsername, { isExistingBusinessProfile: Boolean(existing?.id && String(existing.profile_status || '').trim().toLowerCase() !== 'personal') });
     if (classified.classification === 'not_found') {
       liveNotFound = true;
       liveHttpStatus = classified.httpStatus || 404;
@@ -254,7 +254,7 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
   const rawReach = Number(res.monthly_reach ?? res.total_audience ?? 0);
   const rawViews = Number(res.profile_views ?? res.monthly_views ?? 0);
 
-  const classified = classifyFetchedCreatorProfile(res, cleanUsername);
+  const classified = classifyFetchedCreatorProfile(res, cleanUsername, { isExistingBusinessProfile: Boolean(existingProfile?.id && String(existingProfile.profile_status || '').trim().toLowerCase() !== 'personal') });
   if (classified.classification === 'personal') {
     await upsertCreatorNonBusinessCacheBatch(sql, [classified]);
     if (existingProfile?.id) await markExistingCreatorPersonal(sql, existingProfile.id, { touchSynced: true });
