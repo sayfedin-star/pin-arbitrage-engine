@@ -328,7 +328,7 @@ async function proveMig018DeletePin17TableIsolationE2e(sql) {
     const [kwShared] = await tx`INSERT INTO public.tracked_keywords (keyword, canonical_keyword) VALUES (${`mig018 del sh ${sfx}`}, ${`mig018-del-sh-${sfx}`}) RETURNING id;`;
     const [kwSibWk] = await tx`INSERT INTO public.tracked_keywords (keyword, canonical_keyword) VALUES (${`mig018 del wk ${sfx}`}, ${`mig018-del-wk-${sfx}`}) RETURNING id;`;
     const [kwSibKpph] = await tx`INSERT INTO public.tracked_keywords (keyword, canonical_keyword) VALUES (${`mig018 del kpph ${sfx}`}, ${`mig018-del-kpph-${sfx}`}) RETURNING id;`;
-    const [nrSib] = await tx`INSERT INTO public.newborn_runs (workspace_id, run_type, status) VALUES (${wsSibling}, 'discovery', 'completed') RETURNING id;`;
+    const [nrSib] = await tx`INSERT INTO public.newborn_runs (workspace_id, run_type, status, shards_total, shards_completed) VALUES (${wsSibling}, 'discovery', 'completed', 1, 1) RETURNING id;`;
 
     const base = `99182${String(Date.now()).slice(-7)}`;
     const [pKsdh, pKe, pWk, pCdp, pKip, pKpph, pNrc, pKspp, pSole] = Array.from({ length: 9 }, (_, i) => `${base}${String(i).padStart(3, '0')}`);
