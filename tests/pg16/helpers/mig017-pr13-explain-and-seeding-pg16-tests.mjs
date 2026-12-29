@@ -171,16 +171,16 @@ async function proveMig017SplitIndexExplains(sql) {
              1::smallint, NOW() - INTERVAL '1 hour'
       FROM generate_series(0, 24) AS g;
     `;
-    // Background rows (1,500 total): 20 old wsExp (-26h) + 60 fresh wsExp + 600 older NULL-ws (-30h) + 820 fresh NULL-ws
+    // Background rows (1,500 total): 120 old wsExp (-26h) + 60 fresh wsExp + 600 older NULL-ws (-30h) + 720 fresh NULL-ws
     await tx`
       INSERT INTO public.phase1b_work_batches (run_key, mode, workspace_id, batch_no, priority_tier, pin_ids, status, completed_at, created_at)
       SELECT ${otherRun}, 'keyword_sweep',
-             CASE WHEN g < 80 THEN ${wsExp}::int ELSE NULL::int END,
+             CASE WHEN g < 180 THEN ${wsExp}::int ELSE NULL::int END,
              g, (1 + (g % 3))::smallint, ARRAY['900179400' || lpad(g::text, 4, '0')]::text[],
              CASE WHEN g < 1100 THEN 'completed' ELSE 'pending' END,
              CASE WHEN g < 1100 THEN NOW() - INTERVAL '1 hour' ELSE NULL::timestamptz END,
-             CASE WHEN g < 20 THEN NOW() - INTERVAL '26 hours'
-                  WHEN g >= 80 AND g < 680 THEN NOW() - INTERVAL '30 hours'
+             CASE WHEN g < 120 THEN NOW() - INTERVAL '26 hours'
+                  WHEN g >= 180 AND g < 780 THEN NOW() - INTERVAL '30 hours'
                   ELSE NOW() - INTERVAL '1 hour' END
       FROM generate_series(0, 1499) AS g;
     `;
@@ -252,12 +252,12 @@ async function proveMig017SplitIndexExplains(sql) {
       forbidSeqScanTables: ['phase1b_work_batches']
     });
 
-    // 4. idx_p1b_wb_workspace_created on scoped retention (0 Sort)
+    // 4. idx_p1b_wb_workspace_created on scoped retention (0 Sort, LIMIT 10 over 120 old wsExp rows)
     const wsRetCaptured = [];
     try {
       await runInSavepoint(tx, 'sp_cap_ws_ret', async (sp) => {
         const recSp = createExplainRecorder(sp, wsRetCaptured);
-        await deleteStalePhase1BWorkBatchesBatch(recSp, { workspaceId: wsExp, ttlHours: 24, lim: 50, dryRun: false });
+        await deleteStalePhase1BWorkBatchesBatch(recSp, { workspaceId: wsExp, ttlHours: 24, lim: 10, dryRun: false });
         throw ROLLBACK_SENTINEL;
       });
     } catch (err) { if (err !== ROLLBACK_SENTINEL) throw err; }
@@ -272,12 +272,12 @@ async function proveMig017SplitIndexExplains(sql) {
     });
     assert.equal(wsRetAn.nodeTypes.includes('Sort'), false, `Scoped retention must have 0 Sort nodes: [${wsRetAn.nodeTypes.join(', ')}]`);
 
-    // 5. idx_p1b_wb_created_at on global (workspace_id IS NULL) retention (0 Sort)
+    // 5. idx_p1b_wb_created_at on global (workspace_id IS NULL) retention (0 Sort, LIMIT 10 over 720 old rows)
     const glRetCaptured = [];
     try {
       await runInSavepoint(tx, 'sp_cap_gl_ret', async (sp) => {
         const recSp = createExplainRecorder(sp, glRetCaptured);
-        await deleteStalePhase1BWorkBatchesBatch(recSp, { workspaceId: null, ttlHours: 24, lim: 50, dryRun: false });
+        await deleteStalePhase1BWorkBatchesBatch(recSp, { workspaceId: null, ttlHours: 24, lim: 10, dryRun: false });
         throw ROLLBACK_SENTINEL;
       });
     } catch (err) { if (err !== ROLLBACK_SENTINEL) throw err; }
