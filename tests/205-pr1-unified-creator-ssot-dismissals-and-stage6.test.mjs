@@ -367,10 +367,10 @@ describe('205.4 Pillar C — Deadlock-Free Lock Ordering, Stage 6 Orphan Sweep &
     const delLockSql = createMockSql(() => []);
     await pruneDeadZeroOneCreators(delLockSql, { competitorIds: [50, 10], includeUnsynced: true, deadReason: 'inactive' });
     await pruneDeadZeroOneCreators(delLockSql, { includeUnsynced: true, deadReason: 'inactive' });
-    for (const c of delLockSql.calls) {
-      assert.match(c.sql, /ORDER BY (?:cp\.)?username ASC[\s\S]*FOR UPDATE/i, `Expected username ASC FOR UPDATE lock in: ${c.sql.slice(0, 120)}`);
-      assert.equal(/ORDER BY (?:cp\.)?id ASC/i.test(c.sql), false, 'Must never lock competitor_profiles by id ASC');
-    }
+    assert.equal(delLockSql.calls.length, 2);
+    assert.match(delLockSql.calls[0].sql, /ORDER BY (?:cp\.)?username ASC[\s\S]*FOR NO KEY UPDATE/i, 'Scoped strike/prune lock must use username ASC FOR NO KEY UPDATE');
+    assert.match(delLockSql.calls[1].sql, /ORDER BY (?:cp\.)?username ASC[\s\S]*FOR UPDATE/i, 'Unscoped Strike 3+ sweep must use username ASC FOR UPDATE');
+    for (const c of delLockSql.calls) assert.equal(/ORDER BY (?:cp\.)?id ASC/i.test(c.sql), false, 'Must never lock competitor_profiles by id ASC');
 
     // sweepOrphanedCreatorsBatch dryRun: 0 writes, limit+1 hasMore probe
     const drySweepSql = createMockSql(() => [{ id: 30 }, { id: 10 }, { id: 20 }]);

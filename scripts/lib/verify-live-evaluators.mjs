@@ -176,7 +176,7 @@ const RETIRED_SETTINGS_WIRE_KEYS = Object.freeze([
   'taxonomy_annotation_cooldown_days', 'taxonomy_unmapped_retry_days',
   'taxonomy_min_annotation_pins', 'empty_annotation_retry_enabled', 'empty_annotation_retry_days'
 ]);
-const RETIRED_PIN_GRAPH_WIRE_KEYS = Object.freeze(['match_mode', 'max_pages', 'seed_dedup_days']);
+const RETIRED_PIN_GRAPH_WIRE_KEYS = Object.freeze(['match_mode', 'max_pages', 'seed_dedup_days', 'auto_trigger_enabled']);
 const RETIRED_SETTINGS_ENVELOPE_KEYS = Object.freeze([
   'schedule', 'related_pins_status', 'valid_newborn_cadence_days',
   'guest_only_discovery', 'default_taxonomy_refresh_days'

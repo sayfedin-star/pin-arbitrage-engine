@@ -70,7 +70,7 @@ export function analyzeExplainPlan(planJson) {
     }
     if (typeof node['Index Name'] === 'string' && node['Index Name'].length > 0) indexNamesSet.add(node['Index Name']);
     if (typeof node['One-Time Filter'] === 'string' && node['One-Time Filter'].length > 0) hasOneTimeFilter = true;
-    if (node['Parent Relationship'] === 'SubPlan' || (typeof node['Subplan Name'] === 'string' && /^SubPlan\b/.test(node['Subplan Name']))) subPlanCount += 1;
+    if (node['Parent Relationship'] === 'SubPlan' || (typeof node['Subplan Name'] === 'string' && /^(?:SubPlan|InitPlan)\b/.test(node['Subplan Name']))) subPlanCount += 1;
     if (Array.isArray(node.Plans)) for (const child of node.Plans) visit(child);
   };
   visit(plan);
@@ -164,7 +164,7 @@ export function assertExplainPerfLock(result, opts = {}) {
       assert.equal(a.seqScanRelations.includes(tbl), false, `${label}: forbidden Seq Scan on "${tbl}" (seqScans=[${a.seqScanRelations.join(', ')}])`);
     }
   }
-  if (forbidSubPlans) assert.equal(a.subPlanCount, 0, `${label}: expected 0 SubPlan nodes, saw ${a.subPlanCount}`);
+  if (forbidSubPlans) assert.equal(a.subPlanCount, 0, `${label}: expected 0 SubPlan/InitPlan nodes, saw ${a.subPlanCount}`);
   if (forbidCteScans) assert.equal(a.cteScanCount, 0, `${label}: expected 0 CTE Scan nodes, saw ${a.cteScanCount}`);
   if (Number.isFinite(maxBaseMs)) {
     assert.ok(Number.isFinite(cpuScale) && cpuScale >= 1.0, `${label}: invalid cpuScale=${cpuScale}`);

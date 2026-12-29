@@ -263,13 +263,14 @@ export function invalidateWorkspaceCaches(
       const seenPrefixes = new Set();
       for (const s of expandedEdgeScopes) {
         for (const pfx of getEdgePrefixesForScope(s)) {
-          if (seenPrefixes.has(pfx)) continue;
-          seenPrefixes.add(pfx);
-          if (wid === null) deferredEdgeEntry.cache.invalidate?.(pfx);
-          else deferredEdgeEntry.cache.invalidateWorkspace?.(wid, pfx);
+          if (pfx) seenPrefixes.add(pfx);
         }
       }
-      evicted.push(deferredEdgeEntry.name);
+      if (seenPrefixes.size > 0) {
+        if (wid === null) deferredEdgeEntry.cache.invalidate?.(seenPrefixes);
+        else deferredEdgeEntry.cache.invalidateWorkspace?.(wid, seenPrefixes);
+        evicted.push(deferredEdgeEntry.name);
+      }
     }
   }
 

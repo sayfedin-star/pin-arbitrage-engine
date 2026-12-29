@@ -9,6 +9,7 @@
 
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { syncCompetitorProfile } from '../../src/modules/creators/competitors-crud.mjs';
+import { isNonActiveProfileSyncResult } from '../../src/modules/creators/competitors-profile-sync-helpers.mjs';
 import { syncFullCreatorCatalog } from '../../src/modules/creators/creator-harvest-and-archive.mjs';
 import { Semaphore } from '../../src/utils.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
@@ -85,8 +86,8 @@ export async function runPhase1BWatchlistFullSweep(
         const syncRes = await syncCompetitorProfileFn(targetSql, cleanUser, '', {
           pulseOnly: false
         });
-        if (syncRes?.pruned) {
-          console.log(`[*] [Phase 1B] Permanently pruned dead (${syncRes.monthly_reach}/${syncRes.profile_views}) creator ${creatorLabel}; skipping full sweep.`);
+        if (isNonActiveProfileSyncResult(syncRes) || syncRes?.reason === 'DEAD_ZERO_OR_ONE_CREATOR') {
+          console.log(`[*] [Phase 1B] Skipping full sweep for non-active creator ${creatorLabel} (reason=${syncRes?.reason || 'non_active'}).`);
           return;
         }
       } catch (pErr) {
@@ -226,11 +227,16 @@ export async function runModeACreatorSweep(
   }
 
   // PHASE 1B: Watchlisted Full Sweep (100% zero-cookie; incremental 7d + weekly boards)
+  const phase1aExcludedIds = new Set([
+    ...(phase1aRes?.deadIds || []),
+    ...(phase1aRes?.tombstonedIds || []),
+    ...(phase1aRes?.personalIds || [])
+  ]);
   const phase1bRes = await runPhase1BWatchlistFullSweepFn(dbSql, myAccounts, watchlistContext, {
     workspaceId: cfg.workspaceIdInput,
     maxPages: cfg.maxPages,
     personalBoardsOnly: cfg.personalBoardsOnly,
-    excludeIds: phase1aRes.deadIds,
+    excludeIds: phase1aExcludedIds,
     skipProfileCheck: true,
     deadlineMs,
     env,

@@ -48,6 +48,7 @@ export async function flushCreatorProfilesChunk(targetSql, sortedChunk) {
   const pinsExpr = () => targetSql`GREATEST(cp.total_pins, COALESCE(u.total_pins, 0))`;
   const boardsExpr = () => targetSql`GREATEST(cp.total_boards, COALESCE(u.total_boards, 0))`;
   const followingExpr = () => targetSql`GREATEST(cp.following_count, COALESCE(u.following_count, 0))`;
+  const positiveTelemetrySql = () => targetSql`((COALESCE(u.monthly_reach, 0) > 0 OR COALESCE(u.profile_views, 0) > 0) AND NOT (COALESCE(u.monthly_reach, 0) = 1 AND COALESCE(u.profile_views, 0) = 1))`;
   return targetSql`
     WITH incoming AS (
       SELECT *
@@ -81,8 +82,8 @@ export async function flushCreatorProfilesChunk(targetSql, sortedChunk) {
       following_count = ${followingExpr()},
       profile_status = u.profile_status,
       deleted_at = ${deletedAtExpr()},
-      dead_strike_count = 0,
-      dead_strike_last_date = NULL,
+      dead_strike_count = CASE WHEN ${positiveTelemetrySql()} THEN 0 ELSE cp.dead_strike_count END,
+      dead_strike_last_date = CASE WHEN ${positiveTelemetrySql()} THEN NULL ELSE cp.dead_strike_last_date END,
       last_pin_at = ${lastPinExpr()},
       metadata = ${metaExpr()},
       last_synced_at = NOW(), updated_at = NOW()
@@ -91,7 +92,7 @@ export async function flushCreatorProfilesChunk(targetSql, sortedChunk) {
     WHERE cp.id = l.id
       AND (
         cp.last_synced_at IS NULL OR cp.last_synced_at <= NOW() - INTERVAL '15 minutes'
-        OR cp.dead_strike_count > 0 OR cp.dead_strike_last_date IS NOT NULL
+        OR (${positiveTelemetrySql()} AND (cp.dead_strike_count > 0 OR cp.dead_strike_last_date IS NOT NULL))
         OR (
           COALESCE(NULLIF(u.display_name, ''), cp.display_name), COALESCE(NULLIF(u.avatar_url, ''), cp.avatar_url),
           COALESCE(NULLIF(u.bio, ''), cp.bio), COALESCE(NULLIF(u.website_url, ''), cp.website_url),

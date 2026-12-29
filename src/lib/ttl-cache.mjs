@@ -2,16 +2,11 @@
  * src/lib/ttl-cache.mjs — Bounded LRU + Multi-Scope Epoch-Vector Singleflight & SWR Cache.
  */
 
+import { captureCacheEpochVector, isEpochVectorStale } from './cache-epochs.mjs';
+import { EpochFenceBook } from './ttl-cache-epochs.mjs';
 import {
-  captureCacheEpochVector,
-  isEpochVectorStale
-} from './cache-epochs.mjs';
-import {
-  normalizeEpochScopeList,
-  extractWorkspaceIdFromKey,
-  verifyExternalEpochSpec,
-  syncStoredReadEpochs,
-  estimateApproxBytes
+  normalizeEpochScopeList, extractWorkspaceIdFromKey, verifyExternalEpochSpec,
+  syncStoredReadEpochs, estimateApproxBytes
 } from './ttl-cache-helpers.mjs';
 
 export class TtlSingleflightCache {
@@ -24,8 +19,6 @@ export class TtlSingleflightCache {
     this.maxBytes = Math.max(0, Number(maxBytes) || 0);
     this.defaultTtlMs = Math.max(1, Number(defaultTtlMs) || 60_000);
     this.defaultStaleMs = Math.max(0, Number(defaultSwrMs ?? defaultStaleMs) || 0);
-    this.maxPrefixEpochs = Math.max(1, Number(maxPrefixEpochs) || 512);
-    this.maxKeyEpochs = Math.max(1, Number(maxKeyEpochs) || 1024);
     this.nowFn = typeof nowFn === 'function' ? nowFn : Date.now;
     this.epochScopes = normalizeEpochScopeList(scopes ?? scope);
     this.scopeResolver = typeof scopeResolver === 'function' ? scopeResolver : null;
@@ -36,11 +29,7 @@ export class TtlSingleflightCache {
     this.inflightEpochs = new Map();
     this.swrInflight = new Map();
 
-    this.epoch = 0;
-    this.globalClearEpoch = 0;
-    this.minEvictedEpoch = 0;
-    this.prefixEpochs = new Map();
-    this.keyEpochs = new Map();
+    this._epochs = new EpochFenceBook({ maxPrefixEpochs, maxKeyEpochs });
   }
 
   bindEpochScope({ scope = null, scopes = null, scopeResolver = null } = {}) {
@@ -50,9 +39,7 @@ export class TtlSingleflightCache {
     return this;
   }
 
-  syncReadEpochs(workspaceId, scopes) {
-    syncStoredReadEpochs(this.store, workspaceId, scopes);
-  }
+  syncReadEpochs(workspaceId, scopes) { syncStoredReadEpochs(this.store, workspaceId, scopes); }
 
   _resolveEpochTarget(key, opts = {}) {
     const wid = extractWorkspaceIdFromKey(key, opts.workspaceId);
@@ -67,13 +54,10 @@ export class TtlSingleflightCache {
 
   _captureExternalEpochs(key, opts = {}) {
     const { workspaceId, scopes } = this._resolveEpochTarget(key, opts);
-    if (!scopes || scopes.length === 0) return null;
-    return captureCacheEpochVector(workspaceId, scopes);
+    return (!scopes || scopes.length === 0) ? null : captureCacheEpochVector(workspaceId, scopes);
   }
 
-  _isExternalEpochStale(captured) {
-    return isEpochVectorStale(captured);
-  }
+  _isExternalEpochStale(captured) { return isEpochVectorStale(captured); }
 
   // Captures a full pre-fetch local + multi-scope external epoch vector for `key`.
   captureEpochSnapshot(key, opts = {}) {
@@ -92,6 +76,13 @@ export class TtlSingleflightCache {
   _verifyExternalExpectedSpec(k, spec, opts) { return verifyExternalEpochSpec(this, k, spec, opts); }
 
   _normKey(key) { return String(key); }
+  get epoch() { return this._epochs.epoch; }
+  get globalClearEpoch() { return this._epochs.globalClearEpoch; }
+  get minEvictedEpoch() { return this._epochs.globalMinEvictedEpoch; }
+  get prefixEpochs() { return this._epochs.prefixEpochs; }
+  get keyEpochs() { return this._epochs.keyEpochs; }
+  get maxPrefixEpochs() { return this._epochs.maxPrefixEpochs; }
+  get maxKeyEpochs() { return this._epochs.maxKeyEpochs; }
   get size() { return this.store.size; }
   get currentBytes() { return this._currentBytes; }
   get oversizedRejections() { return this._oversizedRejections; }
@@ -107,56 +98,7 @@ export class TtlSingleflightCache {
     return true;
   }
 
-  _matchesPrefix(key, pfx) {
-    if (key.startsWith(pfx)) return true;
-    if (!pfx.startsWith('ws:')) {
-      const stripped = key.replace(/^ws:\d+:/, '');
-      if (stripped !== key && stripped.startsWith(pfx)) return true;
-    }
-    return false;
-  }
-
-  isWriteValid(key, startEpoch) {
-    const k = this._normKey(key);
-    if (this.globalClearEpoch > startEpoch) return false;
-    if (this.minEvictedEpoch > startEpoch) return false;
-    const keyEp = this.keyEpochs.get(k);
-    if (keyEp !== undefined) {
-      this.keyEpochs.delete(k);
-      this.keyEpochs.set(k, keyEp);
-      if (keyEp > startEpoch) return false;
-    }
-    let matchedPrefix = null;
-    let matchedPrefixEpoch = 0;
-    let invalidated = false;
-    for (const [pfx, ep] of this.prefixEpochs.entries()) {
-      if (this._matchesPrefix(k, pfx)) {
-        matchedPrefix = pfx;
-        matchedPrefixEpoch = ep;
-        if (ep > startEpoch) { invalidated = true; break; }
-      }
-    }
-    if (matchedPrefix !== null) {
-      this.prefixEpochs.delete(matchedPrefix);
-      this.prefixEpochs.set(matchedPrefix, matchedPrefixEpoch);
-    }
-    return !invalidated;
-  }
-
-  _pruneEpochMap(map, limit) {
-    while (map.size > limit) {
-      const oldest = map.keys().next().value;
-      if (oldest === undefined) break;
-      const evictedEpoch = map.get(oldest) || 0;
-      if (evictedEpoch > this.minEvictedEpoch) this.minEvictedEpoch = evictedEpoch;
-      map.delete(oldest);
-    }
-  }
-
-  _pruneEpochMapsIfNeeded() {
-    this._pruneEpochMap(this.prefixEpochs, this.maxPrefixEpochs);
-    this._pruneEpochMap(this.keyEpochs, this.maxKeyEpochs);
-  }
+  isWriteValid(key, startEpoch) { return this._epochs.isWriteValid(this._normKey(key), startEpoch); }
 
   has(key, now = this.nowFn()) {
     const k = this._normKey(key);
@@ -233,10 +175,7 @@ export class TtlSingleflightCache {
 
   delete(key) {
     const k = this._normKey(key);
-    const nextEpoch = ++this.epoch;
-    this.keyEpochs.delete(k);
-    this.keyEpochs.set(k, nextEpoch);
-    this._pruneEpochMapsIfNeeded();
+    this._epochs.recordKeyInvalidation(k);
     this.inflight.delete(k);
     this.inflightEpochs.delete(k);
     this.swrInflight.delete(k);
@@ -268,29 +207,16 @@ export class TtlSingleflightCache {
     const rawList = isMulti ? Array.from(prefix) : [prefix];
     if (isMulti && rawList.length === 0) return;
     if (rawList.some((p) => !p)) {
-      this.globalClearEpoch = ++this.epoch; this.minEvictedEpoch = 0;
-      this.prefixEpochs.clear(); this.keyEpochs.clear(); this.store.clear(); this._currentBytes = 0;
+      this._epochs.recordGlobalClear();
+      this.store.clear(); this._currentBytes = 0;
       this.inflight.clear(); this.inflightEpochs.clear(); this.swrInflight.clear();
       return;
     }
     const pfxs = Array.from(new Set(rawList.map(String)));
-    const nextEpoch = ++this.epoch;
-    for (const pfx of pfxs) { this.prefixEpochs.delete(pfx); this.prefixEpochs.set(pfx, nextEpoch); }
-    this._pruneEpochMapsIfNeeded();
-    const matchesAny = (k) => {
-      let stripped = null;
-      for (const pfx of pfxs) {
-        if (k.startsWith(pfx)) return true;
-        if (!pfx.startsWith('ws:')) {
-          if (stripped === null) stripped = k.replace(/^ws:\d+:/, '');
-          if (stripped !== k && stripped.startsWith(pfx)) return true;
-        }
-      }
-      return false;
-    };
-    for (const k of this.store.keys()) { if (matchesAny(k)) this._deleteStoredEntry(k); }
-    for (const k of this.inflight.keys()) { if (matchesAny(k)) { this.inflight.delete(k); this.inflightEpochs.delete(k); } }
-    for (const k of this.swrInflight.keys()) { if (matchesAny(k)) this.swrInflight.delete(k); }
+    this._epochs.recordPrefixInvalidations(pfxs);
+    for (const k of this.store.keys()) { if (this._epochs.matchesAnyPrefix(k, pfxs)) this._deleteStoredEntry(k); }
+    for (const k of this.inflight.keys()) { if (this._epochs.matchesAnyPrefix(k, pfxs)) { this.inflight.delete(k); this.inflightEpochs.delete(k); } }
+    for (const k of this.swrInflight.keys()) { if (this._epochs.matchesAnyPrefix(k, pfxs)) this.swrInflight.delete(k); }
   }
 
   async _runWithOptionalTimeout(key, fetcher, timeoutMs) {
@@ -375,10 +301,7 @@ export class TtlSingleflightCache {
     }
 
     if (forceRefresh) {
-      this.epoch += 1;
-      this.keyEpochs.delete(k);
-      this.keyEpochs.set(k, this.epoch);
-      this._pruneEpochMapsIfNeeded();
+      this._epochs.recordKeyInvalidation(k);
       this.inflight.delete(k);
       this.inflightEpochs.delete(k);
       this.swrInflight.delete(k);
@@ -407,10 +330,6 @@ export class TtlSingleflightCache {
     return { value: freshValue, cached: false, stale: false };
   }
 
-  async getOrFetch(key, fetcher, options = {}) {
-    const { value } = await this.getOrFetchWithMeta(key, fetcher, options);
-    return value;
-  }
-
+  async getOrFetch(key, fetcher, options = {}) { return (await this.getOrFetchWithMeta(key, fetcher, options)).value; }
   async getOrLoad(key, loader, options = {}) { return await this.getOrFetch(key, loader, options); }
 }

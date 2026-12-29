@@ -32,6 +32,7 @@ import {
 } from './creator-profile-metrics-queries.mjs';
 import {
   classifyFetchedCreatorProfile,
+  isExistingBusinessProfileRow,
   upsertCreatorNonBusinessCacheBatch
 } from '../../src/modules/workspaces/creator-metrics-due-sql.mjs';
 import { flushCreatorProfilesChunk } from './creator-velocity-context.mjs';
@@ -194,11 +195,19 @@ export async function runPhase1ABatchPulse(
         }
         return;
       }
-      // Pre-flush Personal Account gate (1:1 with creator-profile-metrics.mjs): personal churns, never flushes.
-      const classified = classifyFetchedCreatorProfile(res, cleanUser, { isExistingBusinessProfile: true });
+      // Pre-flush Personal Account & Dead-Shell gate (1:1 with creator-profile-metrics.mjs).
+      const isExistingBiz = isExistingBusinessProfileRow(acc);
+      const classified = classifyFetchedCreatorProfile(res, cleanUser, { isExistingBusinessProfile: isExistingBiz });
       if (classified.classification === 'personal') {
         personalIds.add(Number(acc.id));
         personalCacheEntries.push(classified);
+        return;
+      }
+      if (classified.classification === 'dead_shell') {
+        if (isExistingBiz) {
+          deadEntries.push({ id: Number(acc.id), username: cleanUser, deadReason: 'inactive' });
+          deadIds.add(Number(acc.id));
+        }
         return;
       }
       const hist = historyMap.get(Number(acc.id)) || {};

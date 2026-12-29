@@ -223,28 +223,76 @@ export async function runRoutesIdorAndRetirementsTests({ rulesShimRetired = fals
     }
 
     // 3-strike dead pruning: explicit user-watchlisted creators stay protected (stamped last_synced_at + profile_status);
-    // non-watchlisted Strike-3 dead creators unlink & reap across quickPulseCreator & runFullSweepCreator
-    const makeDeadSql = ({ isWatchlisted = false } = {}) => createMockSql((q) => {
+    // Strike 1 & 2 short-circuit cleanly with 0 board/catalog crawls; Strike 3 unlinks & reaps across quickPulseCreator & runFullSweepCreator
+    const makeDeadSql = ({ isWatchlisted = false, strikeCount = 2, lastDate = '2026-12-01', reach = 0, views = 0 } = {}) => createMockSql((q) => {
       if (/BOOL_OR\(wid\s*=|WITH creator_workspaces AS/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
       if (/FROM competitor_profiles cp[\s\S]*NOT EXISTS/i.test(q)) return [{ id: 88 }];
       if (/FROM competitor_profiles/i.test(q)) {
         return [{
           id: 88,
           username: 'dead_shared',
-          monthly_reach: 0,
-          profile_views: 0,
-          total_pins: 0,
-          total_boards: 0,
-          follower_count: 0,
+          monthly_reach: reach,
+          profile_views: views,
+          total_pins: 120,
+          total_boards: 6,
+          follower_count: 500,
+          profile_status: 'active',
           is_watchlisted: isWatchlisted,
-          dead_strike_count: 2,
-          dead_strike_last_date: '2026-12-01',
+          dead_strike_count: strikeCount,
+          dead_strike_last_date: lastDate,
           metadata: {}
         }];
       }
       if (/FROM keyword_folders/i.test(q)) return [{ id: 5, name: 'F5', workspace_id: 2, metadata: {} }];
       return [];
     });
+
+    // Strike 1 & Strike 2 short-circuit BEFORE board sync or full catalog crawl and emit strike_recorded=true with monthly_reach=0
+    for (const sc of [0, 1]) {
+      let boardsSynced = 0;
+      const sSql = makeDeadSql({ isWatchlisted: false, strikeCount: sc, lastDate: sc === 0 ? null : '2026-12-01', reach: 77777, views: 188888 });
+      const sQp = await quickPulseCreator(sSql, 88, '', { workspaceId: 2, syncCompetitorBoardsFn: async () => { boardsSynced++; } });
+      assert.deepEqual([sQp.pruned, sQp.deleted, sQp.strike_recorded, sQp.monthly_reach, sQp.profile_views, boardsSynced], [false, false, true, 0, 0, 0]);
+      assert.equal(sSql.calls.some((c) => /DELETE FROM competitor_profiles/i.test(c.sql)), false);
+    }
+    const fetchesBeforeFs1 = outboundFetches;
+    const fs1Sql = makeDeadSql({ isWatchlisted: false, strikeCount: 0, lastDate: null, reach: 65000, views: 120000 });
+    const fs1Res = await runFullSweepCreator(fs1Sql, 88, { workspaceId: 2 });
+    assert.deepEqual([fs1Res.mode, fs1Res.pruned, fs1Res.strike_recorded, fs1Res.monthly_reach, outboundFetches - fetchesBeforeFs1], ['full-sweep', false, true, 0, 1]);
+
+    // Direct HTTP POST /api/creators/dispatch-crawl (pulse_only) on Strike 1 returns strike_recorded:true & monthly_reach:0 (never stale stored reach)
+    const directStrikeSql = createMockSql((q) => {
+      if (q.includes('FROM workspaces w')) return [{ id: 1, name: 'Default', slug: 'default', is_default: true, campaign_count: 1 }];
+      if (/WITH target AS/i.test(q) && /FROM competitor_profiles/i.test(q)) return [{ id: 88, username: 'dead_shared', owned: true, other_workspace_count: 0, has_full_sweep: true }];
+      if (/FROM competitor_profiles cp/i.test(q) && /AS is_watchlisted/i.test(q)) return [{ id: 88, username: 'dead_shared', is_watchlisted: false, dead_strike_count: 0, dead_strike_last_date: null }];
+      if (/FROM competitor_profiles/i.test(q)) return [{ id: 88, username: 'dead_shared', profile_status: 'active', monthly_reach: 77777, profile_views: 188888, metadata: {} }];
+      return [];
+    });
+    const directApp = await createPooledTestApp({ sql: directStrikeSql, env: { PAE_FLEET_DISPATCH_COOLDOWN_MS: '0' } });
+    try {
+      const dirRes = await directApp.inject({
+        method: 'POST', url: '/api/creators/dispatch-crawl',
+        headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1', 'content-type': 'application/json' },
+        payload: { id: 88, crawl_mode: 'metrics_only', execution_mode: 'direct' }
+      });
+      assert.deepEqual([dirRes.statusCode, dirRes.json().strike_recorded, dirRes.json().monthly_reach, dirRes.json().profile_views], [200, true, 0, 0]);
+    } finally {
+      await directApp.close();
+    }
+
+    // 404 tombstone & personal churn also short-circuit quickPulseCreator with 0 board calls
+    let nonActiveBoards = 0;
+    const tombQp = await quickPulseCreator(makeDeadSql(), 88, '', {
+      workspaceId: 2,
+      syncCompetitorProfileFn: async () => ({ tombstoned: true, is_removed_404: true, profile_status: 'removed_404', http_status: 404, reason: 'REMOVED_404_TOMBSTONE' }),
+      syncCompetitorBoardsFn: async () => { nonActiveBoards++; }
+    });
+    const persQp = await quickPulseCreator(makeDeadSql(), 88, '', {
+      workspaceId: 2,
+      syncCompetitorProfileFn: async () => ({ is_personal_account: true, profile_status: 'personal', reason: 'PERSONAL_ACCOUNT_NOT_ELIGIBLE' }),
+      syncCompetitorBoardsFn: async () => { nonActiveBoards++; }
+    });
+    assert.deepEqual([tombQp.tombstoned, tombQp.is_removed_404, persQp.is_personal_account, nonActiveBoards], [true, true, true, 0]);
 
     // Explicit watchlisted creator stays protected (stamped last_synced_at + profile_status, zero deletes, zero dead_strike_dates)
     const protectedSql = makeDeadSql({ isWatchlisted: true });

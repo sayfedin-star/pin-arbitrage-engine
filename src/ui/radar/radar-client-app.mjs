@@ -50,6 +50,8 @@ export function getRadarClientAppScript() {
           expandedCampaigns: {},
           isLoading: false,
           isPulseDegraded: false,
+          isPulseTruncated: false,
+          pulseTruncationSummary: '',
           errors: { pulse: '' },
           _generalError: '',
           get errorMessage() {
@@ -217,6 +219,8 @@ export function getRadarClientAppScript() {
             var req = pulseGate.next();
             this.isLoading = true;
             this.isPulseDegraded = false;
+            this.isPulseTruncated = false;
+            this.pulseTruncationSummary = '';
             this.errors.pulse = '';
             try {
               var win = this.timeframe === '3d' ? '3d' : '24h';
@@ -270,6 +274,34 @@ export function getRadarClientAppScript() {
               }
               var fallbackGainSum = gainCovered > 0 ? gainSum : null;
               var kpis = data.kpis || {};
+              var trunc = (data && data.truncation && typeof data.truncation === 'object') ? data.truncation : null;
+              if (trunc && trunc.is_truncated === true) {
+                var truncParts = [];
+                var bTot = toFiniteNum(trunc.breakout_pins_total, 0);
+                var bRet = toFiniteNum(trunc.breakout_pins_returned, bTot);
+                var fTot = toFiniteNum(trunc.fresh_rocket_pins_total, 0);
+                var fRet = toFiniteNum(trunc.fresh_rocket_pins_returned, fTot);
+                var vTot = toFiniteNum(trunc.vault_surge_pins_total, 0);
+                var vRet = toFiniteNum(trunc.vault_surge_pins_returned, vTot);
+                if (bRet < bTot) truncParts.push('Breakouts ' + this.fmtNum(bRet) + '/' + this.fmtNum(bTot));
+                if (fRet < fTot) truncParts.push('Fresh Rockets ' + this.fmtNum(fRet) + '/' + this.fmtNum(fTot));
+                if (vRet < vTot) truncParts.push('Vault Surges ' + this.fmtNum(vRet) + '/' + this.fmtNum(vTot));
+                var activeSlots = toFiniteNum(kpis.total_active_serp_slots, 0);
+                if (activeSlots > 2500) {
+                  truncParts.push('active SERP slots capped at 2,500 of ' + this.fmtNum(activeSlots));
+                }
+                if (truncParts.length > 0) {
+                  this.pulseTruncationSummary = 'Showing trimmed pulse feed (' + truncParts.join(' · ') + ') to stay within the response size limit.';
+                } else if (trunc.stripped_verbose_fields === true) {
+                  this.pulseTruncationSummary = 'Compact pin details shown to stay within the response size limit.';
+                } else {
+                  this.pulseTruncationSummary = 'Pulse feed response was capped to stay within the response size limit.';
+                }
+                this.isPulseTruncated = true;
+              } else {
+                this.isPulseTruncated = false;
+                this.pulseTruncationSummary = '';
+              }
               this.pulseSummary = {
                 total_pins: firstFiniteNum([
                   kpis.total_active_serp_pins,

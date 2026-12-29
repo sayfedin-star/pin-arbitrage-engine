@@ -238,7 +238,7 @@ describe('PR #29 — Campaign Taxonomy Parity, Newborn Metadata Hygiene & Post-M
     // 1. Mock/empty probe returning [] -> 0 UPDATE/DDL queries
     const emptySql = createMockSql(() => []);
     const emptyOut = await runPostMigrationDataHygiene(emptySql);
-    assert.deepEqual(emptyOut, { strippedWnpRows: 0, dirtiedFolders: 0, droppedDeadIndexes: [] });
+    assert.deepEqual(emptyOut, { strippedWnpRows: 0, dirtiedFolders: 0, droppedDeadIndexes: [], createdIndexes: [] });
     assert.equal(emptySql.calls.length, 1, 'Should issue only the single to_regclass probe on missing tables');
 
     // 2. Live V6 tables + 7 dead/obsolete mod20 indexes present -> strips wnp keys, bumps synced folder_summary_stats & drops only dead/obsolete mod20 indexes
@@ -272,7 +272,8 @@ describe('PR #29 — Campaign Taxonomy Parity, Newborn Metadata Hygiene & Post-M
         'public.idx_ctp_active_mod20',
         'public.idx_wnp_active_mod20',
         'public.idx_ww_pin_active_mod20'
-      ]
+      ],
+      createdIndexes: []
     });
     const wnpUpdate = liveSql.calls.find((c) => /UPDATE public\.workspace_newborn_pins/i.test(c.sql));
     const fssUpdate = liveSql.calls.find((c) => /UPDATE public\.folder_summary_stats/i.test(c.sql));
@@ -301,7 +302,7 @@ describe('PR #29 — Campaign Taxonomy Parity, Newborn Metadata Hygiene & Post-M
       return [];
     });
     const repeatOut = await runPostMigrationDataHygiene(repeatSql);
-    assert.deepEqual(repeatOut, { strippedWnpRows: 0, dirtiedFolders: 0, droppedDeadIndexes: [] });
+    assert.deepEqual(repeatOut, { strippedWnpRows: 0, dirtiedFolders: 0, droppedDeadIndexes: [], createdIndexes: [] });
     assert.equal(repeatSql.calls.some((c) => /DROP INDEX/i.test(c.sql)), false);
   });
 });

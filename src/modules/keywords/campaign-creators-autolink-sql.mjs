@@ -305,6 +305,7 @@ export async function linkSpecificCreatorsToEligibleFoldersSql(sql, activeRows =
         FROM trends_cache tc_nb
         WHERE tc_nb.cache_kind = ${CREATOR_NON_BUSINESS_CACHE_KIND}
           AND tc_nb.country = ${CREATOR_NON_BUSINESS_CACHE_COUNTRY}
+          AND tc_nb.filter_key = ANY(${cleanUsernames}::text[])
           AND tc_nb.expires_at > NOW()
       ),
       eligible_incoming AS MATERIALIZED (

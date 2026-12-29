@@ -374,8 +374,8 @@ export async function runPg16Gate11InvariantsAndColdBenchTests(sql) {
       });
       if (win === '3d') {
         assert.ok(
-          radarExplain.analysis.indexNames.includes('idx_pdm_pin_date_desc_cov') || radarExplain.analysis.indexNames.includes('pins_daily_metrics_pkey'),
-          `gate11c.breakoutRadar500(3d): expected idx_pdm_pin_date_desc_cov or pins_daily_metrics_pkey, saw [${radarExplain.analysis.indexNames.join(', ')}]`
+          radarExplain.analysis.indexNames.includes('pins_daily_metrics_pkey'),
+          `gate11c.breakoutRadar500(3d): expected pins_daily_metrics_pkey, saw [${radarExplain.analysis.indexNames.join(', ')}]`
         );
       }
       assert.equal(

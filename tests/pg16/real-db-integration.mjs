@@ -368,7 +368,7 @@ describe('PG16 Real-Database Integration (001..014 Canonical Schema & Behavioral
     await runMig017Pr13Phase1BWorkBatchesPg16Tests(sql, DATABASE_URL);
   });
 
-  it('proves PR-14 Migration 018 schema/HOT/autovacuum/replay locks, covering/partial index & 0-SubPlan autolink EXPLAINs, 3-strike dead-creator pruning & recovery reset, and 17-table pin delete isolation', async () => {
+  it('proves PR-14 Migration 018 zero-lock-stacking schema/100% HOT PDM+strike/autovacuum/replay locks, idx_wk_top_pin_ws/ksdh/nrc/autolink EXPLAINs, 3-strike dead-creator pruning & recovery reset, and 15-table pin delete isolation', async () => {
     await runMig018Pr14StorageStrikesAndAutolinkPg16Tests(sql);
   });
 });

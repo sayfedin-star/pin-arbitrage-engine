@@ -324,16 +324,19 @@ describe('190.4 Pillar 6 — Gap B1 Tombstone Preservation on Shared & Sole-Owne
     });
     const soleRes = await deletePinAtomicallyInWorkspace(soleSql, pinId, 1);
     assert.equal(soleRes.isSoleOwner, true);
+    assert.ok(soleSql.calls.some((c) => /UPDATE workspace_keywords SET top_pin_id = NULL,\s*top_pin_title = NULL,\s*top_pin_image = NULL,\s*updated_at = NOW\(\)/i.test(c.sql)));
     assert.ok(soleSql.calls.some((c) => /DELETE FROM universal_master_pins WHERE pin_id =/i.test(c.sql)));
+    assert.ok(soleSql.calls.some((c) => /UPDATE keyword_popular_pins_history SET resolved_pin_id = NULL WHERE resolved_pin_id =/i.test(c.sql)));
     assert.ok(soleSql.calls.some((c) => /DELETE FROM candidate_graph_nodes WHERE candidate_pin_id =/i.test(c.sql)));
     assert.ok(soleSql.calls.some((c) => /DELETE FROM cluster_seeds WHERE pin_id =/i.test(c.sql)));
+    assert.equal(soleSql.calls.some((c) => /DELETE FROM keyword_serp_daily_history[\s\S]*ANY\(ARRAY/i.test(c.sql)), false, 'Sole-owner pin delete must omit dead 4th cross-WS keyword_serp_daily_history DELETE');
     assert.equal(soleSql.calls.some((c) => /DELETE FROM pins_daily_metrics\b/i.test(c.sql)), false, 'Sole-owner pin delete must rely on ON DELETE CASCADE (0 post-CASCADE pins_daily_metrics DELETE)');
     assert.equal(soleSql.calls.some((c) => /DELETE FROM competitor_board_pins\b/i.test(c.sql)), false, 'Sole-owner pin delete must rely on ON DELETE CASCADE (0 post-CASCADE competitor_board_pins DELETE)');
     assert.equal(soleSql.calls.some((c) => /DELETE FROM keyword_serp_positions WHERE pin_id =/i.test(c.sql)), false, 'Sole-owner pin delete must rely on ON DELETE CASCADE (0 post-CASCADE unscoped keyword_serp_positions DELETE)');
     assert.equal(soleSql.calls.some((c) => /DELETE\s+FROM\s+(?:public\.)?keyword_ignored_pins\b/i.test(c.sql)), false, 'Sole-owner pin delete must preserve keyword_ignored_pins tombstones');
     assert.equal(soleSql.calls.some((c) => /DELETE\s+FROM\s+(?:public\.)?campaign_dismissed_pins\b/i.test(c.sql)), false, 'Sole-owner pin delete must preserve campaign_dismissed_pins tombstones');
 
-    // C. HTTP DELETE /api/pins/:pin_id end-to-end sole-owner purge preserves tombstones
+    // C. HTTP DELETE /api/pins/:pin_id end-to-end sole-owner purge is tenant-blind and preserves tombstones
     const httpSoleSql = createMockSql((q) => {
       if (/FROM workspaces/i.test(q)) return TWO_WORKSPACES_FIXTURE;
       if (/WITH caller_links AS/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
@@ -347,7 +350,11 @@ describe('190.4 Pillar 6 — Gap B1 Tombstone Preservation on Shared & Sole-Owne
         headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1' }
       });
       assert.equal(delRes.statusCode, 200);
-      assert.equal(delRes.json().purged, true);
+      const delBody = delRes.json();
+      assert.deepEqual([delBody.deleted, 'purged' in delBody, 'unlinked_only' in delBody], [true, false, false]);
+      assert.ok(httpSoleSql.calls.some((c) => /DELETE FROM universal_master_pins WHERE pin_id =/i.test(c.sql)));
+      assert.ok(httpSoleSql.calls.some((c) => /top_pin_title = NULL,\s*top_pin_image = NULL/i.test(c.sql)));
+      assert.ok(httpSoleSql.calls.some((c) => /UPDATE keyword_popular_pins_history SET resolved_pin_id = NULL/i.test(c.sql)));
       assert.equal(httpSoleSql.calls.some((c) => /DELETE\s+FROM\s+(?:public\.)?(?:keyword_ignored_pins|campaign_dismissed_pins)\b/i.test(c.sql)), false);
     } finally {
       await app.close();

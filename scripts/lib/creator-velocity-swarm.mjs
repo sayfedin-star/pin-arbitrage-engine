@@ -7,6 +7,7 @@
 
 import fs from 'node:fs';
 import { syncCompetitorProfile } from '../../src/modules/creators/competitors-crud.mjs';
+import { isNonActiveProfileSyncResult } from '../../src/modules/creators/competitors-profile-sync-helpers.mjs';
 import {
   syncCompetitorBoards,
   syncCompetitorBoardPins
@@ -137,18 +138,20 @@ export async function runSingleAccountSwarm(
           pulseOnly: isPulseOnly,
           ...(workspaceIdInput ? { workspaceId: workspaceIdInput } : {})
         });
-        if (syncRes?.pruned) {
+        if (isNonActiveProfileSyncResult(syncRes) || syncRes?.reason === 'DEAD_ZERO_OR_ONE_CREATOR') {
           wasPruned = true;
-          if (syncRes.unlinked_only || syncRes.deleted === false) {
-            boardsReadyAnnounced = true;
+          boardsReadyAnnounced = true;
+          const isDeleted = Boolean(syncRes?.pruned && syncRes?.deleted !== false && !syncRes?.unlinked_only);
+          if (!isDeleted) {
+            const barrierStatus = syncRes?.unlinked_only ? 'unlinked' : 'non_active';
             await withDbRetry(
-              () => updateCreatorPhase1Metadata(targetSql, targetId, 'unlinked', runToken),
+              () => updateCreatorPhase1Metadata(targetSql, targetId, barrierStatus, runToken),
               { maxRetries: 2, baseDelayMs: 300, maxDelayMs: 1200 }
             ).catch((uErr) => {
               if (isFatalPgSqlError(uErr)) throw uErr;
-              console.warn('[Phase 1] Failed to announce unlinked terminal barrier status:', redactSecrets(uErr?.message || String(uErr)));
+              console.warn(`[Phase 1] Failed to announce ${barrierStatus} terminal barrier status:`, redactSecrets(uErr?.message || String(uErr)));
             });
-            console.log(`[*] [Phase 1: Worker 0] Unlinked dead (${syncRes.monthly_reach}/${syncRes.profile_views}) creator ${creatorLabel} for workspace ${resolvedWid ?? workspaceIdInput ?? 'unknown'}; stamped terminal 'unlinked' barrier (token: ${runToken}).`);
+            console.log(`[*] [Phase 1: Worker 0] Non-active creator ${creatorLabel} (reason=${syncRes?.reason || barrierStatus}); stamped terminal '${barrierStatus}' barrier (token: ${runToken}).`);
             return;
           }
           console.log(`[*] [Phase 1: Worker 0] Permanently pruned dead (${syncRes.monthly_reach}/${syncRes.profile_views}) creator ${creatorLabel}.`);
@@ -223,8 +226,8 @@ export async function runSingleAccountSwarm(
         console.log('[Phase 1] Profile no longer exists (pruned as dead 0/0 or 1/1). Exiting cleanly.');
         return;
       }
-      if (prof.status === 'unlinked' || prof.status === 'pruned') {
-        console.log(`[Phase 1] Creator ${prof.status} for this workspace (dead 0/0 or 1/1). Exiting cleanly without Phase 1B/2.`);
+      if (prof.status === 'unlinked' || prof.status === 'pruned' || prof.status === 'non_active') {
+        console.log(`[Phase 1] Creator ${prof.status} for this workspace (non-active). Exiting cleanly without Phase 1B/2.`);
         return;
       }
       if (prof.status === 'boards_ready' || prof.status === 'phase1_done') {

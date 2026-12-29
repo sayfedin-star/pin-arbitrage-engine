@@ -9,9 +9,10 @@
  * explicit `allowRegclassCheck` entries, and `DROP INDEX [CONCURRENTLY] IF EXISTS` / `has_idx_*`
  * hygiene drops strictly inside `scripts/lib/migrate-data-hygiene.mjs` for `kind === 'index'`).
  *
- * Enforces all 58 retired symbols (10 V6-001 tables + 15 PR-08 V6-014 dropped table/columns
+ * Enforces all 61 retired symbols (10 V6-001 tables + 15 PR-08 V6-014 dropped table/columns
  * + 7 PR-12 retired V6-018 table/column & Stage-7 cutoff symbols
- * + 26 PR-13 V6-017 dropped Phase-1B mod20 indexes & legacy Pidgets/mod20 symbols),
+ * + 26 PR-13 V6-017 dropped Phase-1B mod20 indexes & legacy Pidgets/mod20 symbols
+ * + 3 PR-14 retired Pulse `payload_budget` & eliminated HOT-hostile Mig-018 indexes),
  * applying lexical per-scope Acorn AST SQL-context tracking (`sql`/`tx`/`db`/`.noRetry`/`sp`/
  * `reservedConn`, `buildSqlOrFrag`, `execComposedSql`, `sqlFrag`, `fragSqlAdapter`, `shardModSql`,
  * `makeRawSqlFragment`, `.unsafe`, and `postgres.js` dynamic identifier calls) to colliding
@@ -92,7 +93,11 @@ const RETIRED_SYMBOL_REGISTRY = Object.freeze([
   Object.freeze({ symbol: 'shard_salt', kind: 'symbol', retiredIn: 'PR-13', allowRegclassCheck: false, sqlContextOnly: false }),
   Object.freeze({ symbol: 'shardSalt', kind: 'symbol', retiredIn: 'PR-13', allowRegclassCheck: false, sqlContextOnly: false }),
   Object.freeze({ symbol: 'pidgetsCooldownRecovery', kind: 'symbol', retiredIn: 'PR-13', allowRegclassCheck: false, sqlContextOnly: false }),
-  Object.freeze({ symbol: 'pidgetsCooldownState', kind: 'symbol', retiredIn: 'PR-13', allowRegclassCheck: false, sqlContextOnly: false })
+  Object.freeze({ symbol: 'pidgetsCooldownState', kind: 'symbol', retiredIn: 'PR-13', allowRegclassCheck: false, sqlContextOnly: false }),
+  // PR-14 retired Pulse payload_budget & eliminated HOT-hostile Migration 018 indexes
+  Object.freeze({ symbol: 'payload_budget', kind: 'symbol', retiredIn: 'PR-14', allowRegclassCheck: false, sqlContextOnly: false }),
+  Object.freeze({ symbol: 'idx_pdm_pin_date_desc_cov', kind: 'index', retiredIn: 'PR-14', allowRegclassCheck: true, sqlContextOnly: false }),
+  Object.freeze({ symbol: 'idx_ksp_ws_active_pin', kind: 'index', retiredIn: 'PR-14', allowRegclassCheck: true, sqlContextOnly: false })
 ]);
 
 const MIGRATE_DATA_HYGIENE_REL = 'scripts/lib/migrate-data-hygiene.mjs';

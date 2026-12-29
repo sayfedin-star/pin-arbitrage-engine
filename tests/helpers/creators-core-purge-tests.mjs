@@ -78,7 +78,7 @@ export async function runDeadCreatorPurgeTests() {
   assert.equal(tombRes.removed_404, true);
   assert.equal(tombSql.calls.some((c) => /^\s*DELETE\b/i.test(c.sql)), false, 'Confirmed 404/410 must NEVER execute DELETE statements');
 
-  // 2. Unscoped sweep (creator-fleet table-wide pass): only reaps dead_strike_count >= 3, protects newly UI-added creators via last_synced_at IS NOT NULL and excludes removed_404 tombstones
+  // 2. Unscoped sweep (creator-fleet table-wide pass): only reaps dead_strike_count >= 3 non-watchlisted dead-metric non-personal rows with 0 UPDATEs
   const unscopedSql = makePruneSql({ strikeCount: 3 });
   const unscopedRes = await pruneDeadZeroOneCreators(unscopedSql, {});
   assert.equal(unscopedRes.deleted_count, 2);
@@ -86,6 +86,10 @@ export async function runDeadCreatorPurgeTests() {
   assert.equal(/last_synced_at IS NOT NULL/i.test(unscopedSelect.sql), true, 'Unscoped sweep must require last_synced_at IS NOT NULL to protect newly UI-added creators');
   assert.equal(/dead_strike_count\s*>=\s*3/i.test(unscopedSelect.sql), true, 'Unscoped sweep must only reap dead_strike_count >= 3');
   assert.equal(/removed_404/i.test(unscopedSelect.sql), true, 'Unscoped sweep must exclude removed_404 business tombstones');
+  assert.match(unscopedSelect.sql, /COALESCE\(cp\.profile_status,\s*'active'\)\s*<>\s*'personal'/i);
+  assert.match(unscopedSelect.sql, /AND NOT EXISTS[\s\S]*workspace_watchlist/i);
+  assert.match(unscopedSelect.sql, /COALESCE\(cp\.monthly_reach,\s*0\)\s*=\s*0/i);
+  assert.equal(unscopedSql.calls.some((c) => /UPDATE competitor_profiles/i.test(c.sql)), false, 'Unscoped sweep must NEVER mutate watchlisted rows');
   assert.equal(/account_type/i.test(unscopedSelect.sql), false);
 }
 
@@ -161,6 +165,29 @@ export async function runIngestGateTests() {
     assert.equal(tracked.deleted, true);
     assert.equal(trackDeadSql.calls.some((c) => /INSERT INTO competitor_profiles/i.test(c.sql)), false);
 
+    // 0-row match in pruneOrReportDeadCreator (removed_404 row or cross-WS unowned row) -> strike_recorded MUST be false
+    const zeroMatchSql = createMockSql((q) => {
+      if (q.includes('FROM competitor_profiles') && q.includes('AS is_watchlisted')) return [];
+      if (/FROM competitor_profiles/i.test(q) && /LIMIT 1/i.test(q)) {
+        return [{ id: 503, username: 'dead_zero_new', profile_status: 'removed_404', monthly_reach: 0, profile_views: 0, metadata: {} }];
+      }
+      return [];
+    });
+    const zeroMatchSync = await syncCompetitorProfile(zeroMatchSql, 'dead_zero_new', '', { disableGlobalCookieFallback: true });
+    const zeroMatchTrack = await trackCompetitor(zeroMatchSql, { username: 'dead_zero_new', workspaceId: 2, fetchLive: true });
+    assert.deepEqual([zeroMatchSync.strike_recorded, zeroMatchTrack.strike_recorded], [false, false]);
+
+    // syncCompetitorPins Strike 1 -> emits strike_recorded: true (0 DELETEs); Strike 3 -> pruned: true, strike_recorded: false
+    const ingestDay1Sql = createMockSql((q) => {
+      if (/FROM competitor_profiles/i.test(q)) {
+        return [{ id: 502, username: 'dead_pin_sync', monthly_reach: 1, profile_views: 1, last_synced_at: '2026-12-01T00:00:00Z', is_watchlisted: false, dead_strike_count: 0, dead_strike_last_date: null, metadata: {} }];
+      }
+      return [];
+    });
+    const pinDay1Res = await syncCompetitorPins(ingestDay1Sql, 502, 'dead_pin_sync', { profileTelemetry: { monthly_reach: 1, profile_views: 1 } });
+    assert.deepEqual([pinDay1Res.pruned, pinDay1Res.deleted, pinDay1Res.protected, pinDay1Res.strike_recorded], [false, false, false, true]);
+    assert.equal(ingestDay1Sql.calls.some((c) => /DELETE FROM competitor_profiles/i.test(c.sql)), false);
+
     // syncCompetitorPins with dead profileTelemetry on Strike 3 -> purged when not watchlisted
     const ingestDeadSql = createMockSql((q) => {
       if (/DELETE FROM competitor_profiles/i.test(q)) return [{ id: 502, username: 'dead_pin_sync' }];
@@ -185,6 +212,7 @@ export async function runIngestGateTests() {
     });
     assert.equal(pinSyncRes.pruned, true);
     assert.equal(pinSyncRes.deleted, true);
+    assert.equal(pinSyncRes.strike_recorded, false);
     assert.ok(ingestDeadSql.calls.some((c) => /DELETE FROM competitor_profiles/i.test(c.sql)));
   } finally {
     globalThis.fetch = origFetch;

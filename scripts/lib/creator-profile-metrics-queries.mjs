@@ -264,6 +264,7 @@ export async function upsertCreatorProfileMetricsBatch(sql, records = [], { forc
   const cpMetaExpr = () => sql`((CASE WHEN jsonb_typeof(competitor_profiles.metadata) = 'object' THEN competitor_profiles.metadata ELSE '{}'::jsonb END) - 'profile_metrics_attempted_at') || (CASE WHEN jsonb_typeof(EXCLUDED.metadata) = 'object' THEN EXCLUDED.metadata ELSE '{}'::jsonb END)`;
   const cpDeletedAtExpr = () => sql`CASE WHEN EXCLUDED.profile_status = 'removed_404' THEN COALESCE(competitor_profiles.deleted_at, NOW()) ELSE NULL END`;
   const cpLastPinExpr = () => sql`GREATEST(competitor_profiles.last_pin_at, EXCLUDED.last_pin_at)`;
+  const cpPositiveTelemetrySql = () => sql`((EXCLUDED.monthly_reach > 0 OR EXCLUDED.profile_views > 0) AND NOT (EXCLUDED.monthly_reach = 1 AND EXCLUDED.profile_views = 1))`;
 
   const upsertedRows = await sql`
     WITH incoming AS (
@@ -316,8 +317,8 @@ export async function upsertCreatorProfileMetricsBatch(sql, records = [], { forc
         following_count = CASE WHEN EXCLUDED.following_count > 0 THEN EXCLUDED.following_count ELSE competitor_profiles.following_count END,
         profile_status = EXCLUDED.profile_status,
         deleted_at = ${cpDeletedAtExpr()},
-        dead_strike_count = 0,
-        dead_strike_last_date = NULL,
+        dead_strike_count = CASE WHEN ${cpPositiveTelemetrySql()} THEN 0 ELSE competitor_profiles.dead_strike_count END,
+        dead_strike_last_date = CASE WHEN ${cpPositiveTelemetrySql()} THEN NULL ELSE competitor_profiles.dead_strike_last_date END,
         last_pin_at = ${cpLastPinExpr()},
         metadata = ${cpMetaExpr()},
         last_synced_at = NOW(), updated_at = NOW()
@@ -346,8 +347,7 @@ export async function upsertCreatorProfileMetricsBatch(sql, records = [], { forc
         OR (CASE WHEN EXCLUDED.following_count > 0 THEN EXCLUDED.following_count ELSE competitor_profiles.following_count END) IS DISTINCT FROM competitor_profiles.following_count
         OR EXCLUDED.profile_status IS DISTINCT FROM competitor_profiles.profile_status
         OR (${cpDeletedAtExpr()}) IS DISTINCT FROM competitor_profiles.deleted_at
-        OR competitor_profiles.dead_strike_count > 0
-        OR competitor_profiles.dead_strike_last_date IS NOT NULL
+        OR (${cpPositiveTelemetrySql()} AND (competitor_profiles.dead_strike_count > 0 OR competitor_profiles.dead_strike_last_date IS NOT NULL))
         OR (${cpLastPinExpr()}) IS DISTINCT FROM competitor_profiles.last_pin_at
         OR (${cpMetaExpr()}) IS DISTINCT FROM competitor_profiles.metadata
       RETURNING id, username, monthly_reach, profile_views, follower_count, total_pins, total_boards, profile_status

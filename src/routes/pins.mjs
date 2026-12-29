@@ -170,10 +170,8 @@ export async function pinsRoutesPlugin(app) {
     if (!pinCheck.ok) return pinCheck.response;
     const { pinId } = pinCheck;
 
-    let isSoleOwner = false;
     try {
-      const delOutcome = await deletePinAtomicallyInWorkspace(sql, pinId, effectiveWid);
-      isSoleOwner = delOutcome.isSoleOwner;
+      await deletePinAtomicallyInWorkspace(sql, pinId, effectiveWid);
     } catch (err) {
       if (err?.status === 404 || err?.status === 400) {
         return jsonResponse({ success: false, error: err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST', message: redactSecrets(err.message) }, err.status);
@@ -183,7 +181,7 @@ export async function pinsRoutesPlugin(app) {
     }
 
     await invalidatePinMutationCaches(pinId, effectiveWid, [...PIN_CACHE_SCOPES, 'folders', 'newborn']);
-    return jsonResponse({ success: true, purged: isSoleOwner, unlinked_only: !isSoleOwner, pin_id: pinId });
+    return jsonResponse({ success: true, deleted: true, pin_id: pinId });
   });
 
   // 0. GET /api/pins/resolve-shortlink?url=...

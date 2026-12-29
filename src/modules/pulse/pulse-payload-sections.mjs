@@ -7,6 +7,7 @@
  */
 
 import { parsePositiveRank as posRank } from '../../lib/validators.mjs';
+import { clampPgVarchar, stripPgNulAndLoneSurrogates } from '../../domain/pg-payload-guards.mjs';
 import { toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { deriveDisplacedOrigin } from '../../domain/dual-serp-origin.mjs';
 import { toCanonicalKeywordSlug } from '../../domain/keyword-slug.mjs';
@@ -125,10 +126,10 @@ function formatPinSummary(p) {
     : (p.rank_climb_24h ?? 0);
   const qIdx = sanitizedDest.indexOf('?');
   const cleanDest = isDomainless ? '' : (qIdx > 0 ? sanitizedDest.slice(0, qIdx) : sanitizedDest);
-  const rawTitle = decodeWireTextOnce(toSafePrimitiveString(p.title).trim(), already);
-  const compactTitle = rawTitle.length > 105 ? `${rawTitle.slice(0, 104)}…` : rawTitle;
-  const rawBoard = decodeWireTextOnce(toSafePrimitiveString(p.board_name).trim(), already);
-  const compactBoard = rawBoard.length > 48 ? `${rawBoard.slice(0, 47)}…` : rawBoard;
+  const rawTitle = stripPgNulAndLoneSurrogates(decodeWireTextOnce(toSafePrimitiveString(p.title).trim(), already));
+  const compactTitle = rawTitle.length > 105 ? `${clampPgVarchar(rawTitle, 104)}…` : rawTitle;
+  const rawBoard = stripPgNulAndLoneSurrogates(decodeWireTextOnce(toSafePrimitiveString(p.board_name).trim(), already));
+  const compactBoard = rawBoard.length > 48 ? `${clampPgVarchar(rawBoard, 47)}…` : rawBoard;
 
   let pinAgeDays = (p.pin_age_days != null && Number.isFinite(Number(p.pin_age_days)))
     ? Math.max(0, Math.floor(Number(p.pin_age_days)))

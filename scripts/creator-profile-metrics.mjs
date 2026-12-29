@@ -20,7 +20,7 @@ import { redactSecrets } from '../src/http/security-and-response.mjs';
 import { redactCreator } from '../src/lib/ci-redaction.mjs';
 import {
   CREATOR_PROFILE_NEG_DEAD_TTL_SECONDS, CREATOR_PROFILE_NEG_TRANSIENT_TTL_SECONDS,
-  classifyFetchedCreatorProfile, upsertCreatorProfileNegCacheBatch,
+  classifyFetchedCreatorProfile, isExistingBusinessProfileRow, upsertCreatorProfileNegCacheBatch,
   upsertCreatorNonBusinessCacheBatch, stampCreatorProfileAttemptedBatch
 } from '../src/modules/workspaces/creator-metrics-due-sql.mjs';
 import { clampInt, parseBoolFlag, parseOptionalPositiveInt, parseOptionalWorkspaceId, toPositiveIntOrNull } from './lib/fleet-matrix.mjs';
@@ -270,7 +270,8 @@ async function runWorker(sql, cfg, { fetchUserResourceFn = fetchUserResource, ci
           return;
         }
 
-        const classified = classifyFetchedCreatorProfile(res, acc.username, { isExistingBusinessProfile: Number.isInteger(Number(acc.id)) && Number(acc.id) > 0 });
+        const isExistingBiz = isExistingBusinessProfileRow(acc);
+        const classified = classifyFetchedCreatorProfile(res, acc.username, { isExistingBusinessProfile: isExistingBiz });
         if (classified.classification === 'personal') {
           if (acc.id) batchPersonalIds.push(acc.id);
           else deadNewSkipped += 1;
@@ -278,10 +279,14 @@ async function runWorker(sql, cfg, { fetchUserResourceFn = fetchUserResource, ci
           recordNeg(acc.username, 'personal', CREATOR_PROFILE_NEG_DEAD_TTL_SECONDS);
           return;
         }
-        if (!acc.id && !classified.eligible) {
-          deadNewSkipped += 1;
-          if (classified.shouldCache30d) batchNonBiz.push(classified);
-          recordNeg(acc.username, classified.classification || 'inactive', CREATOR_PROFILE_NEG_DEAD_TTL_SECONDS);
+        if (classified.classification === 'dead_shell' || (!acc.id && !classified.eligible)) {
+          if (acc.id) {
+            if (isExistingBiz) batchDeadExisting.push({ id: acc.id, username: acc.username, deadReason: 'inactive' });
+          } else {
+            deadNewSkipped += 1;
+            if (classified.shouldCache30d) batchNonBiz.push(classified);
+            recordNeg(acc.username, classified.classification || 'inactive', CREATOR_PROFILE_NEG_DEAD_TTL_SECONDS);
+          }
           return;
         }
 

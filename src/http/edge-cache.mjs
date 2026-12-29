@@ -90,6 +90,7 @@ export function createEdgeCachePrimitives({ requestContextStorage, redactSecrets
     new TtlSingleflightCache({
       maxEntries: MAX_CACHE_ENTRIES,
       maxKeyEpochs: MAX_CACHE_ENTRIES,
+      maxPrefixEpochs: MAX_CACHE_ENTRIES * 2,
       maxBytes: MAX_CACHE_BYTES,
       defaultTtlMs: 15_000,
       defaultStaleMs: 60_000

@@ -237,8 +237,8 @@ export async function runWave3TrackAPg16Tests(sql) {
       }
       if (win === '3d') {
         assert.ok(
-          nodes.some((n) => n['Index Name'] === 'idx_pdm_pin_date_desc_cov' || n['Index Name'] === 'pins_daily_metrics_pkey'),
-          'Pulse(3d): must use idx_pdm_pin_date_desc_cov or pins_daily_metrics_pkey single-pass LATERAL index scan'
+          nodes.some((n) => n['Index Name'] === 'pins_daily_metrics_pkey'),
+          'Pulse(3d): must use pins_daily_metrics_pkey single-pass LATERAL index scan'
         );
       }
     }

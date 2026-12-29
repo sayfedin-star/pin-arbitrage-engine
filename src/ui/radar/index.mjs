@@ -276,6 +276,16 @@ ${renderAppSidebar({
         </div>
       </template>
 
+      <template x-if="isPulseTruncated">
+        <div role="status" class="flex items-start gap-2.5 px-4 py-3 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/70 text-xs text-amber-900 dark:text-amber-200">
+          ${renderIcon('info', 'w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5')}
+          <div class="min-w-0">
+            <div class="font-semibold">Pulse Feed Capped</div>
+            <p class="text-[11px] text-amber-800 dark:text-amber-200 mt-0.5" x-text="pulseTruncationSummary"></p>
+          </div>
+        </div>
+      </template>
+
 ${compactHtmlFragment(renderRadarPulsePanelHtml())}
     </div>
   </main>

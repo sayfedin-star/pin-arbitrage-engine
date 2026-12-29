@@ -9,7 +9,8 @@ import {
   decodeHtmlEntities,
   isDeadZeroOrOneCreator,
   normalizePinterestUsername,
-  normalizeUtcTimestampIso
+  normalizeUtcTimestampIso,
+  toNonNegativeTelemetryMetric
 } from '../../src/domain/normalizers.mjs';
 import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../src/domain/wire-sanitizer.mjs';
 import { clampPgBigInt, clampPgInt4, clampPgVarchar } from '../../src/domain/pg-payload-guards.mjs';
@@ -47,8 +48,8 @@ const PG_BIGINT_MIN = -Number.MAX_SAFE_INTEGER;
 export function buildCreatorProfileMetricRecord(acc, res, hist = {}, { mode = 'metrics' } = {}) {
   const isPulse = mode === 'pulse';
   const cleanUser = normalizePinterestUsername(acc.username);
-  const rawReach = Number(res.monthly_reach ?? res.total_audience ?? 0);
-  const rawViews = Number(res.profile_views ?? res.monthly_views ?? 0);
+  const rawReach = toNonNegativeTelemetryMetric(res.monthly_reach ?? res.total_audience ?? 0);
+  const rawViews = toNonNegativeTelemetryMetric(res.profile_views ?? res.monthly_views ?? 0);
   const rawPins = (res.total_pins != null || res.pin_count != null) ? clampPgInt4(res.total_pins ?? res.pin_count, { fallback: null, min: 0 }) : null;
   const rawBoards = (res.total_boards != null || res.board_count != null) ? clampPgInt4(res.total_boards ?? res.board_count, { fallback: null, min: 0 }) : null;
   const rawFollowers = clampPgInt4(res.follower_count, { fallback: 0, min: 0 });

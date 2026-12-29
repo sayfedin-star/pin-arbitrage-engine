@@ -4,10 +4,13 @@
  */
 
 import { PULSE_MAX_PAYLOAD_BYTES } from '../../lib/cache-registry.mjs';
+import { clampPgVarchar } from '../../domain/pg-payload-guards.mjs';
 import { PINTEREST_INTERNAL_HOST_RE } from '../../domain/pin-intelligence-domain.mjs';
 import {
   buildBreakoutAndSurgeFeeds
 } from './pulse-payload-sections.mjs';
+
+const PULSE_MIN_PAYLOAD_BYTES = 4096;
 
 export {
   buildBreakoutAndSurgeFeeds,
@@ -28,7 +31,7 @@ function stripVerbosePinFields(items) {
       delete item.alt_text;
     }
     if (typeof item.title === 'string' && item.title.length > 105) {
-      item.title = item.title.slice(0, 105);
+      item.title = clampPgVarchar(item.title, 105);
       stripped = true;
     }
     if (Array.isArray(item.annotations) && item.annotations.length > 4) {
@@ -57,12 +60,9 @@ function stripVerbosePinFields(items) {
  */
 function enforcePulsePayloadByteBudget(payload, maxBytes = PULSE_MAX_PAYLOAD_BYTES) {
   if (!payload || typeof payload !== 'object') return payload;
-  if ('payload_budget' in payload) delete payload.payload_budget;
-  const parsedMaxBytes = Number(maxBytes);
-  const limit = Math.max(
-    1024,
-    Number.isFinite(parsedMaxBytes) && parsedMaxBytes > 0 ? Math.floor(parsedMaxBytes) : PULSE_MAX_PAYLOAD_BYTES
-  );
+  const limit = (typeof maxBytes === 'number' && Number.isFinite(maxBytes) && maxBytes > 0)
+    ? Math.max(PULSE_MIN_PAYLOAD_BYTES, Math.floor(maxBytes))
+    : PULSE_MAX_PAYLOAD_BYTES;
 
   const breakoutTotal = Array.isArray(payload.breakout_pins) ? payload.breakout_pins.length : 0;
   const freshRocketTotal = Array.isArray(payload.fresh_rocket_pins) ? payload.fresh_rocket_pins.length : 0;
@@ -71,6 +71,7 @@ function enforcePulsePayloadByteBudget(payload, maxBytes = PULSE_MAX_PAYLOAD_BYT
 
   let strippedVerboseFields = false;
   let trimRounds = 0;
+  let envelopeOverflow = false;
 
   const syncTruncationAndMeasure = () => {
     const breakoutReturned = Array.isArray(payload.breakout_pins) ? payload.breakout_pins.length : 0;
@@ -81,7 +82,8 @@ function enforcePulsePayloadByteBudget(payload, maxBytes = PULSE_MAX_PAYLOAD_BYT
       breakoutReturned < breakoutTotal ||
       freshRocketReturned < freshRocketTotal ||
       vaultSurgeReturned < vaultSurgeTotal ||
-      serpSlotsTruncated
+      serpSlotsTruncated ||
+      envelopeOverflow
     );
     payload.truncation = {
       is_truncated: isTruncated,
@@ -112,7 +114,8 @@ function enforcePulsePayloadByteBudget(payload, maxBytes = PULSE_MAX_PAYLOAD_BYT
     return verified;
   };
 
-  if (syncTruncationAndMeasure() < limit) {
+  let measuredBytes = syncTruncationAndMeasure();
+  if (measuredBytes < limit) {
     return payload;
   }
 
@@ -121,7 +124,8 @@ function enforcePulsePayloadByteBudget(payload, maxBytes = PULSE_MAX_PAYLOAD_BYT
   const s3 = stripVerbosePinFields(payload.vault_surge_pins);
   if (s1 || s2 || s3) {
     strippedVerboseFields = true;
-    if (syncTruncationAndMeasure() < limit) {
+    measuredBytes = syncTruncationAndMeasure();
+    if (measuredBytes < limit) {
       return payload;
     }
   }
@@ -146,7 +150,13 @@ function enforcePulsePayloadByteBudget(payload, maxBytes = PULSE_MAX_PAYLOAD_BYT
     }
     if (!trimmedAny) break;
     trimRounds += 1;
-    if (syncTruncationAndMeasure() < limit) break;
+    measuredBytes = syncTruncationAndMeasure();
+    if (measuredBytes < limit) break;
+  }
+
+  if (measuredBytes >= limit && !payload.truncation.is_truncated) {
+    envelopeOverflow = true;
+    syncTruncationAndMeasure();
   }
 
   return payload;

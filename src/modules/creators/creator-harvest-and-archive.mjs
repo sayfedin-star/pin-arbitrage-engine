@@ -10,6 +10,10 @@ import { redactSecrets } from '../../http/security-and-response.mjs';
 import { redactCreator, redactText } from '../../lib/ci-redaction.mjs';
 import { decodeHtmlEntities, normalizePinterestUsername } from '../../domain/normalizers.mjs';
 import { syncCompetitorProfile, resolveLocalCompetitorId } from './competitors-crud.mjs';
+import {
+  isNonActiveProfileSyncResult,
+  buildNonActiveSweepOutcome
+} from './competitors-profile-sync-helpers.mjs';
 import { syncCompetitorPins } from './creator-ingest.mjs';
 import { syncCompetitorBoards, syncAllCompetitorBoardPins } from './boards-service.mjs';
 
@@ -50,16 +54,8 @@ export async function quickPulseCreator(sql, idOrUsername, cookie = '', options 
     pulseOnly: isPulseOnly
   });
 
-  if (profileRes?.pruned || profileRes?.protected) {
-    return {
-      ok: true,
-      pruned: Boolean(profileRes.pruned),
-      deleted: Boolean(profileRes.deleted),
-      unlinked_only: Boolean(profileRes.unlinked_only),
-      ...(profileRes.protected ? { protected: true } : {}),
-      username: cleanUsername,
-      profile: profileRes
-    };
+  if (isNonActiveProfileSyncResult(profileRes) || profileRes?.reason === 'DEAD_ZERO_OR_ONE_CREATOR') {
+    return buildNonActiveSweepOutcome(profileRes, { username: cleanUsername });
   }
 
   let boardsRes = null;
@@ -243,17 +239,8 @@ export async function runFullSweepCreator(
   const pulse = await quickPulseCreator(sql, idOrUsername, '', {
     ...(workspaceId !== null && workspaceId !== undefined ? { workspaceId } : {})
   });
-  if (pulse?.pruned || pulse?.protected) {
-    return {
-      ok: true,
-      mode: 'full-sweep',
-      pruned: Boolean(pulse.pruned),
-      deleted: Boolean(pulse.deleted),
-      unlinked_only: Boolean(pulse.unlinked_only),
-      ...(pulse.protected ? { protected: true } : {}),
-      username: pulse.username,
-      profile: pulse.profile
-    };
+  if (isNonActiveProfileSyncResult(pulse) || pulse?.reason === 'DEAD_ZERO_OR_ONE_CREATOR') {
+    return buildNonActiveSweepOutcome(pulse, { mode: 'full-sweep', username: pulse.username });
   }
   const catalog = await syncFullCreatorCatalog(sql, pulse.creator_id, pulse.username, {
     maxPages,

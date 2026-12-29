@@ -247,7 +247,7 @@ describe('191.3 Pure Guest Pin Resolver (Dead persistTier4Unresolved Removed)', 
 
 describe('191.4 Idempotent Dead mod20 Index Hygiene (Non-Blocking CONCURRENTLY + Active-Tx Fallback)', () => {
   it('drops ONLY present dead/obsolete mod20 indexes (7 total) via CONCURRENTLY outside transactions, falls back inside active tx, preserves live cbp/wctp mod20 & no-ops on repeat', async () => {
-    assert.deepEqual(await runPostMigrationDataHygiene(null), { strippedWnpRows: 0, dirtiedFolders: 0, droppedDeadIndexes: [] });
+    assert.deepEqual(await runPostMigrationDataHygiene(null), { strippedWnpRows: 0, dirtiedFolders: 0, droppedDeadIndexes: [], createdIndexes: [] });
 
     const allSevenCols = [
       'has_idx_cgn_seed_mod20', 'has_idx_cgn_candidate_mod20', 'has_idx_cpgs_queued_mod20',
@@ -269,7 +269,7 @@ describe('191.4 Idempotent Dead mod20 Index Hygiene (Non-Blocking CONCURRENTLY +
       ? makeProbeRow(['has_idx_cpgs_queued_mod20', 'has_idx_ksp_hashtext_mod20'])
       : []));
     const partialOut = await runPostMigrationDataHygiene(partialSql);
-    assert.deepEqual(partialOut, { strippedWnpRows: 0, dirtiedFolders: 0, droppedDeadIndexes: ['public.idx_cpgs_queued_mod20', 'public.idx_ksp_hashtext_mod20'] });
+    assert.deepEqual(partialOut, { strippedWnpRows: 0, dirtiedFolders: 0, droppedDeadIndexes: ['public.idx_cpgs_queued_mod20', 'public.idx_ksp_hashtext_mod20'], createdIndexes: [] });
     const partialDrops = partialSql.calls.filter((c) => /DROP INDEX CONCURRENTLY IF EXISTS/i.test(c.sql));
     assert.equal(partialDrops.length, 2);
     assert.match(partialDrops[0].sql, /DROP INDEX CONCURRENTLY IF EXISTS public\.idx_cpgs_queued_mod20;/i);
@@ -311,7 +311,7 @@ describe('191.4 Idempotent Dead mod20 Index Hygiene (Non-Blocking CONCURRENTLY +
     // 4. Repeat run with all 7 dropped -> 0 DDL statements
     const cleanSql = createMockSql((q) => (/to_regclass/i.test(q) ? makeProbeRow([]) : []));
     const cleanOut = await runPostMigrationDataHygiene(cleanSql);
-    assert.deepEqual(cleanOut, { strippedWnpRows: 0, dirtiedFolders: 0, droppedDeadIndexes: [] });
+    assert.deepEqual(cleanOut, { strippedWnpRows: 0, dirtiedFolders: 0, droppedDeadIndexes: [], createdIndexes: [] });
     assert.equal(cleanSql.calls.length, 1);
   });
 });

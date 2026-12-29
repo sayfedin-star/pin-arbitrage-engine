@@ -72,17 +72,13 @@ export async function assertPinSoleOwnerForDestructiveOp(tx, pinId, workspaceId)
       UNION
       SELECT ke.workspace_id FROM keyword_expansions ke WHERE ke.seed_pin_id = ${cleanPinId} AND ke.workspace_id <> ${wid}
       UNION
-      SELECT ksdh.workspace_id FROM keyword_serp_daily_history ksdh WHERE ksdh.pin_id = ${cleanPinId} AND ksdh.workspace_id <> ${wid}
+      SELECT ksdh.workspace_id FROM keyword_serp_daily_history ksdh WHERE ksdh.workspace_id = ANY(ARRAY(SELECT id FROM public.workspaces WHERE id <> ${wid})) AND ksdh.pin_id = ${cleanPinId}
       UNION
       SELECT kspp.workspace_id FROM keyword_serp_promoted_pins kspp WHERE kspp.pin_id = ${cleanPinId} AND kspp.workspace_id <> ${wid}
       UNION
-      SELECT nrc.workspace_id FROM newborn_run_candidates nrc WHERE nrc.pin_id = ${cleanPinId} AND nrc.workspace_id <> ${wid}
+      SELECT nrc.workspace_id FROM newborn_run_candidates nrc WHERE nrc.workspace_id = ANY(ARRAY(SELECT id FROM public.workspaces WHERE id <> ${wid})) AND nrc.pin_id = ${cleanPinId}
       UNION
       SELECT wk.workspace_id FROM workspace_keywords wk WHERE wk.top_pin_id = ${cleanPinId} AND wk.workspace_id <> ${wid}
-      UNION
-      SELECT cdp.workspace_id FROM campaign_dismissed_pins cdp WHERE cdp.pin_id = ${cleanPinId} AND cdp.workspace_id <> ${wid}
-      UNION
-      SELECT kip.workspace_id FROM keyword_ignored_pins kip WHERE kip.pin_id = ${cleanPinId} AND kip.workspace_id <> ${wid}
       UNION
       SELECT wk_p.workspace_id FROM keyword_popular_pins_history kpph_w
       JOIN workspace_keywords wk_p ON wk_p.keyword_id = kpph_w.keyword_id

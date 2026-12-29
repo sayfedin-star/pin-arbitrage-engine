@@ -3,15 +3,17 @@
  *
  * Layer-4 SQL executor for Pillar B (`L11`: 3-Strike Dead-Creator SSOT):
  * - Scoped live `(0,0)` / `(1,1)` probes increment `dead_strike_count` at most once per UTC day
- *   (`dead_strike_last_date IS DISTINCT FROM (NOW() AT TIME ZONE 'UTC')::date`, capped at `3`),
- *   keeping Strikes 1 & 2 non-destructive (`0` DELETEs, `0` `trends_cache` writes).
+ *   (`dead_strike_last_date IS NULL OR dead_strike_last_date < (NOW() AT TIME ZONE 'UTC')::date`,
+ *   capped at `3`), keeping Strikes 1 & 2 non-destructive (`0` DELETEs, `0` `trends_cache` writes,
+ *   `FOR NO KEY UPDATE` so child FK `FOR KEY SHARE` inserts never block).
  * - Watchlisted creators across ANY workspace (`workspace_watchlist.entity_type = 'creator'`,
- *   unfiltered by `workspace_id` or `is_paused`) are strictly immune from deletion forever.
+ *   unfiltered by `workspace_id` or `is_paused`) and permanent `'personal'` / `'removed_404'`
+ *   tombstones are strictly immune from deletion forever.
  * - Strike 3+ non-watchlisted creators are atomically unlinked/purged (preserving 100% of
  *   `universal_master_pins`) and cached for 30 days in `trends_cache` (`creator_non_business`,
  *   `classification = 'dead_shell'`).
- * - Unscoped sweeps (`scopedIds === null`, e.g. `creator-fleet.mjs`) NEVER increment strikes
- *   and strictly reap rows already at `dead_strike_count >= 3`.
+ * - Unscoped sweeps (`scopedIds === null`, e.g. `creator-fleet.mjs`) NEVER increment strikes,
+ *   NEVER mutate watchlisted rows, and strictly reap non-watchlisted dead-metric rows at `>= 3`.
  */
 
 import { runInTx } from '../../db/client.mjs';
@@ -19,6 +21,7 @@ import { normalizePinterestUsername } from '../../domain/normalizers.mjs';
 import { reapOrphanedCreatorsAfterUnlink } from '../workspaces/entity-lifecycle.mjs';
 import { workspaceOwnsCreatorSql } from '../workspaces/ownership-sql.mjs';
 import {
+  creatorNotPersonalStatusSql,
   creatorNotRemoved404Sql,
   upsertCreatorNonBusinessCacheBatch
 } from '../workspaces/creator-metrics-due-sql.mjs';
@@ -32,7 +35,7 @@ function resolveEffectiveStrikeCount(row, todayUtc) {
   const lastDateStr = rawLastDate instanceof Date
     ? rawLastDate.toISOString().slice(0, 10)
     : (typeof rawLastDate === 'string' && rawLastDate.trim() ? rawLastDate.trim().slice(0, 10) : null);
-  return lastDateStr !== todayUtc ? Math.min(3, prev + 1) : prev;
+  return (!lastDateStr || lastDateStr < todayUtc) ? Math.min(3, prev + 1) : prev;
 }
 
 export async function executeDeadCreatorStrikesOrPurgeTx(sql, {
@@ -50,6 +53,7 @@ export async function executeDeadCreatorStrikesOrPurgeTx(sql, {
   await runInTx(sql, async (tx) => {
     const wsOwnerPredSql = scopedWid !== null ? workspaceOwnsCreatorSql(tx, scopedWid, 'cp') : tx`TRUE`;
     const notRemoved404PredSql = creatorNotRemoved404Sql(tx, 'cp');
+    const notPersonalPredSql = creatorNotPersonalStatusSql(tx, 'cp');
     const anyWsWatchlistedPredSql = tx`EXISTS (
       SELECT 1 FROM workspace_watchlist ww
       WHERE ww.entity_type = 'creator'
@@ -63,7 +67,7 @@ export async function executeDeadCreatorStrikesOrPurgeTx(sql, {
             COALESCE(cp.dead_strike_count, 0)::int AS dead_strike_count,
             cp.dead_strike_last_date,
             CASE
-              WHEN cp.dead_strike_last_date IS DISTINCT FROM (NOW() AT TIME ZONE 'UTC')::date
+              WHEN cp.dead_strike_last_date IS NULL OR cp.dead_strike_last_date < (NOW() AT TIME ZONE 'UTC')::date
                 THEN LEAST(3, COALESCE(cp.dead_strike_count, 0) + 1)
               ELSE COALESCE(cp.dead_strike_count, 0)
             END::int AS effective_strike_count,
@@ -72,6 +76,7 @@ export async function executeDeadCreatorStrikesOrPurgeTx(sql, {
           WHERE cp.id = ANY(${scopedIds}::int[])
             AND ${wsOwnerPredSql}
             AND ${notRemoved404PredSql}
+            AND ${notPersonalPredSql}
             AND (${includeUnsynced}::boolean = TRUE OR cp.last_synced_at IS NOT NULL)
             AND (
               ${Boolean(confirmedDead)}::boolean = TRUE
@@ -79,7 +84,7 @@ export async function executeDeadCreatorStrikesOrPurgeTx(sql, {
               OR (COALESCE(cp.monthly_reach, 0) = 1 AND COALESCE(cp.profile_views, 0) = 1)
             )
           ORDER BY cp.username ASC
-          FOR UPDATE;
+          FOR NO KEY UPDATE;
         `
       : await tx`
           SELECT
@@ -87,12 +92,18 @@ export async function executeDeadCreatorStrikesOrPurgeTx(sql, {
             COALESCE(cp.dead_strike_count, 0)::int AS dead_strike_count,
             cp.dead_strike_last_date,
             COALESCE(cp.dead_strike_count, 0)::int AS effective_strike_count,
-            ${anyWsWatchlistedPredSql} AS is_watchlisted
+            FALSE AS is_watchlisted
           FROM competitor_profiles cp
           WHERE ${wsOwnerPredSql}
             AND cp.last_synced_at IS NOT NULL
             AND ${notRemoved404PredSql}
+            AND ${notPersonalPredSql}
+            AND NOT ${anyWsWatchlistedPredSql}
             AND cp.dead_strike_count >= 3
+            AND (
+              (COALESCE(cp.monthly_reach, 0) = 0 AND COALESCE(cp.profile_views, 0) = 0)
+              OR (COALESCE(cp.monthly_reach, 0) = 1 AND COALESCE(cp.profile_views, 0) = 1)
+            )
           ORDER BY cp.username ASC
           FOR UPDATE;
         `;
@@ -118,33 +129,22 @@ export async function executeDeadCreatorStrikesOrPurgeTx(sql, {
       }
     }
 
-    if (protectedIds.length > 0) {
+    if (protectedIds.length > 0 && scopedIds) {
       const sortedProtectedIds = [...protectedIds].sort((a, b) => a - b);
-      if (scopedIds) {
-        await tx`
-          UPDATE competitor_profiles AS cp
-          SET dead_strike_count = CASE
-                WHEN cp.dead_strike_last_date IS DISTINCT FROM (NOW() AT TIME ZONE 'UTC')::date
-                  THEN LEAST(3, COALESCE(cp.dead_strike_count, 0) + 1)::smallint
-                ELSE COALESCE(cp.dead_strike_count, 0)::smallint
-              END,
-              dead_strike_last_date = (NOW() AT TIME ZONE 'UTC')::date,
-              last_synced_at = NOW(),
-              updated_at = NOW(),
-              metadata = (CASE WHEN jsonb_typeof(cp.metadata) = 'object' THEN cp.metadata ELSE '{}'::jsonb END)
-                || jsonb_build_object('dead_shell_reason', ${cleanDeadReason}::text)
-          WHERE cp.id = ANY(${sortedProtectedIds}::int[]);
-        `;
-      } else {
-        await tx`
-          UPDATE competitor_profiles AS cp
-          SET last_synced_at = NOW(),
-              updated_at = NOW(),
-              metadata = (CASE WHEN jsonb_typeof(cp.metadata) = 'object' THEN cp.metadata ELSE '{}'::jsonb END)
-                || jsonb_build_object('dead_shell_reason', ${cleanDeadReason}::text)
-          WHERE cp.id = ANY(${sortedProtectedIds}::int[]);
-        `;
-      }
+      await tx`
+        UPDATE competitor_profiles AS cp
+        SET dead_strike_count = CASE
+              WHEN cp.dead_strike_last_date IS NULL OR cp.dead_strike_last_date < (NOW() AT TIME ZONE 'UTC')::date
+                THEN LEAST(3, COALESCE(cp.dead_strike_count, 0) + 1)::smallint
+              ELSE COALESCE(cp.dead_strike_count, 0)::smallint
+            END,
+            dead_strike_last_date = GREATEST(cp.dead_strike_last_date, (NOW() AT TIME ZONE 'UTC')::date),
+            last_synced_at = NOW(),
+            updated_at = NOW(),
+            metadata = (CASE WHEN jsonb_typeof(cp.metadata) = 'object' THEN cp.metadata ELSE '{}'::jsonb END)
+              || jsonb_build_object('dead_shell_reason', ${cleanDeadReason}::text)
+        WHERE cp.id = ANY(${sortedProtectedIds}::int[]);
+      `;
     }
 
     if (strikeRecordedIds.length > 0) {
@@ -152,11 +152,11 @@ export async function executeDeadCreatorStrikesOrPurgeTx(sql, {
       await tx`
         UPDATE competitor_profiles AS cp
         SET dead_strike_count = CASE
-              WHEN cp.dead_strike_last_date IS DISTINCT FROM (NOW() AT TIME ZONE 'UTC')::date
+              WHEN cp.dead_strike_last_date IS NULL OR cp.dead_strike_last_date < (NOW() AT TIME ZONE 'UTC')::date
                 THEN LEAST(3, COALESCE(cp.dead_strike_count, 0) + 1)::smallint
               ELSE COALESCE(cp.dead_strike_count, 0)::smallint
             END,
-            dead_strike_last_date = (NOW() AT TIME ZONE 'UTC')::date,
+            dead_strike_last_date = GREATEST(cp.dead_strike_last_date, (NOW() AT TIME ZONE 'UTC')::date),
             last_synced_at = NOW(),
             updated_at = NOW()
         WHERE cp.id = ANY(${sortedStrikeIds}::int[]);
@@ -191,7 +191,7 @@ export async function executeDeadCreatorStrikesOrPurgeTx(sql, {
           await tx`
             UPDATE competitor_profiles AS cp
             SET dead_strike_count = 3::smallint,
-                dead_strike_last_date = (NOW() AT TIME ZONE 'UTC')::date,
+                dead_strike_last_date = GREATEST(cp.dead_strike_last_date, (NOW() AT TIME ZONE 'UTC')::date),
                 last_synced_at = NOW(),
                 updated_at = NOW()
             WHERE cp.id = ANY(${sortedUnlinkedIds}::int[]);
@@ -205,8 +205,8 @@ export async function executeDeadCreatorStrikesOrPurgeTx(sql, {
             AND wctp.competitor_id = ANY(${idsToDelete}::int[])
             AND NOT EXISTS (
               SELECT 1 FROM workspace_watchlist ww
-              WHERE (ww.entity_type = 'creator' AND ww.entity_key = cp.username)
-                 OR (ww.entity_type = 'pin' AND ww.entity_key = wctp.pin_id)
+              WHERE ww.entity_type = 'creator'
+                AND ww.entity_key = cp.username
             );
         `;
 
@@ -226,6 +226,7 @@ export async function executeDeadCreatorStrikesOrPurgeTx(sql, {
           DELETE FROM competitor_profiles cp
           WHERE cp.id = ANY(${idsToDelete}::int[])
             AND ${notRemoved404PredSql}
+            AND ${notPersonalPredSql}
             AND NOT EXISTS (
               SELECT 1 FROM workspace_watchlist ww
               WHERE ww.entity_type = 'creator'

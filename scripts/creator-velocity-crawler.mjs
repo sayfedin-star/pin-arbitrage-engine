@@ -150,7 +150,7 @@ async function run({ sql: dbSql, signal = null, env = process.env, runModeACreat
     const allBatchAccounts = idsToLoad.length > 0
       ? await dbSql`
           SELECT id, username, display_name, avatar_url, bio, website_url, monthly_reach, profile_views,
-                 total_pins, total_boards, follower_count, following_count, metadata
+                 total_pins, total_boards, follower_count, following_count, profile_status, metadata
           FROM competitor_profiles
           WHERE id = ANY(${idsToLoad}::int[])
           ORDER BY array_position(${idsToLoad}::int[], id);
@@ -183,7 +183,7 @@ async function run({ sql: dbSql, signal = null, env = process.env, runModeACreat
   if (myAccountIds.length > 0) {
     myAccounts = await dbSql`
       SELECT id, username, display_name, avatar_url, bio, website_url, monthly_reach, profile_views,
-             total_pins, total_boards, follower_count, following_count, metadata
+             total_pins, total_boards, follower_count, following_count, profile_status, metadata
       FROM competitor_profiles
       WHERE id = ANY(${myAccountIds}::int[])
       ORDER BY last_synced_at ASC NULLS FIRST, id ASC;

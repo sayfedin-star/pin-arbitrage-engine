@@ -304,7 +304,7 @@ describe('61. V6 Phase 1E — Two-Tier Velocity SSOT, 10M+ Ceiling Suppression &
     assert.equal(relWlSql.calls.some((c) => /INSERT INTO workspace_watchlist/i.test(c.sql)), true);
 
     // Lock 4: pruneDeadZeroOneCreators protects a dead creator watchlisted in a DIFFERENT workspace
-    const pruneSql = createMockSql((q) => (/FOR UPDATE/i.test(q) ? [{ id: 88, username: 'shared_dead_creator', is_watchlisted: true }] : []));
+    const pruneSql = createMockSql((q) => (/FOR (?:NO KEY )?UPDATE/i.test(q) ? [{ id: 88, username: 'shared_dead_creator', is_watchlisted: true }] : []));
     const pruneRes = await pruneDeadZeroOneCreators(pruneSql, { competitorIds: [88], includeUnsynced: true, confirmedDead: true, workspaceId: 1 });
     assert.deepEqual([pruneRes.protected_ids, pruneRes.deleted_count, pruneRes.deleted_watchlist_count], [[88], 0, 0]);
     const lockSelectSql = pruneSql.calls[0].sql;

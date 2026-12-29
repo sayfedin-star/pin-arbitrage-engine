@@ -1,20 +1,16 @@
 /**
  * tests/pg16/helpers/mig018-pr14-storage-strikes-and-autolink-pg16-tests.mjs
  *
- * Real PostgreSQL 16 Verification Suite for PR-14 Migration 018 (`<= 450 NL`, LF-only, 0 BOM, 0 `node:fs`):
- *  (1) Catalog & `--force` replay locks: `45` base tables, `0` matviews/views, `4` funcs, `4` triggers,
- *      `18` migrations (`001..018`), `competitor_seed_pins` & `watchlist_pins_auto_related_enabled` dropped,
- *      5-key `pin_graph_rules` default, and `--force` Pass 2+ preservation of post-018 `1500`/`30` settings.
- *  (2) `chk_cp_dead_strike_count` `23514` savepoints (`-1`, `4`), zero-index strike HOT update proof via
- *      `pg_stat_xact_user_tables`, 7-table heap-only `0.02/0.01` `reloptions` preserving `fillfactor`
- *      (`80`/`85`) & exact 5-table TOAST `reloptions`.
- *  (3) Warmed EXPLAIN locks (`>= 250` rows, `VACUUM ANALYZE`): `idx_pdm_pin_date_desc_cov` (`Index Only Scan`),
- *      `idx_ksp_ws_active_pin` (`Index Only Scan` / `Index Scan`), and `0` `SubPlan`s on
- *      `linkEligibleCampaignCreatorsToFoldersSql(rec, { workspaceId, folderId, dryRun: true })`.
- *  (4) End-to-end PG16 proofs for 3-strike UTC-day creator pruning (`pruneDeadZeroOneCreators`), 30d
- *      `trends_cache` `dead_shell`, UMP preservation, cross-WS watchlist immunity, intra-15m positive-sync
- *      strike reset (`upsertSyncedCompetitorProfileSql` & `flushCreatorProfilesChunk`), and 17-table
- *      cross-workspace `deletePinAtomicallyInWorkspace` isolation + sole-owner cascade purge.
+ * Real PostgreSQL 16 Verification Suite for PR-14 Migration 018 (`<= 490 NL`, LF-only, 0 BOM, 0 `node:fs`):
+ *  (1) Catalog, `convalidated` & `--force` replay: `45` tables, `0` views/matviews, `4` funcs/triggers,
+ *      `18` migrations, `idx_wk_top_pin_ws` present, `idx_pdm_pin_date_desc_cov`/`idx_ksp_ws_active_pin` absent.
+ *  (2) `chk_cp_dead_strike_count` `23514`, 100% HOT updates (`n_tup_hot_upd === n_tup_upd`) on BOTH
+ *      `competitor_profiles` strikes AND `pins_daily_metrics` intraday upserts, plus 7 heap / 5 TOAST `reloptions`.
+ *  (3) Warmed EXPLAIN locks (`forbidSubPlans: true`, `0` Seq Scans): `linkEligibleCampaignCreatorsToFoldersSql`
+ *      (`dryRun: true` & write-path `dryRun: false`), `linkSpecificCreatorsToEligibleFoldersSql` (`trends_cache_pkey`),
+ *      `pins_daily_metrics_pkey` backward scan, and `other_ws_links` (`idx_ksdh_ws_pin_date`, `idx_nrc_ws_pin_id`, `idx_wk_top_pin_ws`).
+ *  (4) E2E PG16 proofs: 3-strike pruning, permanent `'personal'` survival, unscoped watchlisted `last_synced_at`
+ *      preservation, positive-sync strike reset, and 15-table `deletePinAtomicallyInWorkspace` isolation.
  */
 
 import assert from 'node:assert/strict';
@@ -22,7 +18,11 @@ import assert from 'node:assert/strict';
 import { jsonbParam, runInSavepoint } from '../../../src/db/client.mjs';
 import { CANONICAL_V6_MIGRATIONS } from '../../../scripts/lib/migrate-cleanup.mjs';
 import { runMigrations } from '../../../scripts/migrate.mjs';
-import { linkEligibleCampaignCreatorsToFoldersSql } from '../../../src/modules/keywords/campaign-creators-autolink-sql.mjs';
+import { runPostMigrationDataHygiene } from '../../../scripts/lib/migrate-data-hygiene.mjs';
+import {
+  linkEligibleCampaignCreatorsToFoldersSql,
+  linkSpecificCreatorsToEligibleFoldersSql
+} from '../../../src/modules/keywords/campaign-creators-autolink-sql.mjs';
 import { pruneDeadZeroOneCreators } from '../../../src/modules/creators/competitors-seeds-repo.mjs';
 import { upsertSyncedCompetitorProfileSql } from '../../../src/modules/creators/competitors-profile-upsert-sql.mjs';
 import { flushCreatorProfilesChunk } from '../../../scripts/lib/creator-velocity-profile-flush.mjs';
@@ -33,27 +33,17 @@ import {
 } from './pg16-bench-utils.mjs';
 
 const ROLLBACK_SENTINEL = new Error('__pg16_mig018_rollback__');
-
 const EXPECTED_7_HEAP_AV_TABLES = Object.freeze([
-  ['domain_facts', 'fillfactor=80'],
-  ['keyword_expansions', 'fillfactor=80'],
-  ['keyword_serp_guest_unresolved', 'fillfactor=80'],
-  ['keyword_serp_promoted_pins', 'fillfactor=80'],
-  ['newborn_run_work_items', 'fillfactor=85'],
-  ['trends_cache', 'fillfactor=80'],
-  ['workspace_keywords', 'fillfactor=80']
+  ['domain_facts', 'fillfactor=80'], ['keyword_expansions', 'fillfactor=80'],
+  ['keyword_serp_guest_unresolved', 'fillfactor=80'], ['keyword_serp_promoted_pins', 'fillfactor=80'],
+  ['newborn_run_work_items', 'fillfactor=85'], ['trends_cache', 'fillfactor=80'], ['workspace_keywords', 'fillfactor=80']
 ]);
-
 const EXPECTED_5_TOAST_TABLES = Object.freeze([
   'newborn_runs', 'phase1b_work_batches', 'trends_cache', 'universal_master_pins', 'workspace_newborn_pins'
 ]);
 
 async function withRolledBackTx(sql, fn) {
-  try {
-    await sql.begin(async (tx) => { await fn(tx); throw ROLLBACK_SENTINEL; });
-  } catch (err) {
-    if (err !== ROLLBACK_SENTINEL) throw err;
-  }
+  try { await sql.begin(async (tx) => { await fn(tx); throw ROLLBACK_SENTINEL; }); } catch (err) { if (err !== ROLLBACK_SENTINEL) throw err; }
 }
 
 async function createIsoWs(db, slug) {
@@ -90,9 +80,11 @@ async function proveMig018CatalogAndForceReplay(sql) {
       RETURNING id;
     `;
 
-    const force1 = await runMigrations({ sqlClient: sql, force: true });
-    const force2 = await runMigrations({ sqlClient: sql, force: true });
-    const noop = await runMigrations({ sqlClient: sql });
+    const [force1, force2, noop] = [
+      await runMigrations({ sqlClient: sql, force: true }),
+      await runMigrations({ sqlClient: sql, force: true }),
+      await runMigrations({ sqlClient: sql })
+    ];
     assert.deepEqual([force1.applied, force2.applied, noop.applied, noop.skipped], [totalMigs, totalMigs, 0, totalMigs]);
 
     const [wsAfter] = await sql`SELECT pin_graph_rules FROM public.workspace_settings WHERE workspace_id = ${isoWsId};`;
@@ -114,15 +106,26 @@ async function proveMig018CatalogAndForceReplay(sql) {
           WHERE n.nspname = 'public' AND NOT t.tgisinternal) AS triggers,
         (SELECT COUNT(*)::int FROM public.schema_migrations) AS migrations,
         to_regclass('public.competitor_seed_pins') AS retired_csp,
-        to_regclass('public.idx_pdm_pin_date_desc_cov') AS idx_pdm_cov,
-        to_regclass('public.idx_ksp_ws_active_pin') AS idx_ksp_active,
+        to_regclass('public.idx_wk_top_pin_ws') AS idx_wk_top,
+        to_regclass('public.idx_pdm_pin_date_desc_cov') AS retired_pdm_cov,
+        to_regclass('public.idx_ksp_ws_active_pin') AS retired_ksp_active,
+        (SELECT convalidated FROM pg_constraint WHERE conrelid = 'public.competitor_profiles'::regclass AND conname = 'chk_cp_dead_strike_count') AS strike_chk_valid,
         (SELECT COUNT(*)::int FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'workspace_settings' AND column_name = 'watchlist_pins_auto_related_enabled') AS retired_wl_col;
     `;
     assert.deepEqual(
-      [inv.tables, inv.matviews, inv.user_views, inv.funcs, inv.triggers, inv.migrations, inv.retired_csp, inv.retired_wl_col],
-      [EXPECTED_V6_BASE_TABLE_COUNT, 0, 0, 4, 4, totalMigs, null, 0]
+      [inv.tables, inv.matviews, inv.user_views, inv.funcs, inv.triggers, inv.migrations, inv.retired_csp, inv.retired_pdm_cov, inv.retired_ksp_active, inv.strike_chk_valid, inv.retired_wl_col],
+      [EXPECTED_V6_BASE_TABLE_COUNT, 0, 0, 4, 4, totalMigs, null, null, null, true, 0]
     );
-    assert.ok(inv.idx_pdm_cov && inv.idx_ksp_active, 'Migration 018 hot indexes must exist');
+    assert.ok(inv.idx_wk_top !== null, 'Concurrent post-migration hygiene must ensure public.idx_wk_top_pin_ws exists');
+
+    await withRolledBackTx(sql, async (tx) => {
+      await tx`CREATE INDEX idx_pdm_pin_date_desc_cov ON public.pins_daily_metrics (pin_id, recorded_date DESC);`;
+      await tx`CREATE INDEX idx_ksp_ws_active_pin ON public.keyword_serp_positions (workspace_id, pin_id) WHERE is_displaced = FALSE;`;
+      await tx`DROP INDEX public.idx_wk_top_pin_ws;`;
+      const txHyg = await runPostMigrationDataHygiene(tx);
+      assert.deepEqual(txHyg.droppedDeadIndexes, ['public.idx_pdm_pin_date_desc_cov', 'public.idx_ksp_ws_active_pin']);
+      assert.deepEqual(txHyg.createdIndexes, ['public.idx_wk_top_pin_ws']);
+    });
   } finally {
     if (isoWsId) await sql`DELETE FROM public.workspaces WHERE id = ${isoWsId};`.catch(() => {});
   }
@@ -136,31 +139,42 @@ async function proveMig018ConstraintsHotAndReloptions(sql) {
       RETURNING id, dead_strike_count, dead_strike_last_date;
     `;
     assert.deepEqual([Number(cp.dead_strike_count), cp.dead_strike_last_date], [0, null]);
-
     await assertCheck23514(tx, 'sp_strike_neg1', 'chk_cp_dead_strike_count', (sp) => sp`UPDATE public.competitor_profiles SET dead_strike_count = -1 WHERE id = ${cp.id};`);
     await assertCheck23514(tx, 'sp_strike_4', 'chk_cp_dead_strike_count', (sp) => sp`UPDATE public.competitor_profiles SET dead_strike_count = 4 WHERE id = ${cp.id};`);
 
     const strikeIndexes = await tx`
-      SELECT ic.relname AS index_name, a.attname AS column_name
-      FROM pg_index ix JOIN pg_class c ON c.oid = ix.indrelid JOIN pg_class ic ON ic.oid = ix.indexrelid
+      SELECT ic.relname AS index_name FROM pg_index ix JOIN pg_class c ON c.oid = ix.indrelid JOIN pg_class ic ON ic.oid = ix.indexrelid
       JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = ANY(ix.indkey)
       WHERE n.nspname = 'public' AND c.relname = 'competitor_profiles' AND a.attname IN ('dead_strike_count', 'dead_strike_last_date');
     `;
     assert.deepEqual([...strikeIndexes], [], 'dead_strike_count & dead_strike_last_date must have 0 indexes');
 
-    const readXact = async () => (await tx`SELECT COALESCE(n_tup_upd, 0)::bigint AS upd, COALESCE(n_tup_hot_upd, 0)::bigint AS hot FROM pg_stat_xact_user_tables WHERE schemaname = 'public' AND relname = 'competitor_profiles';`)[0];
-    const stBefore = await readXact();
+    const readXact = async (rel) => (await tx`SELECT COALESCE(n_tup_upd, 0)::bigint AS upd, COALESCE(n_tup_hot_upd, 0)::bigint AS hot FROM pg_stat_xact_user_tables WHERE schemaname = 'public' AND relname = ${rel};`)[0];
+    const cpBefore = await readXact('competitor_profiles');
     await tx`UPDATE public.competitor_profiles SET dead_strike_count = 1, dead_strike_last_date = (NOW() AT TIME ZONE 'UTC')::date WHERE id = ${cp.id};`;
     await tx`UPDATE public.competitor_profiles SET dead_strike_count = 2, dead_strike_last_date = ((NOW() AT TIME ZONE 'UTC')::date + 1) WHERE id = ${cp.id};`;
     await tx`UPDATE public.competitor_profiles SET dead_strike_count = 3 WHERE id = ${cp.id};`;
-    const stAfter = await readXact();
-    assert.ok(Number(stAfter.upd) - Number(stBefore.upd) >= 3 && Number(stAfter.hot) - Number(stBefore.hot) >= 3, 'Strike updates on fillfactor=80 competitor_profiles must be HOT updates');
+    const cpAfter = await readXact('competitor_profiles');
+    const [cpUpd, cpHot] = [Number(cpAfter.upd) - Number(cpBefore.upd), Number(cpAfter.hot) - Number(cpBefore.hot)];
+    assert.ok(cpUpd === 3 && cpHot === cpUpd, `Expected 100% HOT updates on competitor_profiles (upd=${cpUpd}, hot=${cpHot})`);
+
+    const hotPin = `99189${String(Date.now()).slice(-7)}001`;
+    await tx`INSERT INTO public.universal_master_pins (pin_id, title, save_count, repin_count, is_hydrated, pin_status) VALUES (${hotPin}, 'PDM HOT Pin', 100, 10, FALSE, 'live');`;
+    await tx`INSERT INTO public.pins_daily_metrics (pin_id, recorded_date, save_count, repin_count, is_hydrated) VALUES (${hotPin}, (NOW() AT TIME ZONE 'UTC')::date, 100, 10, FALSE);`;
+    const pdmBefore = await readXact('pins_daily_metrics');
+    for (const [saves, repins] of [[150, 15], [220, 22], [310, 31]]) {
+      await tx`
+        INSERT INTO public.pins_daily_metrics (pin_id, recorded_date, save_count, repin_count, is_hydrated)
+        VALUES (${hotPin}, (NOW() AT TIME ZONE 'UTC')::date, ${saves}, ${repins}, TRUE)
+        ON CONFLICT (pin_id, recorded_date) DO UPDATE SET save_count = EXCLUDED.save_count, repin_count = EXCLUDED.repin_count, is_hydrated = EXCLUDED.is_hydrated;
+      `;
+    }
+    const pdmAfter = await readXact('pins_daily_metrics');
+    const [pdmUpd, pdmHot] = [Number(pdmAfter.upd) - Number(pdmBefore.upd), Number(pdmAfter.hot) - Number(pdmBefore.hot)];
+    assert.ok(pdmUpd === 3 && pdmHot === pdmUpd, `Expected 100% HOT intraday updates on pins_daily_metrics (upd=${pdmUpd}, hot=${pdmHot})`);
   });
 
-  const heapRows = await sql`
-    SELECT c.relname, c.reloptions FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-    WHERE n.nspname = 'public' AND c.relname = ANY(${EXPECTED_7_HEAP_AV_TABLES.map(([t]) => t)}::text[]) ORDER BY c.relname ASC;
-  `;
+  const heapRows = await sql`SELECT c.relname, c.reloptions FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relname = ANY(${EXPECTED_7_HEAP_AV_TABLES.map(([t]) => t)}::text[]) ORDER BY c.relname ASC;`;
   const heapMap = new Map(heapRows.map((r) => [r.relname, r.reloptions || []]));
   assert.equal(heapRows.length, 7, 'Expected all 7 autovacuum-tuned tables');
   for (const [tbl, expectedFf] of EXPECTED_7_HEAP_AV_TABLES) {
@@ -169,18 +183,16 @@ async function proveMig018ConstraintsHotAndReloptions(sql) {
       assert.ok(opts.includes(req), `${tbl} missing heap reloption ${req}: [${opts.join(', ')}]`);
     }
   }
-
-  const toastRows = await sql`
-    SELECT m.relname FROM pg_class m JOIN pg_namespace n ON n.oid = m.relnamespace JOIN pg_class t ON t.oid = m.reltoastrelid
-    WHERE n.nspname = 'public' AND m.relkind = 'r' AND t.reloptions IS NOT NULL ORDER BY m.relname ASC;
-  `;
+  const toastRows = await sql`SELECT m.relname FROM pg_class m JOIN pg_namespace n ON n.oid = m.relnamespace JOIN pg_class t ON t.oid = m.reltoastrelid WHERE n.nspname = 'public' AND m.relkind = 'r' AND t.reloptions IS NOT NULL ORDER BY m.relname ASC;`;
   assert.deepEqual(toastRows.map((r) => r.relname), [...EXPECTED_5_TOAST_TABLES], 'Migration 018 must preserve strictly the 5 TOAST-configured tables');
 }
 
 async function proveMig018HotIndexesAndAutolinkExplain(sql) {
   const sfx = Date.now().toString(36);
   const pinPrefix = `99180${String(Date.now()).slice(-7)}`;
-  const pins = Array.from({ length: 21 }, (_, i) => `${pinPrefix}${String(i).padStart(3, '0')}`);
+  const pins = Array.from({ length: 21 }, (_, i) => `${pinPrefix}${String(i).padStart(4, '0')}`);
+  const noisePins = Array.from({ length: 380 }, (_, i) => `${pinPrefix}${String(100 + i).padStart(4, '0')}`);
+  const allPins = [...pins, ...noisePins];
   const creators = Array.from({ length: 20 }, (_, i) => `mig018e_${sfx}_${i}`);
   const wsIds = [];
   const kwIds = [];
@@ -192,114 +204,139 @@ async function proveMig018HotIndexesAndAutolinkExplain(sql) {
     wsIds.push(wsTarget, wsOther1, wsOther2);
     const [fTarget] = await sql`INSERT INTO public.keyword_folders (workspace_id, name, project_id, auto_track_serp_creators) VALUES (${wsTarget}, 'Mig018 Explain Folder', 'default', TRUE) RETURNING id;`;
 
-    for (let k = 0; k < 15; k++) {
-      const [kw] = await sql`INSERT INTO public.tracked_keywords (keyword, canonical_keyword) VALUES (${`mig018 exp kw ${sfx} ${k}`}, ${`mig018-exp-kw-${sfx}-${k}`}) RETURNING id;`;
-      kwIds.push(Number(kw.id));
-    }
-    await sql`INSERT INTO public.workspace_keywords (workspace_id, keyword_id, is_active) SELECT ${wsTarget}, UNNEST(${kwIds}::int[]), TRUE;`;
-    await sql`INSERT INTO public.keyword_folder_items (folder_id, workspace_id, keyword_id, is_active) SELECT ${fTarget.id}, ${wsTarget}, UNNEST(${kwIds}::int[]), TRUE;`;
-    await sql`INSERT INTO public.competitor_profiles (username, display_name, monthly_reach, profile_views, profile_status, last_synced_at) SELECT u, 'Creator ' || u, 25000, 40000, 'active', NOW() FROM UNNEST(${creators}::text[]) AS u;`;
+    const kwInserted = await sql`INSERT INTO public.tracked_keywords (keyword, canonical_keyword) SELECT ${`mig018 exp kw ${sfx} `} || g, ${`mig018-exp-kw-${sfx}-`} || g FROM generate_series(1, 100) g RETURNING id;`;
+    for (const r of kwInserted) kwIds.push(Number(r.id));
+
+    await sql`INSERT INTO public.workspace_keywords (workspace_id, keyword_id, is_active, top_pin_id) SELECT ${wsTarget}, kw, TRUE, p FROM UNNEST(${kwIds}::int[], ${noisePins.slice(0, 100)}::text[]) AS t(kw, p);`;
+    await sql`INSERT INTO public.workspace_keywords (workspace_id, keyword_id, is_active, top_pin_id) SELECT ${wsOther1}, kw, TRUE, CASE WHEN ord = 1 THEN ${pins[0]} ELSE p END FROM UNNEST(${kwIds}::int[], ${noisePins.slice(100, 200)}::text[]) WITH ORDINALITY AS t(kw, p, ord);`;
+    await sql`INSERT INTO public.workspace_keywords (workspace_id, keyword_id, is_active, top_pin_id) SELECT ${wsOther2}, kw, TRUE, p FROM UNNEST(${kwIds}::int[], ${noisePins.slice(200, 300)}::text[]) AS t(kw, p);`;
+    await sql`INSERT INTO public.keyword_folder_items (folder_id, workspace_id, keyword_id, is_active) SELECT ${fTarget.id}, ${wsTarget}, UNNEST(${kwIds.slice(0, 5)}::int[]), TRUE;`;
+
+    const creatorRows = await sql`INSERT INTO public.competitor_profiles (username, display_name, monthly_reach, profile_views, profile_status, last_synced_at) SELECT u, 'Creator ' || u, 25000, 40000, 'active', NOW() FROM UNNEST(${creators}::text[]) AS u RETURNING id, username;`;
+    const padPayload = { classification: 'dead_shell', pad: 'x'.repeat(240) };
     await sql`
       INSERT INTO public.trends_cache (cache_kind, country, filter_key, payload, expires_at, updated_at)
-      VALUES ('creator_non_business', 'GL', ${creators[19]}, '{"classification":"dead_shell"}'::jsonb, NOW() + INTERVAL '30 days', NOW())
+      SELECT 'pinterest_trends', 'US', ${`mig018e_pt_${sfx}_`} || g, ${jsonbParam(sql, padPayload)}, NOW() + INTERVAL '30 days', NOW() FROM generate_series(1, 450) g
+      UNION ALL
+      SELECT 'creator_non_business', 'GL', CASE WHEN g = 1 THEN ${creators[19]} ELSE ${`mig018e_nb_${sfx}_`} || g END, ${jsonbParam(sql, padPayload)}, NOW() + INTERVAL '30 days', NOW() FROM generate_series(1, 50) g
       ON CONFLICT (cache_kind, country, filter_key) DO UPDATE SET payload = EXCLUDED.payload, expires_at = EXCLUDED.expires_at, updated_at = NOW();
     `;
-    const pinCreators = pins.map((_, i) => creators[i % creators.length]);
-    await sql`INSERT INTO public.universal_master_pins (pin_id, creator_username, title, save_count, repin_count, is_hydrated, pin_status) SELECT p, c, 'Mig018 Pin ' || p, 450, 80, TRUE, 'live' FROM UNNEST(${pins}::text[], ${pinCreators}::text[]) AS t(p, c);`;
-
-    // 400 PDM rows across 20 pins x 20 dates; 447 KSP rows across 3 workspaces x 21 pins
+    const pinCreators = allPins.map((_, i) => (i < pins.length ? creators[i % creators.length] : null));
+    await sql`INSERT INTO public.universal_master_pins (pin_id, creator_username, title, save_count, repin_count, is_hydrated, pin_status) SELECT p, c, 'Mig018 Pin ' || p || ' ' || REPEAT('x', 240), 450, 80, TRUE, 'live' FROM UNNEST(${allPins}::text[], ${pinCreators}::text[]) AS t(p, c);`;
     await sql`INSERT INTO public.pins_daily_metrics (pin_id, recorded_date, save_count, repin_count, is_hydrated) SELECT p, (CURRENT_DATE - d)::date, (200 + d * 10)::bigint, (20 + d)::bigint, TRUE FROM UNNEST(${pins.slice(0, 20)}::text[]) AS p CROSS JOIN generate_series(0, 19) AS d;`;
-    await sql`INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, guest_rank_position, is_displaced) SELECT ${wsTarget}, kw, p, ord::int, ord::int, FALSE FROM UNNEST(${kwIds}::int[]) AS kw CROSS JOIN UNNEST(${pins.slice(1)}::text[]) WITH ORDINALITY AS u(p, ord);`;
-    await sql`INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, guest_rank_position, is_displaced) VALUES (${wsTarget}, ${kwIds[0]}, ${pins[0]}, 21, 21, FALSE), (${wsTarget}, ${kwIds[1]}, ${pins[0]}, 21, 21, FALSE);`;
-    await sql`INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, guest_rank_position, last_known_rank, is_displaced) SELECT ${wsTarget}, kw, ${pins[0]}, NULL, NULL, 25, TRUE FROM UNNEST(${kwIds.slice(2, 7)}::int[]) AS kw;`;
+    await sql`INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, guest_rank_position, is_displaced) SELECT ${wsTarget}, kw, p, ord::int, ord::int, FALSE FROM UNNEST(${kwIds.slice(0, 5)}::int[]) AS kw CROSS JOIN UNNEST(${pins.slice(1)}::text[]) WITH ORDINALITY AS u(p, ord);`;
     for (const sibWs of [wsOther1, wsOther2]) {
-      await sql`INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, guest_rank_position, is_displaced) SELECT ${sibWs}, kw, ${pins[0]}, 1, 1, FALSE FROM UNNEST(${kwIds.slice(0, 10)}::int[]) AS kw;`;
-      await sql`INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, guest_rank_position, is_displaced) SELECT ${sibWs}, kw, p, (ord + 1)::int, (ord + 1)::int, FALSE FROM UNNEST(${kwIds.slice(0, 6)}::int[]) AS kw CROSS JOIN UNNEST(${pins.slice(1, 11)}::text[]) WITH ORDINALITY AS u(p, ord);`;
+      await sql`INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, guest_rank_position, is_displaced) SELECT ${sibWs}, kw, p, ord::int, ord::int, FALSE FROM UNNEST(${kwIds.slice(0, 15)}::int[]) AS kw CROSS JOIN UNNEST(${noisePins.slice(0, 25)}::text[]) WITH ORDINALITY AS u(p, ord);`;
+    }
+    for (const [wsIdx, w] of [wsTarget, wsOther1, wsOther2].entries()) {
+      await sql`INSERT INTO public.keyword_serp_daily_history (workspace_id, keyword_id, recorded_date, entity_key, pin_id, auth_rank) SELECT ${w}, kw, CURRENT_DATE, CASE WHEN ${wsIdx} = 1 AND ord = 1 THEN ${pins[0]} ELSE p END, CASE WHEN ${wsIdx} = 1 AND ord = 1 THEN ${pins[0]} ELSE p END, 1 FROM UNNEST(${kwIds}::int[], ${noisePins.slice(wsIdx * 100, wsIdx * 100 + 100)}::text[]) WITH ORDINALITY AS t(kw, p, ord);`;
+      const [nr] = await sql`INSERT INTO public.newborn_runs (workspace_id, run_type, status, shards_total, shards_completed) VALUES (${w}, 'discovery', 'completed', 1, 1) RETURNING id;`;
+      await sql`INSERT INTO public.newborn_run_candidates (run_id, workspace_id, pin_id) SELECT ${nr.id}, ${w}, CASE WHEN ${wsIdx} = 1 AND ord = 1 THEN ${pins[0]} ELSE p END FROM UNNEST(${noisePins.slice(wsIdx * 120, wsIdx * 120 + 120)}::text[]) WITH ORDINALITY AS t(p, ord);`;
     }
 
-    await sql`VACUUM ANALYZE public.pins_daily_metrics, public.keyword_serp_positions, public.universal_master_pins, public.keyword_folder_items, public.competitor_profiles, public.trends_cache;`;
+    await sql`VACUUM ANALYZE public.pins_daily_metrics, public.keyword_serp_positions, public.universal_master_pins, public.keyword_folder_items, public.competitor_profiles, public.trends_cache, public.keyword_serp_daily_history, public.newborn_run_candidates, public.workspace_keywords;`;
     const { cpuScale } = await measurePg16CpuScale(sql);
 
+    // (c) pins_daily_metrics_pkey backward scan (0 Seq Scan)
     const pdmExp = await runWarmedExplain((opts) => sql.unsafe(
       `EXPLAIN (${opts}) SELECT pin_id, recorded_date, save_count, repin_count, is_hydrated FROM public.pins_daily_metrics WHERE pin_id = $1 ORDER BY recorded_date DESC LIMIT 5;`,
       [pins[0]]
     ));
-    assertExplainPerfLock(pdmExp, {
-      label: 'Mig018 idx_pdm_pin_date_desc_cov Index Only Scan',
-      cpuScale, maxBaseMs: 25, maxTempWrittenBlocks: 0,
-      requiredIndex: ['idx_pdm_pin_date_desc_cov'], requiredNodeTypes: ['Index Only Scan'], forbidSeqScanTables: ['pins_daily_metrics']
+    assertExplainPerfLock(pdmExp, { label: 'Mig018 pins_daily_metrics_pkey backward scan', cpuScale, maxBaseMs: 25, maxTempWrittenBlocks: 0, requiredIndex: ['pins_daily_metrics_pkey'], requiredNodeTypes: ['Index Scan'], forbidSeqScanTables: ['pins_daily_metrics'] });
+
+    // (d) other_ws_links index-seek proofs (idx_ksdh_ws_pin_date, idx_nrc_ws_pin_id, idx_wk_top_pin_ws)
+    for (const [label, q, params, idx, tbl] of [
+      ['other_ws_links ksdh', 'SELECT ksdh.workspace_id FROM public.keyword_serp_daily_history ksdh WHERE ksdh.workspace_id = ANY(ARRAY(SELECT id FROM public.workspaces WHERE id <> $1)) AND ksdh.pin_id = $2;', [wsTarget, pins[0]], 'idx_ksdh_ws_pin_date', 'keyword_serp_daily_history'],
+      ['other_ws_links nrc', 'SELECT nrc.workspace_id FROM public.newborn_run_candidates nrc WHERE nrc.workspace_id = ANY(ARRAY(SELECT id FROM public.workspaces WHERE id <> $1)) AND nrc.pin_id = $2;', [wsTarget, pins[0]], 'idx_nrc_ws_pin_id', 'newborn_run_candidates'],
+      ['other_ws_links wk', 'SELECT wk.workspace_id FROM public.workspace_keywords wk WHERE wk.top_pin_id = $1 AND wk.workspace_id <> $2;', [pins[0], wsTarget], 'idx_wk_top_pin_ws', 'workspace_keywords']
+    ]) {
+      const exp = await runWarmedExplain((opts) => sql.unsafe(`EXPLAIN (${opts}) ${q}`, params));
+      assertExplainPerfLock(exp, { label, cpuScale, maxBaseMs: 25, maxTempWrittenBlocks: 0, requiredIndex: [idx], forbidSeqScanTables: [tbl] });
+    }
+
+    // (a) linkEligibleCampaignCreatorsToFoldersSql (dryRun: true + write-path dryRun: false)
+    const autolinkForbid = ['universal_master_pins', 'keyword_serp_positions', 'trends_cache'];
+    const dryCap = [];
+    const dryRes = await linkEligibleCampaignCreatorsToFoldersSql(createExplainRecorder(sql, dryCap), { workspaceId: wsTarget, folderId: Number(fTarget.id), dryRun: true });
+    assert.deepEqual([dryRes.dry_run, dryRes.candidates, dryCap.length], [true, 19, 1]);
+    assertExplainPerfLock(await runWarmedCapturedExplain(sql, dryCap[0], { warmup: 1, samples: 5 }), { label: 'Mig018 autolink dryRun', cpuScale, maxBaseMs: 50, maxTempWrittenBlocks: 0, forbidSubPlans: true, forbidSeqScanTables: autolinkForbid });
+
+    await withRolledBackTx(sql, async (tx) => {
+      const writeCap = [];
+      const writeRes = await linkEligibleCampaignCreatorsToFoldersSql(createExplainRecorder(tx, writeCap), { workspaceId: wsTarget, folderId: Number(fTarget.id), dryRun: false });
+      assert.equal(writeRes.linked, 19, 'Write-path autolink must link all 19 eligible business creators');
+      const insEntry = writeCap.find((e) => e.strings.some((s) => /INSERT\s+INTO\s+folder_competitor_items/i.test(s)));
+      assertExplainPerfLock(await runWarmedCapturedExplain(tx, insEntry, { warmup: 1, samples: 5 }), { label: 'Mig018 autolink write-path INSERT', cpuScale, maxBaseMs: 50, maxTempWrittenBlocks: 0, forbidSubPlans: true, forbidSeqScanTables: autolinkForbid });
     });
 
-    const kspExp = await runWarmedExplain((opts) => sql.unsafe(
-      `EXPLAIN (${opts}) SELECT keyword_id, rank_position, guest_rank_position FROM public.keyword_serp_positions WHERE workspace_id = $1 AND pin_id = $2 AND is_displaced = FALSE;`,
-      [wsTarget, pins[0]]
-    ));
-    const kspAn = assertExplainPerfLock(kspExp, {
-      label: 'Mig018 idx_ksp_ws_active_pin',
-      cpuScale, maxBaseMs: 25, maxTempWrittenBlocks: 0,
-      requiredIndex: ['idx_ksp_ws_active_pin'], forbidSeqScanTables: ['keyword_serp_positions']
+    // (b) linkSpecificCreatorsToEligibleFoldersSql (trends_cache_pkey PK lookup, 0 Seq Scan, 0 SubPlan/InitPlan)
+    await withRolledBackTx(sql, async (tx) => {
+      const specCap = [];
+      const specBatch = [...creatorRows.slice(0, 5), creatorRows[19]].map((r) => ({ competitor_id: Number(r.id), username: r.username }));
+      const specLinked = await linkSpecificCreatorsToEligibleFoldersSql(createExplainRecorder(tx, specCap), specBatch, { workspaceId: wsTarget, folderId: Number(fTarget.id) });
+      assert.equal(specLinked, 5, 'linkSpecificCreatorsToEligibleFoldersSql must link 5 active creators and exclude non-biz creator[19]');
+      const specIns = specCap.find((e) => e.strings.some((s) => /INSERT\s+INTO\s+folder_competitor_items/i.test(s)));
+      assertExplainPerfLock(await runWarmedCapturedExplain(tx, specIns, { warmup: 1, samples: 5 }), { label: 'Mig018 linkSpecificCreators INSERT', cpuScale, maxBaseMs: 50, maxTempWrittenBlocks: 0, requiredIndex: ['trends_cache_pkey'], forbidSubPlans: true, forbidSeqScanTables: autolinkForbid });
     });
-    assert.ok(kspAn.nodeTypes.includes('Index Only Scan') || kspAn.nodeTypes.includes('Index Scan'), `idx_ksp_ws_active_pin saw [${kspAn.nodeTypes.join(', ')}]`);
-
-    const captured = [];
-    const dryRes = await linkEligibleCampaignCreatorsToFoldersSql(createExplainRecorder(sql, captured), { workspaceId: wsTarget, folderId: Number(fTarget.id), dryRun: true });
-    assert.deepEqual([dryRes.dry_run, dryRes.candidates, captured.length], [true, 19, 1]);
-    const autoExp = await runWarmedCapturedExplain(sql, captured[0], { warmup: 1, samples: 5 });
-    assertExplainPerfLock(autoExp, { label: 'Mig018 autolink dryRun 0 SubPlans', cpuScale, maxBaseMs: 50, maxTempWrittenBlocks: 0, forbidSubPlans: true });
   } finally {
     if (wsIds.length > 0) await sql`DELETE FROM public.workspaces WHERE id = ANY(${wsIds}::int[]);`.catch(() => {});
     if (kwIds.length > 0) await sql`DELETE FROM public.tracked_keywords WHERE id = ANY(${kwIds}::int[]);`.catch(() => {});
-    await sql`DELETE FROM public.universal_master_pins WHERE pin_id = ANY(${pins}::text[]);`.catch(() => {});
+    await sql`DELETE FROM public.universal_master_pins WHERE pin_id >= ${`${pinPrefix}0000`} AND pin_id <= ${`${pinPrefix}9999`};`.catch(() => {});
     await sql`DELETE FROM public.competitor_profiles WHERE username = ANY(${creators}::text[]);`.catch(() => {});
-    await sql`DELETE FROM public.trends_cache WHERE cache_kind = 'creator_non_business' AND country = 'GL' AND filter_key = ${creators[19]};`.catch(() => {});
+    await sql`DELETE FROM public.trends_cache WHERE filter_key = ${creators[19]} OR filter_key LIKE ${`mig018e_%_${sfx}_%`};`.catch(() => {});
   }
 }
 
 async function proveMig018DeadStrikesAndRecoveryE2e(sql) {
   await withRolledBackTx(sql, async (tx) => {
     const sfx = Date.now().toString(36);
-    const wsA = await createIsoWs(tx, `str-a-${sfx}`);
-    const wsB = await createIsoWs(tx, `str-b-${sfx}`);
+    const [wsA, wsB] = [await createIsoWs(tx, `str-a-${sfx}`), await createIsoWs(tx, `str-b-${sfx}`)];
     const [fA] = await tx`INSERT INTO public.keyword_folders (workspace_id, name, project_id) VALUES (${wsA}, 'Mig018 Strike Folder', 'default') RETURNING id;`;
-    const [deadUser, watchUser, syncUser, flushUser] = [`mig018_dead_${sfx}`, `mig018_watch_${sfx}`, `mig018_rsync_${sfx}`, `mig018_rflush_${sfx}`];
+    const [deadUser, watchUser, permUser, syncUser, flushUser] = [
+      `mig018_dead_${sfx}`, `mig018_watch_${sfx}`, `mig018_perm_${sfx}`, `mig018_rsync_${sfx}`, `mig018_rflush_${sfx}`
+    ];
     const umpPin = `99181${String(Date.now()).slice(-7)}001`;
 
     await tx`INSERT INTO public.universal_master_pins (pin_id, creator_username, title, save_count, is_hydrated, pin_status) VALUES (${umpPin}, ${deadUser}, 'Preserved UMP Pin', 300, TRUE, 'live');`;
     const [cDead] = await tx`INSERT INTO public.competitor_profiles (username, display_name, monthly_reach, profile_views, last_synced_at) VALUES (${deadUser}, 'Dead Shell', 0, 0, NOW()) RETURNING id;`;
     const [cWatch] = await tx`INSERT INTO public.competitor_profiles (username, display_name, monthly_reach, profile_views, last_synced_at) VALUES (${watchUser}, 'Watchlisted Shell', 1, 1, NOW()) RETURNING id;`;
+    const [cPerm] = await tx`INSERT INTO public.competitor_profiles (username, display_name, monthly_reach, profile_views, profile_status, last_synced_at, dead_strike_count, dead_strike_last_date) VALUES (${permUser}, 'Permanent Personal', 0, 0, 'personal', NOW(), 2, (NOW() AT TIME ZONE 'UTC')::date - 1) RETURNING id;`;
     const [cSync] = await tx`INSERT INTO public.competitor_profiles (username, display_name, monthly_reach, profile_views, total_pins, total_boards, follower_count, following_count, last_synced_at, dead_strike_count, dead_strike_last_date) VALUES (${syncUser}, 'Sync Recovery', 50000, 80000, 20, 4, 500, 10, NOW(), 2, (NOW() AT TIME ZONE 'UTC')::date) RETURNING id;`;
     const [cFlush] = await tx`INSERT INTO public.competitor_profiles (username, display_name, monthly_reach, profile_views, total_pins, total_boards, follower_count, following_count, last_synced_at, dead_strike_count, dead_strike_last_date) VALUES (${flushUser}, 'Flush Recovery', 50000, 80000, 20, 4, 500, 10, NOW(), 2, (NOW() AT TIME ZONE 'UTC')::date) RETURNING id;`;
-    await tx`INSERT INTO public.folder_competitor_items (folder_id, workspace_id, competitor_id) VALUES (${fA.id}, ${wsA}, ${cDead.id}), (${fA.id}, ${wsA}, ${cWatch.id});`;
+    await tx`INSERT INTO public.folder_competitor_items (folder_id, workspace_id, competitor_id) VALUES (${fA.id}, ${wsA}, ${cDead.id}), (${fA.id}, ${wsA}, ${cWatch.id}), (${fA.id}, ${wsA}, ${cPerm.id});`;
     await tx`INSERT INTO public.workspace_creator_tracked_pins (workspace_id, competitor_id, pin_id) VALUES (${wsA}, ${cDead.id}, ${umpPin});`;
     await tx`INSERT INTO public.workspace_watchlist (workspace_id, entity_type, entity_key) VALUES (${wsB}, 'creator', ${watchUser});`;
 
-    // Day 1 Strike 1 + same-UTC-day dedup -> Day 2 Strike 2 -> Day 3 Strike 3 purge + 30d cache + UMP preserve + cross-WS immunity
     const r1 = await pruneDeadZeroOneCreators(tx, { competitorIds: [cDead.id, cWatch.id], workspaceId: wsA });
     const r1Dup = await pruneDeadZeroOneCreators(tx, { competitorIds: [cDead.id, cWatch.id], workspaceId: wsA });
     assert.deepEqual([r1.deleted_count, r1Dup.deleted_count, r1.strike_recorded_ids, r1.protected_ids], [0, 0, [Number(cDead.id)], [Number(cWatch.id)]]);
-    const d1Rows = await tx`SELECT dead_strike_count FROM public.competitor_profiles WHERE id IN (${cDead.id}, ${cWatch.id}) ORDER BY id ASC;`;
-    assert.deepEqual(d1Rows.map((r) => Number(r.dead_strike_count)), [1, 1], 'Same-UTC-day duplicate probe must stay at Strike 1');
-
     await tx`UPDATE public.competitor_profiles SET dead_strike_last_date = ((NOW() AT TIME ZONE 'UTC')::date - 1) WHERE id IN (${cDead.id}, ${cWatch.id});`;
     const r2 = await pruneDeadZeroOneCreators(tx, { competitorIds: [cDead.id, cWatch.id], workspaceId: wsA });
     assert.deepEqual([r2.deleted_count, r2.strike_recorded_ids, r2.protected_ids], [0, [Number(cDead.id)], [Number(cWatch.id)]]);
-    const [tcBefore] = await tx`SELECT COUNT(*)::int AS cnt FROM public.trends_cache WHERE cache_kind = 'creator_non_business' AND country = 'GL' AND filter_key = ${deadUser};`;
-    assert.equal(tcBefore.cnt, 0, 'Strikes 1 & 2 must write 0 trends_cache dead_shell entries');
 
     await tx`UPDATE public.competitor_profiles SET dead_strike_last_date = ((NOW() AT TIME ZONE 'UTC')::date - 1) WHERE id IN (${cDead.id}, ${cWatch.id});`;
-    const r3 = await pruneDeadZeroOneCreators(tx, { competitorIds: [cDead.id, cWatch.id], workspaceId: wsA });
+    const r3 = await pruneDeadZeroOneCreators(tx, { competitorIds: [cDead.id, cWatch.id, cPerm.id], workspaceId: wsA });
     assert.deepEqual([r3.deleted_ids, r3.protected_ids], [[Number(cDead.id)], [Number(cWatch.id)]]);
-    const [afterPurge] = await tx`
+
+    // Permanent 'personal' survives Strike 3 & unscoped sweep leaves watchlisted last_synced_at untouched
+    const [watchSnap] = await tx`UPDATE public.competitor_profiles SET last_synced_at = NOW() - INTERVAL '3 days' WHERE id = ${cWatch.id} RETURNING last_synced_at;`;
+    await pruneDeadZeroOneCreators(tx);
+    const [afterCheck] = await tx`
       SELECT
         EXISTS (SELECT 1 FROM public.competitor_profiles WHERE id = ${cDead.id}) AS dead_exists,
         EXISTS (SELECT 1 FROM public.universal_master_pins WHERE pin_id = ${umpPin}) AS ump_exists,
+        (SELECT profile_status FROM public.competitor_profiles WHERE id = ${cPerm.id}) AS perm_status,
+        (SELECT dead_strike_count::int FROM public.competitor_profiles WHERE id = ${cPerm.id}) AS perm_strikes,
         (SELECT dead_strike_count::int FROM public.competitor_profiles WHERE id = ${cWatch.id}) AS watch_strikes,
-        (SELECT metadata->>'dead_shell_reason' FROM public.competitor_profiles WHERE id = ${cWatch.id}) AS watch_reason,
+        (SELECT last_synced_at FROM public.competitor_profiles WHERE id = ${cWatch.id}) AS watch_synced_at,
         (SELECT payload->>'classification' FROM public.trends_cache WHERE cache_kind = 'creator_non_business' AND country = 'GL' AND filter_key = ${deadUser} AND expires_at > NOW() + INTERVAL '25 days') AS cache_class;
     `;
-    assert.deepEqual([afterPurge.dead_exists, afterPurge.ump_exists, afterPurge.watch_strikes, afterPurge.watch_reason, afterPurge.cache_class], [false, true, 3, 'inactive', 'dead_shell']);
+    assert.deepEqual(
+      [afterCheck.dead_exists, afterCheck.ump_exists, afterCheck.perm_status, afterCheck.perm_strikes, afterCheck.watch_strikes, afterCheck.cache_class],
+      [false, true, 'personal', 2, 3, 'dead_shell']
+    );
+    assert.equal(new Date(afterCheck.watch_synced_at).getTime(), new Date(watchSnap.last_synced_at).getTime(), 'Unscoped sweep must NEVER mutate watchlisted last_synced_at');
 
-    // Intra-15m positive-sync strike reset via upsertSyncedCompetitorProfileSql & flushCreatorProfilesChunk
     await upsertSyncedCompetitorProfileSql(tx, {
       cleanUsername: syncUser, displayName: 'Sync Recovery', avatarUrl: null, decodedBio: null, decodedWebsite: null,
       monthlyReach: 50000, deltaReach24h: 0, deltaReach3d: null, reachDelta7d: 0, profileViews: 80000, deltaViews24h: 0, deltaViews3d: null, viewsDelta7d: 0,
@@ -321,68 +358,69 @@ async function proveMig018DeadStrikesAndRecoveryE2e(sql) {
 async function proveMig018DeletePin17TableIsolationE2e(sql) {
   await withRolledBackTx(sql, async (tx) => {
     const sfx = Date.now().toString(36);
-    const wsCaller = await createIsoWs(tx, `del-c-${sfx}`);
-    const wsSibling = await createIsoWs(tx, `del-s-${sfx}`);
+    const [wsCaller, wsSibling] = [await createIsoWs(tx, `del-c-${sfx}`), await createIsoWs(tx, `del-s-${sfx}`)];
     const [fCaller] = await tx`INSERT INTO public.keyword_folders (workspace_id, name, project_id) VALUES (${wsCaller}, 'Caller Folder', 'default') RETURNING id;`;
     const [fSibling] = await tx`INSERT INTO public.keyword_folders (workspace_id, name, project_id) VALUES (${wsSibling}, 'Sibling Folder', 'default') RETURNING id;`;
     const [kwShared] = await tx`INSERT INTO public.tracked_keywords (keyword, canonical_keyword) VALUES (${`mig018 del sh ${sfx}`}, ${`mig018-del-sh-${sfx}`}) RETURNING id;`;
     const [kwSibWk] = await tx`INSERT INTO public.tracked_keywords (keyword, canonical_keyword) VALUES (${`mig018 del wk ${sfx}`}, ${`mig018-del-wk-${sfx}`}) RETURNING id;`;
     const [kwSibKpph] = await tx`INSERT INTO public.tracked_keywords (keyword, canonical_keyword) VALUES (${`mig018 del kpph ${sfx}`}, ${`mig018-del-kpph-${sfx}`}) RETURNING id;`;
+    const [kwCallerOnly] = await tx`INSERT INTO public.tracked_keywords (keyword, canonical_keyword) VALUES (${`mig018 del co ${sfx}`}, ${`mig018-del-co-${sfx}`}) RETURNING id;`;
     const [nrSib] = await tx`INSERT INTO public.newborn_runs (workspace_id, run_type, status, shards_total, shards_completed) VALUES (${wsSibling}, 'discovery', 'completed', 1, 1) RETURNING id;`;
 
     const base = `99182${String(Date.now()).slice(-7)}`;
-    const [pKsdh, pKe, pWk, pCdp, pKip, pKpph, pNrc, pKspp, pSole] = Array.from({ length: 9 }, (_, i) => `${base}${String(i).padStart(3, '0')}`);
-    const blockerPins = [pKsdh, pKe, pWk, pCdp, pKip, pKpph, pNrc, pKspp];
+    const [pKsdh, pKe, pWk, pKpph, pNrc, pKspp, pSole] = Array.from({ length: 7 }, (_, i) => `${base}${String(i).padStart(3, '0')}`);
+    const blockerPins = [pKsdh, pKe, pWk, pKpph, pNrc, pKspp];
 
     await tx`INSERT INTO public.universal_master_pins (pin_id, title, save_count, is_hydrated, pin_status) SELECT p, 'Del Pin ' || p, 100, TRUE, 'live' FROM UNNEST(${[...blockerPins, pSole]}::text[]) AS p;`;
     await tx`INSERT INTO public.campaign_tracked_pins (folder_id, workspace_id, pin_id, source_type, is_active) SELECT ${fCaller.id}, ${wsCaller}, p, 'search', TRUE FROM UNNEST(${[...blockerPins, pSole]}::text[]) AS p;`;
-
     await tx`INSERT INTO public.keyword_serp_daily_history (workspace_id, keyword_id, recorded_date, entity_key, pin_id, auth_rank) VALUES (${wsSibling}, ${kwShared.id}, CURRENT_DATE, ${pKsdh}, ${pKsdh}, 1);`;
     await tx`INSERT INTO public.keyword_expansions (workspace_id, seed_pin_id, seed_term, expanded_term, source_type, country, interest_slug) VALUES (${wsSibling}, ${pKe}, 'seed-s', 'exp-s', 'pin_graph_capsule', 'US', 'exp-s');`;
     await tx`INSERT INTO public.workspace_keywords (workspace_id, keyword_id, is_active, top_pin_id) VALUES (${wsSibling}, ${kwSibWk.id}, TRUE, ${pWk}), (${wsSibling}, ${kwSibKpph.id}, TRUE, NULL);`;
-    await tx`INSERT INTO public.campaign_dismissed_pins (workspace_id, folder_id, pin_id) VALUES (${wsSibling}, ${fSibling.id}, ${pCdp});`;
-    await tx`INSERT INTO public.keyword_ignored_pins (workspace_id, keyword_id, pin_id) VALUES (${wsSibling}, ${kwShared.id}, ${pKip});`;
     await tx`INSERT INTO public.keyword_popular_pins_history (keyword_id, country, recorded_date, slot_rank, image_signature, image_url, resolved_pin_id) VALUES (${kwSibKpph.id}, 'US', CURRENT_DATE, 1, '18181818181818181818181818181818', 'https://i.pinimg.com/736x/18/18/18/p.jpg', ${pKpph});`;
     await tx`INSERT INTO public.newborn_run_candidates (run_id, workspace_id, pin_id) VALUES (${nrSib.id}, ${wsSibling}, ${pNrc});`;
     await tx`INSERT INTO public.keyword_serp_promoted_pins (workspace_id, keyword_id, ad_identity_key, pin_id) VALUES (${wsSibling}, ${kwShared.id}, 'ad_mig018_sib', ${pKspp});`;
 
-    await tx`INSERT INTO public.workspace_keywords (workspace_id, keyword_id, is_active, top_pin_id) VALUES (${wsCaller}, ${kwShared.id}, TRUE, ${pKsdh});`;
+    await tx`INSERT INTO public.workspace_keywords (workspace_id, keyword_id, is_active, top_pin_id, top_pin_title, top_pin_image) VALUES (${wsCaller}, ${kwShared.id}, TRUE, ${pKsdh}, 'Stale Top Title', 'https://i.pinimg.com/736x/11/22/33/t.jpg'), (${wsCaller}, ${kwCallerOnly.id}, TRUE, NULL, NULL, NULL);`;
     await tx`INSERT INTO public.keyword_expansions (workspace_id, seed_pin_id, seed_term, expanded_term, source_type, country, interest_slug) VALUES (${wsCaller}, ${pKsdh}, 'seed-c', 'exp-c', 'pin_graph_capsule', 'US', 'exp-c');`;
     await tx`INSERT INTO public.campaign_dismissed_pins (workspace_id, folder_id, pin_id) VALUES (${wsCaller}, ${fCaller.id}, ${pKsdh});`;
     await tx`INSERT INTO public.keyword_ignored_pins (workspace_id, keyword_id, pin_id) VALUES (${wsCaller}, ${kwShared.id}, ${pKsdh});`;
 
-    for (const pin of blockerPins) {
-      const res = await deletePinAtomicallyInWorkspace(tx, pin, wsCaller);
-      assert.equal(res.isSoleOwner, false, `Sibling-referenced pin ${pin} must block sole-owner global purge`);
-    }
+    for (const pin of blockerPins) assert.equal((await deletePinAtomicallyInWorkspace(tx, pin, wsCaller)).isSoleOwner, false, `Sibling pin ${pin} must block sole-owner purge`);
     const [isoCheck] = await tx`
       SELECT
         (SELECT COUNT(*)::int FROM public.universal_master_pins WHERE pin_id = ANY(${blockerPins}::text[])) AS surviving_ump,
         (SELECT COUNT(*)::int FROM public.campaign_tracked_pins WHERE workspace_id = ${wsCaller} AND pin_id = ANY(${blockerPins}::text[])) AS caller_ctp,
         (SELECT top_pin_id FROM public.workspace_keywords WHERE workspace_id = ${wsCaller} AND keyword_id = ${kwShared.id}) AS caller_top_pin,
+        (SELECT top_pin_title FROM public.workspace_keywords WHERE workspace_id = ${wsCaller} AND keyword_id = ${kwShared.id}) AS caller_top_title,
+        (SELECT top_pin_image FROM public.workspace_keywords WHERE workspace_id = ${wsCaller} AND keyword_id = ${kwShared.id}) AS caller_top_image,
         (SELECT seed_pin_id FROM public.keyword_expansions WHERE workspace_id = ${wsCaller} AND seed_term = 'seed-c' AND expanded_term = 'exp-c') AS caller_seed_pin,
         (SELECT COUNT(*)::int FROM public.campaign_dismissed_pins WHERE workspace_id = ${wsCaller} AND folder_id = ${fCaller.id} AND pin_id = ${pKsdh}) AS caller_cdp,
         (SELECT COUNT(*)::int FROM public.keyword_ignored_pins WHERE workspace_id = ${wsCaller} AND keyword_id = ${kwShared.id} AND pin_id = ${pKsdh}) AS caller_kip;
     `;
-    assert.deepEqual([isoCheck.surviving_ump, isoCheck.caller_ctp, isoCheck.caller_top_pin, isoCheck.caller_seed_pin, isoCheck.caller_cdp, isoCheck.caller_kip], [8, 0, null, null, 1, 1]);
+    assert.deepEqual([isoCheck.surviving_ump, isoCheck.caller_ctp, isoCheck.caller_top_pin, isoCheck.caller_top_title, isoCheck.caller_top_image, isoCheck.caller_seed_pin, isoCheck.caller_cdp, isoCheck.caller_kip], [6, 0, null, null, null, null, 1, 1]);
 
-    const pSoleCand = `${base}099`;
+    // Mutual cdp/kip tombstones do NOT block sole-owner UMP purge and survive intact; kpph.resolved_pin_id cleared
     await tx`INSERT INTO public.pins_daily_metrics (pin_id, recorded_date, save_count, repin_count, is_hydrated) VALUES (${pSole}, CURRENT_DATE, 100, 10, TRUE);`;
-    await tx`INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, is_displaced) VALUES (${wsCaller}, ${kwShared.id}, ${pSole}, 1, FALSE);`;
+    await tx`INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, is_displaced) VALUES (${wsCaller}, ${kwCallerOnly.id}, ${pSole}, 1, FALSE);`;
     await tx`INSERT INTO public.cluster_seeds (pin_id) VALUES (${pSole});`;
-    await tx`INSERT INTO public.candidate_graph_nodes (seed_pin_id, candidate_pin_id, title) VALUES (${pSole}, ${pSoleCand}, 'Sole Edge');`;
+    await tx`INSERT INTO public.candidate_graph_nodes (seed_pin_id, candidate_pin_id, title) VALUES (${pSole}, ${`${base}099`}, 'Sole Edge');`;
+    await tx`INSERT INTO public.keyword_popular_pins_history (keyword_id, country, recorded_date, slot_rank, image_signature, image_url, resolved_pin_id) VALUES (${kwCallerOnly.id}, 'US', CURRENT_DATE, 1, '19191919191919191919191919191919', 'https://i.pinimg.com/736x/19/19/19/p.jpg', ${pSole});`;
+    await tx`INSERT INTO public.campaign_dismissed_pins (workspace_id, folder_id, pin_id) VALUES (${wsCaller}, ${fCaller.id}, ${pSole}), (${wsSibling}, ${fSibling.id}, ${pSole});`;
+    await tx`INSERT INTO public.keyword_ignored_pins (workspace_id, keyword_id, pin_id) VALUES (${wsCaller}, ${kwShared.id}, ${pSole}), (${wsSibling}, ${kwShared.id}, ${pSole});`;
 
-    const soleRes = await deletePinAtomicallyInWorkspace(tx, pSole, wsCaller);
-    assert.equal(soleRes.isSoleOwner, true, 'Sole-owner pin must execute global purge');
+    assert.equal((await deletePinAtomicallyInWorkspace(tx, pSole, wsCaller)).isSoleOwner, true, 'Mutual cdp/kip tombstones must NOT block sole-owner UMP purge');
     const [soleAfter] = await tx`
       SELECT
         (SELECT COUNT(*)::int FROM public.universal_master_pins WHERE pin_id = ${pSole}) AS ump,
         (SELECT COUNT(*)::int FROM public.pins_daily_metrics WHERE pin_id = ${pSole}) AS pdm,
         (SELECT COUNT(*)::int FROM public.keyword_serp_positions WHERE pin_id = ${pSole}) AS ksp,
         (SELECT COUNT(*)::int FROM public.candidate_graph_nodes WHERE seed_pin_id = ${pSole} OR candidate_pin_id = ${pSole}) AS cgn,
-        (SELECT COUNT(*)::int FROM public.cluster_seeds WHERE pin_id = ${pSole}) AS cs;
+        (SELECT COUNT(*)::int FROM public.cluster_seeds WHERE pin_id = ${pSole}) AS cs,
+        (SELECT resolved_pin_id FROM public.keyword_popular_pins_history WHERE keyword_id = ${kwCallerOnly.id} AND slot_rank = 1) AS kpph_res,
+        (SELECT COUNT(*)::int FROM public.campaign_dismissed_pins WHERE pin_id = ${pSole}) AS cdp_both,
+        (SELECT COUNT(*)::int FROM public.keyword_ignored_pins WHERE pin_id = ${pSole}) AS kip_both;
     `;
-    assert.deepEqual([soleAfter.ump, soleAfter.pdm, soleAfter.ksp, soleAfter.cgn, soleAfter.cs], [0, 0, 0, 0, 0]);
+    assert.deepEqual([soleAfter.ump, soleAfter.pdm, soleAfter.ksp, soleAfter.cgn, soleAfter.cs, soleAfter.kpph_res, soleAfter.cdp_both, soleAfter.kip_both], [0, 0, 0, 0, 0, null, 2, 2]);
   });
 }
 

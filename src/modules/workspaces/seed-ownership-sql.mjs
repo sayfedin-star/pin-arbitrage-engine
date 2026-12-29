@@ -137,7 +137,6 @@ export function workspaceCrawledGraphCandidatePinIdsSql(sql, workspaceId, cleanI
 
 export function otherWorkspaceCrawledGraphCandidateLinksSql(sql, excludeWorkspaceId, cleanPinId) {
   const wid = parsePositiveWorkspaceId(excludeWorkspaceId) || DEFAULT_WORKSPACE_ID;
-  const lowerPinId = String(cleanPinId || '').trim().toLowerCase();
   return sql`
     SELECT cpgs.workspace_id FROM candidate_graph_nodes cgn
     JOIN campaign_pin_graph_seeds cpgs ON cpgs.seed_pin_id = cgn.seed_pin_id
@@ -185,23 +184,6 @@ export function otherWorkspaceCrawledGraphCandidateLinksSql(sql, excludeWorkspac
     JOIN competitor_board_pins cbp_fcs ON cbp_fcs.pin_id = cgn_cs9.seed_pin_id
     JOIN folder_competitor_items fci_cs ON fci_cs.competitor_id = cbp_fcs.competitor_id
     WHERE cgn_cs9.candidate_pin_id = ${cleanPinId} AND fci_cs.workspace_id <> ${wid}
-    UNION
-    SELECT cpgs_s.workspace_id FROM candidate_graph_nodes cgn_s
-    JOIN campaign_pin_graph_seeds cpgs_s ON cpgs_s.seed_pin_id = cgn_s.seed_pin_id
-    WHERE cgn_s.seed_pin_id = ${cleanPinId} AND cpgs_s.workspace_id <> ${wid}
-    UNION
-    SELECT cs_own.workspace_id FROM cluster_seeds cs_self
-    JOIN (
-      SELECT cpgs_cs0.workspace_id, cpgs_cs0.seed_pin_id AS pin_id FROM campaign_pin_graph_seeds cpgs_cs0 WHERE cpgs_cs0.seed_pin_id = ${cleanPinId} AND cpgs_cs0.workspace_id <> ${wid}
-      UNION ALL SELECT ww_cs0.workspace_id, ww_cs0.entity_key AS pin_id FROM workspace_watchlist ww_cs0 WHERE ww_cs0.entity_type = 'pin' AND ww_cs0.entity_key = ${lowerPinId} AND ww_cs0.workspace_id <> ${wid}
-      UNION ALL SELECT ksp_cs0.workspace_id, ksp_cs0.pin_id FROM keyword_serp_positions ksp_cs0 WHERE ksp_cs0.pin_id = ${cleanPinId} AND ksp_cs0.workspace_id <> ${wid}
-      UNION ALL SELECT wnp_cs0.workspace_id, wnp_cs0.pin_id FROM workspace_newborn_pins wnp_cs0 WHERE wnp_cs0.pin_id = ${cleanPinId} AND wnp_cs0.workspace_id <> ${wid}
-      UNION ALL SELECT ctp_cs0.workspace_id, ctp_cs0.pin_id FROM campaign_tracked_pins ctp_cs0 WHERE ctp_cs0.pin_id = ${cleanPinId} AND ctp_cs0.workspace_id <> ${wid}
-      UNION ALL SELECT wctp_cs0.workspace_id, wctp_cs0.pin_id FROM workspace_creator_tracked_pins wctp_cs0 WHERE wctp_cs0.pin_id = ${cleanPinId} AND wctp_cs0.workspace_id <> ${wid}
-      UNION ALL SELECT ww_cw0.workspace_id, cbp_w0.pin_id FROM competitor_board_pins cbp_w0 JOIN competitor_profiles cp_w0 ON cp_w0.id = cbp_w0.competitor_id JOIN workspace_watchlist ww_cw0 ON ww_cw0.entity_type = 'creator' AND ww_cw0.entity_key = cp_w0.username WHERE cbp_w0.pin_id = ${cleanPinId} AND ww_cw0.workspace_id <> ${wid}
-      UNION ALL SELECT fci_cf0.workspace_id, cbp_f0.pin_id FROM competitor_board_pins cbp_f0 JOIN folder_competitor_items fci_cf0 ON fci_cf0.competitor_id = cbp_f0.competitor_id WHERE cbp_f0.pin_id = ${cleanPinId} AND fci_cf0.workspace_id <> ${wid}
-    ) cs_own ON cs_own.pin_id = cs_self.pin_id
-    WHERE cs_self.pin_id = ${cleanPinId}
   `;
 }
 
