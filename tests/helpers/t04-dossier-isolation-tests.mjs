@@ -160,7 +160,7 @@ export async function runDossierWorkspaceDeleteGuardsTests() {
     });
     assert.equal(ws2Del.statusCode, 404);
 
-    // WS1 shared pin -> 200 unlinked_only (no UMP delete, FOR UPDATE ran inside tx, kip scoped, CTE covers graph & competitor seeds)
+    // WS1 shared pin -> 200 tenant-blind response (no UMP delete, FOR UPDATE ran inside tx, kip/cdp preserved, CTE covers graph & competitor seeds)
     const ws1Del = await app.inject({
       method: 'DELETE',
       url: '/api/pins/1098245059167667976',
@@ -168,8 +168,9 @@ export async function runDossierWorkspaceDeleteGuardsTests() {
     });
     assert.equal(ws1Del.statusCode, 200);
     const ws1Payload = ws1Del.json();
-    assert.equal(ws1Payload.purged, false);
-    assert.equal(ws1Payload.unlinked_only, true);
+    assert.equal(ws1Payload.deleted, true);
+    assert.equal('purged' in ws1Payload, false);
+    assert.equal('unlinked_only' in ws1Payload, false);
     assert.equal(
       sharedSql.calls.some((c) => c.sql.includes('DELETE FROM universal_master_pins')),
       false,

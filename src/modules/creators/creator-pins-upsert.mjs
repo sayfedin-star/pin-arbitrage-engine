@@ -138,8 +138,8 @@ export async function upsertCompetitorPins(sql, competitorId, pins, options = {}
 export async function handleDeadZeroOrOneInPinSync(sql, profile, cleanUsername, reach, views, parsedWid) {
   if (!profile?.id) {
     return {
-      ok: true, pruned: true, deleted: true, unlinked_only: false, protected: false, username: cleanUsername,
-      monthly_reach: reach, profile_views: views, reason: 'DEAD_ZERO_OR_ONE_CREATOR'
+      ok: true, pruned: true, deleted: true, unlinked_only: false, protected: false, strike_recorded: false,
+      username: cleanUsername, monthly_reach: reach, profile_views: views, reason: 'DEAD_ZERO_OR_ONE_CREATOR'
     };
   }
   const pruneRes = await pruneDeadZeroOneCreators(sql, {
@@ -152,12 +152,14 @@ export async function handleDeadZeroOrOneInPinSync(sql, profile, cleanUsername, 
   const wasPurged = Number(pruneRes?.deleted_count || 0) > 0;
   const wasUnlinkedOnly = !wasPurged && Number(pruneRes?.unlinked_count || 0) > 0;
   const wasPruned = wasPurged || wasUnlinkedOnly;
+  const strikeRecorded = Array.isArray(pruneRes?.strike_recorded_ids) && pruneRes.strike_recorded_ids.length > 0;
   return {
     ok: true,
     pruned: wasPruned,
     deleted: wasPurged,
     unlinked_only: wasUnlinkedOnly,
     protected: Array.isArray(pruneRes?.protected_ids) && pruneRes.protected_ids.length > 0,
+    strike_recorded: strikeRecorded,
     username: cleanUsername,
     monthly_reach: reach,
     profile_views: views,

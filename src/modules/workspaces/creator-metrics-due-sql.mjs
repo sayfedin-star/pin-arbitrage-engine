@@ -9,11 +9,13 @@
 
 import { jsonbParam } from '../../db/client.mjs';
 import { parseJsonObject } from '../../utils.mjs';
+import { buildSqlOrFrag } from '../../lib/sql-fragments.mjs';
 import { assertSafeSqlColumn, assertSafeTableAlias, makeRawSqlFragment } from '../../lib/sql-guards.mjs';
 import {
   RESERVED_PINTEREST_HANDLES,
   INVALID_CREATOR_HANDLE_PREFIXES,
-  normalizePinterestUsername
+  normalizePinterestUsername,
+  toNonNegativeTelemetryMetric
 } from '../../domain/normalizers.mjs';
 
 const CREATOR_METRICS_DUE_HOURS = 20;
@@ -47,6 +49,25 @@ async function deleteTrendsCacheHandlesBatch(sql, cacheKind, usernames) {
       AND filter_key = ANY(${cleanUsers}::text[]);
   `;
   return cleanUsers.length;
+}
+
+/**
+ * Returns true iff `row` represents an existing active business row in `competitor_profiles`,
+ * strictly excluding permanent `'personal'` and `'removed_404'` tombstones.
+ */
+export function isExistingBusinessProfileRow(row) {
+  if (!row || typeof row !== 'object' || typeof row.id === 'boolean') return false;
+  const id = Number(row.id);
+  return Number.isInteger(id) && id > 0
+    && !['personal', 'removed_404'].includes(String(row.profile_status || '').trim().toLowerCase());
+}
+
+/**
+ * Canonical predicate excluding permanent `'personal'` tombstones from routine sweeps and strikes.
+ */
+export function creatorNotPersonalStatusSql(sql, alias = 'cp') {
+  const a = assertSafeTableAlias(alias);
+  return buildSqlOrFrag(sql, (t, raw) => t`(COALESCE(${raw(`${a}.profile_status`)}, 'active') <> 'personal')`);
 }
 
 /**
@@ -89,8 +110,10 @@ export function buildValidCreatorHandleWhereSql(sql, handleExpr = 'vh.username')
  *   tombstone/cooldown when `!forceRefresh`
  */
 export function buildCreatorProfileDueWhereSql(sql, { forceRefresh = false } = {}) {
-  if (forceRefresh) return sql`TRUE`;
   const notRemovedSql = creatorNotRemoved404Sql(sql, 'cp');
+  if (forceRefresh) {
+    return sql`(${notRemovedSql} AND (cp.id IS NULL OR COALESCE(cp.profile_status, 'active') <> 'personal'))`;
+  }
   return sql`(
     CASE
       WHEN (
@@ -208,7 +231,7 @@ export async function stampCreatorProfileAttemptedBatch(sql, competitorIds = [],
  * Classifies a zero-cookie `fetchUserResource` / `fetchUserProfileUnauth` response for the
  * Pre-Insertion Personal Account & Dead-Shell Gate (`business | personal | dead_shell | not_found | transient_error`).
  */
-export function classifyFetchedCreatorProfile(res, fallbackHandle = '') {
+export function classifyFetchedCreatorProfile(res, fallbackHandle = '', { isExistingBusinessProfile = false } = {}) {
   const handle = normalizePinterestUsername(res?.username || fallbackHandle) || '';
   const result = (classification, extra = {}) => ({
     handle,
@@ -233,8 +256,8 @@ export function classifyFetchedCreatorProfile(res, fallbackHandle = '') {
     return result('transient_error', { httpStatus: rawStatus });
   }
 
-  const monthlyReach = Number(res.monthly_reach ?? res.total_audience ?? 0) || 0;
-  const profileViews = Number(res.profile_views ?? res.monthly_views ?? 0) || 0;
+  const monthlyReach = toNonNegativeTelemetryMetric(res.monthly_reach ?? res.total_audience ?? 0);
+  const profileViews = toNonNegativeTelemetryMetric(res.profile_views ?? res.monthly_views ?? 0);
   const totalPins = Number(res.total_pins ?? res.pin_count ?? 0) || 0;
   const totalBoards = Number(res.total_boards ?? res.board_count ?? 0) || 0;
   const followerCount = Number(res.follower_count ?? 0) || 0;
@@ -259,6 +282,9 @@ export function classifyFetchedCreatorProfile(res, fallbackHandle = '') {
   });
 
   if (accountType === 'personal') return result('personal', { payload: buildCachePayload('personal') });
+  if (isExistingBusinessProfile === true && (hasNoBusinessReach || isOneOneSentinel)) {
+    return result('dead_shell', { shouldCache30d: false, payload: buildCachePayload('dead_shell') });
+  }
   if ((isZeroOrOneShellCounts && (hasNoBusinessReach || isOneOneSentinel) && followerCount <= 1) || isOneOneSentinel) {
     return result('dead_shell', { payload: buildCachePayload('dead_shell') });
   }

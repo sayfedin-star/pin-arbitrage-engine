@@ -148,7 +148,7 @@ async function proveCrossWorkspacePinDeletionIsolation(sql) {
       `;
 
       const delRes = await deletePinAtomicallyInWorkspace(tx, pShared, ws1);
-      assert.equal(delRes.isSoleOwner, true, 'WS1 must be sole organic owner');
+      assert.equal(delRes.isSoleOwner, false, 'WS2 promoted-pin reference must block sole-owner UMP purge');
 
       const [counts] = await tx`
         SELECT
@@ -157,7 +157,7 @@ async function proveCrossWorkspacePinDeletionIsolation(sql) {
           (SELECT COUNT(*)::int FROM public.keyword_serp_promoted_pins WHERE workspace_id = ${ws1} AND pin_id = ${pShared}) AS ws1_prom,
           (SELECT COUNT(*)::int FROM public.keyword_serp_promoted_pins WHERE workspace_id = ${ws2} AND pin_id = ${pShared}) AS ws2_prom;
       `;
-      assert.deepEqual([counts.ump_cnt, counts.ws1_ksp, counts.ws1_prom, counts.ws2_prom], [0, 0, 0, 1]);
+      assert.deepEqual([counts.ump_cnt, counts.ws1_ksp, counts.ws1_prom, counts.ws2_prom], [1, 0, 0, 1]);
 
       const [ws2Row] = await tx`
         SELECT pin_id, advertiser_name, title

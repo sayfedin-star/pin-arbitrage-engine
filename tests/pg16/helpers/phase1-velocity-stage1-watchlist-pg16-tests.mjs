@@ -374,13 +374,18 @@ export async function runPg16Phase1VelocityStage1WatchlistTests(sql) {
     const ownFB = await tx`SELECT wnp.pin_id FROM public.workspace_newborn_pins wnp WHERE wnp.workspace_id = ${wsA.id} AND ${buildFolderNewbornOwnershipSql(tx, wsA.id, fB.id)} ORDER BY wnp.pin_id;`;
     assert.deepEqual([ownFA.map((r) => r.pin_id), ownFB.map((r) => r.pin_id)], [[pinDefaultEmpty], [pinShared]]);
 
-    // Cross-workspace Watchlist protection in pruneDeadZeroOneCreators for BOTH (0,0) and (1,1) dead creators
+    // Cross-workspace Watchlist protection in 3-strike pruneDeadZeroOneCreators for BOTH (0,0) and (1,1) dead creators
     const [cDead00Prot] = await tx`INSERT INTO public.competitor_profiles (username, monthly_reach, profile_views, last_synced_at) VALUES ('wl_dead00_other_ws', 0, 0, NOW()) RETURNING id;`;
     const [cDead11Prot] = await tx`INSERT INTO public.competitor_profiles (username, monthly_reach, profile_views, last_synced_at) VALUES ('wl_dead11_other_ws', 1, 1, NOW()) RETURNING id;`;
     const [cDead00Unw] = await tx`INSERT INTO public.competitor_profiles (username, monthly_reach, profile_views, last_synced_at) VALUES ('wl_dead00_unwatched', 0, 0, NOW()) RETURNING id;`;
     await tx`INSERT INTO public.folder_competitor_items (folder_id, workspace_id, competitor_id) VALUES (${fA.id}, ${wsA.id}, ${cDead00Prot.id}), (${fA.id}, ${wsA.id}, ${cDead11Prot.id}), (${fA.id}, ${wsA.id}, ${cDead00Unw.id});`;
     await tx`INSERT INTO public.workspace_watchlist (workspace_id, entity_type, entity_key) VALUES (${wsB.id}, 'creator', 'wl_dead00_other_ws'), (${wsB.id}, 'creator', 'wl_dead11_other_ws');`;
 
+    const strike1Prune = await pruneDeadZeroOneCreators(tx, { competitorIds: [cDead00Prot.id, cDead11Prot.id, cDead00Unw.id], workspaceId: wsA.id });
+    assert.deepEqual([strike1Prune.deleted_ids, strike1Prune.strike_recorded_ids], [[], [Number(cDead00Unw.id)]]);
+    assert.deepEqual(strike1Prune.protected_ids.sort((a, b) => a - b), [Number(cDead00Prot.id), Number(cDead11Prot.id)].sort((a, b) => a - b));
+
+    await tx`UPDATE public.competitor_profiles SET dead_strike_count = 2, dead_strike_last_date = (NOW() AT TIME ZONE 'UTC')::date - 1 WHERE id IN (${cDead00Prot.id}, ${cDead11Prot.id}, ${cDead00Unw.id});`;
     const scopedPrune = await pruneDeadZeroOneCreators(tx, { competitorIds: [cDead00Prot.id, cDead11Prot.id, cDead00Unw.id], workspaceId: wsA.id });
     assert.deepEqual(scopedPrune.deleted_ids, [Number(cDead00Unw.id)]);
     assert.deepEqual(scopedPrune.protected_ids.sort((a, b) => a - b), [Number(cDead00Prot.id), Number(cDead11Prot.id)].sort((a, b) => a - b));
@@ -388,8 +393,8 @@ export async function runPg16Phase1VelocityStage1WatchlistTests(sql) {
     const globalPrune = await pruneDeadZeroOneCreators(tx, { competitorIds: [cDead00Prot.id, cDead11Prot.id] });
     assert.deepEqual([globalPrune.deleted_count, globalPrune.protected_ids.length], [0, 2]);
 
-    const surviving = await tx`SELECT username, metadata->>'dead_shell_reason' AS profile_status FROM public.competitor_profiles WHERE id IN (${cDead00Prot.id}, ${cDead11Prot.id}, ${cDead00Unw.id}) ORDER BY username;`;
-    assert.deepEqual(surviving.map((r) => [r.username, r.profile_status]), [['wl_dead00_other_ws', 'inactive'], ['wl_dead11_other_ws', 'inactive']]);
+    const surviving = await tx`SELECT username, dead_strike_count, metadata->>'dead_shell_reason' AS profile_status FROM public.competitor_profiles WHERE id IN (${cDead00Prot.id}, ${cDead11Prot.id}, ${cDead00Unw.id}) ORDER BY username;`;
+    assert.deepEqual(surviving.map((r) => [r.username, Number(r.dead_strike_count), r.profile_status]), [['wl_dead00_other_ws', 3, 'inactive'], ['wl_dead11_other_ws', 3, 'inactive']]);
     const [wsBWatchCnt] = await tx`SELECT COUNT(*)::int AS cnt FROM public.workspace_watchlist WHERE workspace_id = ${wsB.id} AND entity_type = 'creator';`;
     assert.equal(wsBWatchCnt.cnt, 2);
   });

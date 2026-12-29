@@ -20,18 +20,18 @@ import {
   lockCreatorDismissalTx
 } from '../workspaces/creator-dismissals-sql.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../workspaces/settings-helpers.mjs';
-import {
-  creatorIsNonBusinessCachedSql,
-  creatorIsPersonalSql,
-  creatorNotRemoved404StatusSql
-} from '../workspaces/entity-status-sql.mjs';
 import { buildCampaignFiveSurfacePinsSql } from '../workspaces/campaign-scope-sql.mjs';
-import { buildValidCreatorHandleWhereSql } from '../workspaces/creator-metrics-due-sql.mjs';
+import {
+  CREATOR_NON_BUSINESS_CACHE_KIND,
+  buildValidCreatorHandleWhereSql
+} from '../workspaces/creator-metrics-due-sql.mjs';
 import {
   parseOptionalPositiveIntId,
   normalizePositiveIntIdArray,
-  buildPinCreatorHandlesLateralSql
+  buildPinCreatorRawHandlesLateralSql
 } from '../workspaces/campaign-creators-surface-sql.mjs';
+
+const CREATOR_NON_BUSINESS_CACHE_COUNTRY = 'GL';
 
 function buildEligibleFoldersCteSql(sql, { workspaceId = null, folderId = null, keywordIds = null } = {}) {
   const cleanWid = parseOptionalPositiveIntId(workspaceId);
@@ -69,11 +69,8 @@ function buildEligibleAutolinkCtesSql(db, { workspaceId = null, folderId = null,
   const eligibleFoldersSql = buildEligibleFoldersCteSql(db, { workspaceId, folderId, keywordIds: cleanKwIds });
   const surfacePinsSql = buildCampaignFiveSurfacePinsSql(db, { foldersCteAlias: 'eligible_folders', keywordIds: cleanKwIds });
   const livePinSql = liveMasterPinPredicateSql(db, 'ump');
-  const pinHandlesSql = buildPinCreatorHandlesLateralSql(db, { umpAlias: 'ump', lateralAlias: 'h' });
+  const pinHandlesSql = buildPinCreatorRawHandlesLateralSql(db, { umpAlias: 'ump', lateralAlias: 'h' });
   const validHandleSql = buildValidCreatorHandleWhereSql(db, 'ph.username');
-  const notRemoved404Sql = creatorNotRemoved404StatusSql(db, 'cp');
-  const isPersonalCpSql = creatorIsPersonalSql(db, { cpAlias: 'cp' });
-  const nonBusinessCachedSql = creatorIsNonBusinessCachedSql(db, { handleExpr: 'cp.username' });
   const notDismissedSql = buildFolderNotDismissedCreatorSql(db, {
     workspaceIdExpr: 'sfp.workspace_id',
     folderIdExpr: 'sfp.folder_id',
@@ -83,9 +80,19 @@ function buildEligibleAutolinkCtesSql(db, { workspaceId = null, folderId = null,
 
   return db`
     WITH eligible_folders AS MATERIALIZED (${eligibleFoldersSql}),
-    surface_folder_pins AS MATERIALIZED (${surfacePinsSql}),
+    surface_folder_pins AS MATERIALIZED (
+      SELECT DISTINCT raw_sp.folder_id, raw_sp.workspace_id, raw_sp.pin_id
+      FROM (${surfacePinsSql}) raw_sp
+    ),
     distinct_surface_pins AS MATERIALIZED (
       SELECT DISTINCT sp.pin_id FROM surface_folder_pins sp
+    ),
+    non_biz_handles AS MATERIALIZED (
+      SELECT tc_nb.filter_key AS username
+      FROM trends_cache tc_nb
+      WHERE tc_nb.cache_kind = ${CREATOR_NON_BUSINESS_CACHE_KIND}
+        AND tc_nb.country = ${CREATOR_NON_BUSINESS_CACHE_COUNTRY}
+        AND tc_nb.expires_at > NOW()
     ),
     pin_handles AS (
       SELECT DISTINCT dsp.pin_id, LOWER(TRIM(BOTH FROM REPLACE(COALESCE(h.raw_username, ''), '@', ''))) AS username
@@ -99,11 +106,12 @@ function buildEligibleAutolinkCtesSql(db, { workspaceId = null, folderId = null,
       SELECT ph.pin_id, cp.id AS competitor_id, cp.username
       FROM pin_handles ph
       JOIN competitor_profiles cp ON cp.username = ph.username
+      LEFT JOIN non_biz_handles nbh ON nbh.username = cp.username
       WHERE ph.username <> ''
         AND ${validHandleSql}
-        AND ${notRemoved404Sql}
-        AND NOT COALESCE(${isPersonalCpSql}, FALSE)
-        AND NOT COALESCE(${nonBusinessCachedSql}, FALSE)
+        AND COALESCE(cp.profile_status, 'active') NOT IN ('removed_404', 'personal')
+        AND cp.deleted_at IS NULL
+        AND nbh.username IS NULL
     ),
     candidate_links AS (
       SELECT DISTINCT
@@ -119,6 +127,8 @@ function buildEligibleAutolinkCtesSql(db, { workspaceId = null, folderId = null,
     )
   `;
 }
+
+export { buildEligibleAutolinkCtesSql as buildEligibleAutolinkCtesSqlForTest };
 
 /**
  * Set-based forward index-driven 5-surface x 4-col campaign creator auto-linker.
@@ -271,10 +281,7 @@ export async function linkSpecificCreatorsToEligibleFoldersSql(sql, activeRows =
     const eligibleFoldersSql = buildEligibleFoldersCteSql(tx, { workspaceId, folderId });
     const surfacePinsSql = buildCampaignFiveSurfacePinsSql(tx, { foldersCteAlias: 'eligible_folders' });
     const livePinSql = liveMasterPinPredicateSql(tx, 'ump');
-    const pinHandlesSql = buildPinCreatorHandlesLateralSql(tx, { umpAlias: 'ump', lateralAlias: 'h' });
-    const notRemoved404Sql = creatorNotRemoved404StatusSql(tx, 'cp');
-    const isPersonalCpSql = creatorIsPersonalSql(tx, { cpAlias: 'cp' });
-    const nonBusinessCachedSql = creatorIsNonBusinessCachedSql(tx, { handleExpr: 'cp.username' });
+    const pinHandlesSql = buildPinCreatorRawHandlesLateralSql(tx, { umpAlias: 'ump', lateralAlias: 'h' });
     const notDismissedSql = buildFolderNotDismissedCreatorSql(tx, {
       workspaceIdExpr: 'sfp.workspace_id',
       folderIdExpr: 'sfp.folder_id',
@@ -290,12 +297,28 @@ export async function linkSpecificCreatorsToEligibleFoldersSql(sql, activeRows =
         SELECT cp.id AS competitor_id, cp.username
         FROM jsonb_to_recordset(${jsonbParam(tx, cleanRows)}) AS u(competitor_id int, username text)
         JOIN competitor_profiles cp ON cp.id = u.competitor_id AND cp.username = u.username
-        WHERE ${notRemoved404Sql}
-          AND NOT COALESCE(${isPersonalCpSql}, FALSE)
-          AND NOT COALESCE(${nonBusinessCachedSql}, FALSE)
+        WHERE COALESCE(cp.profile_status, 'active') NOT IN ('removed_404', 'personal')
+          AND cp.deleted_at IS NULL
+      ),
+      non_biz_handles AS MATERIALIZED (
+        SELECT tc_nb.filter_key AS username
+        FROM trends_cache tc_nb
+        WHERE tc_nb.cache_kind = ${CREATOR_NON_BUSINESS_CACHE_KIND}
+          AND tc_nb.country = ${CREATOR_NON_BUSINESS_CACHE_COUNTRY}
+          AND tc_nb.filter_key = ANY(${cleanUsernames}::text[])
+          AND tc_nb.expires_at > NOW()
+      ),
+      eligible_incoming AS MATERIALIZED (
+        SELECT cp.competitor_id, cp.username
+        FROM incoming cp
+        LEFT JOIN non_biz_handles nbh ON nbh.username = cp.username
+        WHERE nbh.username IS NULL
       ),
       eligible_folders AS MATERIALIZED (${eligibleFoldersSql}),
-      surface_folder_pins AS MATERIALIZED (${surfacePinsSql}),
+      surface_folder_pins AS MATERIALIZED (
+        SELECT DISTINCT raw_sp.folder_id, raw_sp.workspace_id, raw_sp.pin_id
+        FROM (${surfacePinsSql}) raw_sp
+      ),
       distinct_surface_pins AS MATERIALIZED (
         SELECT DISTINCT sp.pin_id FROM surface_folder_pins sp
       ),
@@ -304,7 +327,7 @@ export async function linkSpecificCreatorsToEligibleFoldersSql(sql, activeRows =
         FROM distinct_surface_pins dsp
         JOIN universal_master_pins ump ON ump.pin_id = dsp.pin_id
         ${pinHandlesSql}
-        JOIN incoming inc
+        JOIN eligible_incoming inc
           ON inc.username = LOWER(TRIM(BOTH FROM REPLACE(COALESCE(h.raw_username, ''), '@', '')))
         WHERE ${livePinSql}
           AND h.raw_username IS NOT NULL AND BTRIM(h.raw_username) <> ''

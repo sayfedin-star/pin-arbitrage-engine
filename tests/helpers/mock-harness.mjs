@@ -49,7 +49,8 @@ export const EXPECTED_CANONICAL_MIGRATIONS = Object.freeze([
   Object.freeze({ version: '014', name: 'schema_clean_slate_mirror' }),
   Object.freeze({ version: '015', name: 'adaptive_cookie_pool_and_lease_index' }),
   Object.freeze({ version: '016', name: 'pg16_jsonb_compaction_and_safe_indexes' }),
-  Object.freeze({ version: '017', name: 'phase1b_work_batches' })
+  Object.freeze({ version: '017', name: 'phase1b_work_batches' }),
+  Object.freeze({ version: '018', name: 'dead_strikes_hot_indexes_and_schema_hygiene' })
 ]);
 
 export function okJson(body, status = 200) {

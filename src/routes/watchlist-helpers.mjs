@@ -19,9 +19,14 @@ import {
 import { invalidateWorkspaceMutation } from '../modules/workspaces/workspace-invalidation.mjs';
 import { handleRouteContractError } from './route-contract.mjs';
 import { fetchUserResource } from '../core/pinterest/index.mjs';
-import { syncCompetitorProfile } from '../modules/creators/competitors-crud.mjs';
+import { markCompetitorRemoved404, pruneDeadZeroOneCreators, syncCompetitorProfile } from '../modules/creators/competitors-crud.mjs';
+import { isNonActiveProfileSyncResult } from '../modules/creators/competitors-profile-sync-helpers.mjs';
 import { quickPulseCreator } from '../modules/creators/creator-harvest-and-archive.mjs';
-import { classifyFetchedCreatorProfile, upsertCreatorNonBusinessCacheBatch } from '../modules/workspaces/creator-metrics-due-sql.mjs';
+import {
+  classifyFetchedCreatorProfile,
+  isExistingBusinessProfileRow,
+  upsertCreatorNonBusinessCacheBatch
+} from '../modules/workspaces/creator-metrics-due-sql.mjs';
 import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
 import { bulkUpdateWatchlistItems } from '../modules/workspaces/watchlist-service.mjs';
 import { parseBulkWatchlistIds, normalizeBulkUpdatePayload, ensureWatchlistCompetitorProfileRow } from '../modules/workspaces/watchlist-bulk.mjs';
@@ -135,7 +140,8 @@ export function parseWatchlistItemId(request) {
 export async function runGateBeforeInsertCreatorPulse(sql, env, reply, workspaceId, cleanKey) {
   const existingRows = await sql`
     SELECT id, username, display_name, avatar_url, website_url, monthly_reach, profile_views,
-           total_pins, total_boards, follower_count, delta_reach_24h, delta_views_24h, last_synced_at, metadata
+           total_pins, total_boards, follower_count, delta_reach_24h, delta_views_24h,
+           profile_status, last_synced_at, metadata
     FROM competitor_profiles WHERE username = ${cleanKey} LIMIT 1;
   `;
   const existingProf = Array.isArray(existingRows) ? (existingRows[0] || null) : null;
@@ -146,14 +152,31 @@ export async function runGateBeforeInsertCreatorPulse(sql, env, reply, workspace
   if (cb?.active) return { ok: false, response: sendBreaker429(reply, cb) };
 
   const liveRes = await fetchUserResource(cleanKey, '', { timeoutMs: 6500 });
-  const classified = classifyFetchedCreatorProfile(liveRes, cleanKey);
+  const classified = classifyFetchedCreatorProfile(liveRes, cleanKey, {
+    isExistingBusinessProfile: isExistingBusinessProfileRow(existingProf)
+  });
   if (classified.classification === 'not_found') {
-    await upsertCreatorNonBusinessCacheBatch(sql, [classified]);
+    if (existingProf?.id) {
+      await markCompetitorRemoved404(sql, {
+        entries: [{ id: existingProf.id, username: cleanKey, httpStatus: classified.httpStatus || 404 }]
+      });
+    }
+    if (classified.shouldCache30d) await upsertCreatorNonBusinessCacheBatch(sql, [classified]);
     return { ok: false, response: jsonResponse({ success: false, error: 'CREATOR_NOT_FOUND', message: `@${cleanKey} does not exist on Pinterest and was not added to Watchlist.` }, 404, -1) };
   }
   if (classified.classification === 'personal' || classified.classification === 'dead_shell') {
-    await upsertCreatorNonBusinessCacheBatch(sql, [classified]);
     const isPersonal = classified.classification === 'personal';
+    if (classified.shouldCache30d) {
+      await upsertCreatorNonBusinessCacheBatch(sql, [classified]);
+    } else if (!isPersonal && existingProf?.id) {
+      await pruneDeadZeroOneCreators(sql, {
+        competitorIds: [existingProf.id],
+        includeUnsynced: true,
+        confirmedDead: true,
+        deadReason: 'inactive',
+        workspaceId
+      });
+    }
     return {
       ok: false,
       response: jsonResponse({
@@ -193,7 +216,7 @@ export async function runInlineZeroCookieMetricsSync(sql, workspaceId, username,
       return synced;
     }
   });
-  if (pulse?.pruned || pulse?.protected || !capturedProfile) return pulse;
+  if (isNonActiveProfileSyncResult(pulse) || isNonActiveProfileSyncResult(capturedProfile) || !capturedProfile) return pulse;
   const pickNum = (a, b) => (Number(a || 0) > 0 ? Number(a) : Number(b || 0));
   return {
     ...pulse, monthly_reach: pickNum(pulse.monthly_reach, capturedProfile.monthly_reach),

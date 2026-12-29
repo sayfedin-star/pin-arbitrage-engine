@@ -119,10 +119,13 @@ export async function runSnapshotTxLockTest() {
 }
 
 export async function runWorkspaceMultiStrikeDeadSyncTest() {
-  const makeSyncSql = ({ isWatchlisted = true, reaped = true } = {}) => {
+  const makeSyncSql = ({ isWatchlisted = true, reaped = true, strikeCount = 2, lastDate = '2026-12-01', matchScoped = true } = {}) => {
     const log = [];
     const sql = createMockSql((q) => {
       log.push(q);
+      if (/FROM competitor_profiles cp/i.test(q) && /AS is_watchlisted/i.test(q)) {
+        return matchScoped ? [{ id: 55, username: 'sole_full_chef', is_watchlisted: isWatchlisted, dead_strike_count: strikeCount, dead_strike_last_date: lastDate }] : [];
+      }
       if (/FROM competitor_profiles cp[\s\S]*NOT EXISTS/i.test(q)) return reaped ? [{ id: 55 }] : [];
       if (/FROM competitor_profiles/i.test(q)) {
         return [{
@@ -130,8 +133,11 @@ export async function runWorkspaceMultiStrikeDeadSyncTest() {
           username: 'sole_full_chef',
           monthly_reach: 0,
           profile_views: 0,
+          profile_status: 'active',
           last_synced_at: '2026-12-01T00:00:00Z',
           is_watchlisted: isWatchlisted,
+          dead_strike_count: strikeCount,
+          dead_strike_last_date: lastDate,
           metadata: {}
         }];
       }
@@ -142,6 +148,20 @@ export async function runWorkspaceMultiStrikeDeadSyncTest() {
   };
 
   const deadFetch = async () => ({ ok: true, monthly_reach: 0, profile_views: 0 });
+
+  // Strike 1 & Strike 2 across all 3 sync entry points: non-destructive (FOR NO KEY UPDATE, 0 DELETEs, 0 trends_cache) + strike_recorded: true
+  for (const sc of [0, 1]) {
+    const s1ProfSql = makeSyncSql({ isWatchlisted: false, strikeCount: sc, lastDate: sc === 0 ? null : '2026-12-01' });
+    const s1Prof = await syncCompetitorProfile(s1ProfSql, 'sole_full_chef', '', { workspaceId: 1, fetchUserResource: deadFetch });
+    const s1Track = await trackCompetitor(makeSyncSql({ isWatchlisted: false, strikeCount: sc, lastDate: sc === 0 ? null : '2026-12-01' }), { username: 'sole_full_chef', monthly_reach: 0, profile_views: 0, is_synced: true, workspaceId: 1 });
+    const s1Pin = await syncCompetitorPins(makeSyncSql({ isWatchlisted: false, strikeCount: sc, lastDate: sc === 0 ? null : '2026-12-01' }), 55, 'sole_full_chef', { workspaceId: 1, profileTelemetry: { monthly_reach: 1, profile_views: 1 } });
+    assert.deepEqual([s1Prof.pruned, s1Prof.strike_recorded, s1Track.strike_recorded, s1Pin.strike_recorded], [false, true, true, true]);
+    assert.ok(s1ProfSql.log.some((q) => /FOR NO KEY UPDATE/i.test(q)));
+    assert.equal(s1ProfSql.log.some((q) => /DELETE FROM|INSERT INTO trends_cache/i.test(q)), false);
+  }
+  // 0-row scoped match (e.g. foreign workspace) must return strike_recorded: false
+  const noMatchTrack = await trackCompetitor(makeSyncSql({ isWatchlisted: false, matchScoped: false }), { username: 'sole_full_chef', monthly_reach: 0, profile_views: 0, is_synced: true, workspaceId: 2 });
+  assert.deepEqual([noMatchTrack.pruned, noMatchTrack.strike_recorded], [false, false]);
 
   // Explicit watchlisted creator stays protected with last_synced_at = NOW() + profile_status across all 3 sync entry points
   const wlSql = makeSyncSql({ isWatchlisted: true });
@@ -169,8 +189,9 @@ export async function runWorkspaceMultiStrikeDeadSyncTest() {
   });
   assert.equal(wlPin.pruned, false);
   assert.equal(wlPin.protected, true);
+  assert.equal(wlPin.strike_recorded, false);
 
-  // Non-watchlisted dead creator shared across workspaces unlinks caller workspace only on single strike
+  // Non-watchlisted dead creator shared across workspaces unlinks caller workspace only on Strike 3
   const sharedSql = makeSyncSql({ isWatchlisted: false, reaped: false });
   const sharedRes = await syncCompetitorProfile(sharedSql, 'sole_full_chef', '', {
     workspaceId: 2, fetchUserResource: deadFetch
@@ -180,7 +201,7 @@ export async function runWorkspaceMultiStrikeDeadSyncTest() {
   assert.equal(sharedRes.unlinked_only, true);
   assert.equal(sharedSql.log.some((q) => /DELETE FROM competitor_profiles/i.test(q)), false);
 
-  // Non-watchlisted dead sole-owner creator is immediately reaped on single strike
+  // Non-watchlisted dead sole-owner creator is reaped on Strike 3
   const soleSql = makeSyncSql({ isWatchlisted: false, reaped: true });
   const soleRes = await syncCompetitorProfile(soleSql, 'sole_full_chef', '', {
     workspaceId: 1, fetchUserResource: deadFetch

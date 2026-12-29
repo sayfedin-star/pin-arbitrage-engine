@@ -84,6 +84,7 @@ import { runPr09bRetentionToastReclamationPg16Tests } from './helpers/pr09b-rete
 import { runMig015Pr09aAdaptiveCookiePoolPg16Tests } from './helpers/mig015-pr09a-adaptive-cookie-pool-pg16-tests.mjs';
 import { runMig016Pr10JsonbCompactionPg16Tests } from './helpers/mig016-pr10-jsonb-compaction-pg16-tests.mjs';
 import { runMig017Pr13Phase1BWorkBatchesPg16Tests } from './helpers/mig017-pr13-phase1b-work-batches-pg16-tests.mjs';
+import { runMig018Pr14StorageStrikesAndAutolinkPg16Tests } from './helpers/mig018-pr14-storage-strikes-and-autolink-pg16-tests.mjs';
 
 const DATABASE_URL = String(process.env.DATABASE_URL || '').trim();
 const REQUIRE_PG16 = process.env.PAE_REQUIRE_PG16 === '1';
@@ -365,5 +366,9 @@ describe('PG16 Real-Database Integration (001..014 Canonical Schema & Behavioral
 
   it('proves PR-13 Migration 017 phase1b_work_batches catalog/LZ4/CHECK/FK/CASCADE, 2-connection SKIP LOCKED queue, batch_no=-1 seeding, Class A 24h retention & 0-Sort split-index EXPLAINs', async () => {
     await runMig017Pr13Phase1BWorkBatchesPg16Tests(sql, DATABASE_URL);
+  });
+
+  it('proves PR-14 Migration 018 zero-lock-stacking schema/100% HOT PDM+strike/autovacuum/replay locks, idx_wk_top_pin_ws/ksdh/nrc/autolink EXPLAINs, 3-strike dead-creator pruning & recovery reset, and 15-table pin delete isolation', async () => {
+    await runMig018Pr14StorageStrikesAndAutolinkPg16Tests(sql);
   });
 });

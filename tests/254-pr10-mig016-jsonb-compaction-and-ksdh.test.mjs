@@ -407,9 +407,10 @@ describe('254D. Workspace-Expanded KSDH SQL Predicates (0 Unindexed pin_id-Only 
     assert.equal(delRes.isSoleOwner, true);
 
     const ksdhDeletes = delSql.calls.filter((c) => /DELETE\s+FROM\s+keyword_serp_daily_history/i.test(c.sql));
-    assert.equal(ksdhDeletes.length, 2, 'Sole-owner delete must execute caller-WS and workspace-expanded KSDH deletes');
+    assert.equal(ksdhDeletes.length, 1, 'Sole-owner delete must execute only the single caller-WS KSDH delete (0 dead cross-WS 2nd delete)');
     assert.match(ksdhDeletes[0].sql, /WHERE\s+workspace_id\s*=\s*\$\d+\s+AND\s+pin_id\s*=\s*\$\d+/i);
-    assert.match(ksdhDeletes[1].sql, /WHERE\s+workspace_id\s*=\s*ANY\s*\(\s*ARRAY\s*\(\s*SELECT\s+id\s+FROM\s+workspaces\s*\)\s*\)\s+AND\s+pin_id\s*=\s*\$\d+/i);
+    const ownerCheck = delSql.calls.find((c) => /other_workspace_count/i.test(c.sql));
+    assert.match(ownerCheck?.sql || '', /FROM\s+keyword_serp_daily_history\s+ksdh\s+WHERE\s+ksdh\.workspace_id\s*=\s*ANY\s*\(\s*ARRAY\s*\(\s*SELECT\s+id\s+FROM\s+(?:public\.)?workspaces\s+WHERE\s+id\s*<>\s*\$\d+\s*\)\s*\)\s+AND\s+ksdh\.pin_id\s*=\s*\$\d+/i);
     for (const c of ksdhDeletes) assert.equal(/WHERE\s+pin_id\s*=/i.test(c.sql), false, 'Zero unindexed pin_id-only KSDH DELETE queries allowed');
 
     // buildPinSerpCampaignsAndNewbornSql with cleanWid = 2

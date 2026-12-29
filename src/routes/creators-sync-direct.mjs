@@ -10,6 +10,7 @@ import { isTransientPgConnectionError } from '../db/client.mjs';
 import { isFatalPgSqlError } from '../db/retry.mjs';
 import { isPidgetsHostAlias } from '../lib/pinterest-hosts.mjs';
 import { syncCompetitorProfile } from '../modules/creators/competitors-crud.mjs';
+import { isNonActiveProfileSyncResult } from '../modules/creators/competitors-profile-sync-helpers.mjs';
 import { getOrSyncBoardDetail, syncCompetitorBoardPins } from '../modules/creators/boards-service.mjs';
 import { quickPulseCreator, runFullSweepCreator } from '../modules/creators/creator-harvest-and-archive.mjs';
 import { schedulePostCrawlFanout } from '../modules/fanout/post-crawl-fanout.mjs';
@@ -74,7 +75,9 @@ export async function executeDirectCreatorCrawl({
         if (boundedTargets.length === 1) {
           const result = await quickPulseCreator(sql, boundedTargets[0].id, '', { workspaceId: numericWid, pulseOnly: true });
           invalidateCreatorsSyncState(numericWid, folderId);
-          schedulePostCrawlFanout({ sql, env, ctx, workspaceId: numericWid, folderId, source: 'creators_direct_pulse', scopes: ['creators', 'watchlist', 'pins'] });
+          if (!isNonActiveProfileSyncResult(result)) {
+            schedulePostCrawlFanout({ sql, env, ctx, workspaceId: numericWid, folderId, source: 'creators_direct_pulse', scopes: ['creators', 'watchlist', 'pins'] });
+          }
           return apiOk({ execution_mode: 'direct', crawl_mode: 'pulse_only', ...result });
         }
         const results = [];
@@ -97,7 +100,7 @@ export async function executeDirectCreatorCrawl({
           }
         }
         invalidateCreatorsSyncState(numericWid, folderId);
-        if (results.some((r) => r.ok)) {
+        if (results.some((r) => r.ok && !isNonActiveProfileSyncResult(r))) {
           schedulePostCrawlFanout({ sql, env, ctx, workspaceId: numericWid, folderId, source: 'creators_direct_pulse', scopes: ['creators', 'watchlist', 'pins'] });
         }
         return apiOk({ execution_mode: 'direct', crawl_mode: 'pulse_only', results });
@@ -214,9 +217,15 @@ export async function executeDirectCreatorCrawl({
     };
     safeWaitUntil(ctx, async () => {
       try {
-        for (const t of boundedTargets) await runFullSweepCreator(sql, t.id, sweepOpts);
+        let hasActiveSweep = false;
+        for (const t of boundedTargets) {
+          const sweepRes = await runFullSweepCreator(sql, t.id, sweepOpts);
+          if (!isNonActiveProfileSyncResult(sweepRes)) hasActiveSweep = true;
+        }
         invalidateCreatorsSyncState(numericWid, folderId);
-        schedulePostCrawlFanout({ sql, env, ctx, workspaceId: numericWid, folderId, source: 'creators_direct_full_sweep', scopes: ['creators', 'pins', 'domains', 'folders'] });
+        if (hasActiveSweep) {
+          schedulePostCrawlFanout({ sql, env, ctx, workspaceId: numericWid, folderId, source: 'creators_direct_full_sweep', scopes: ['creators', 'pins', 'domains', 'folders'] });
+        }
       } catch (err) {
         const tripInfo = shouldTripDirectCrawlErrorBreaker(err);
         if (tripInfo.trip) {

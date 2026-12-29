@@ -289,6 +289,16 @@ export function normalizePinterestUsername(input) {
 }
 
 /**
+ * Normalizes a raw creator reach/views telemetry value into a finite non-negative number,
+ * clamping negative, non-finite (`NaN`/`Infinity`), nullish, and boolean inputs to `0`.
+ */
+export function toNonNegativeTelemetryMetric(value) {
+  if (typeof value === 'boolean') return 0;
+  const num = Number(value ?? 0);
+  return Number.isFinite(num) && num > 0 ? num : 0;
+}
+
+/**
  * Pure canonical predicate identifying permanently dead creator accounts
  * whose Pinterest telemetry resolves to (Total Audience = 0, Impressions = 0)
  * OR (Total Audience = 1, Impressions = 1).
@@ -305,9 +315,8 @@ export function isDeadZeroOrOneCreator({
 } = {}) {
   if (is_synced === false) return false;
 
-  const reach = Number(monthly_reach ?? 0);
-  const views = Number(profile_views ?? 0);
-  if (!Number.isFinite(reach) || !Number.isFinite(views)) return false;
+  const reach = toNonNegativeTelemetryMetric(monthly_reach);
+  const views = toNonNegativeTelemetryMetric(profile_views);
 
   return (reach === 0 && views === 0) || (reach === 1 && views === 1);
 }

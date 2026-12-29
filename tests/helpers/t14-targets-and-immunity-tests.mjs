@@ -46,7 +46,6 @@ export const unwrapJsonb = (v) => {
 export async function runPhase4A10CreatorTargetMismatchTests() {
   let writeCount = 0;
   let deleteCount = 0;
-  let unscopedSeedDelete = 0;
   let outboundDispatch = 0;
 
   const sql = createMockSql((q, vals) => {
@@ -77,11 +76,6 @@ export async function runPhase4A10CreatorTargetMismatchTests() {
       const u = String(vals[0] || '').toLowerCase();
       if (u === 'ws2_chef') return [{ id: 201, username: 'ws2_chef' }];
       if (u === 'ws1_secret') return [{ id: 101, username: 'ws1_secret' }];
-      return [];
-    }
-    if (/DELETE FROM competitor_seed_pins/i.test(q)) {
-      deleteCount++;
-      if (!/WHERE id =/i.test(q) && !/competitor_id/i.test(q)) unscopedSeedDelete++;
       return [];
     }
     if (/DELETE FROM (competitor_profiles|folder_competitor_items|competitor_snapshots|workspace_creator_tracked_pins)/i.test(q)) {
@@ -156,7 +150,6 @@ export async function runPhase4A10CreatorTargetMismatchTests() {
 
       assert.equal(writeCount, 0, 'Zero creator/folder mutations allowed on rejected requests');
       assert.equal(deleteCount, 0, 'Zero deletes allowed on rejected requests');
-      assert.equal(unscopedSeedDelete, 0, 'Zero unscoped seed deletes allowed');
       assert.equal(outboundDispatch, 0, 'Zero workflow dispatches allowed on rejected requests');
     });
   } finally {

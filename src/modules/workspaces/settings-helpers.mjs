@@ -177,7 +177,7 @@ const RETIRED_WORKSPACE_SETTING_KEYS = Object.freeze([
   'empty_annotation_retry_enabled',
   'empty_annotation_retry_days'
 ]);
-const RETIRED_PIN_GRAPH_RULE_KEYS = Object.freeze(['match_mode', 'max_pages', 'seed_dedup_days']);
+const RETIRED_PIN_GRAPH_RULE_KEYS = Object.freeze(['match_mode', 'max_pages', 'seed_dedup_days', 'auto_trigger_enabled']);
 const WORKSPACE_SETTINGS_INT_BOUNDS = Object.freeze({
   default_serp_top_n: Object.freeze([5, 50]),
   max_pin_age_days: Object.freeze([1, 3650]),

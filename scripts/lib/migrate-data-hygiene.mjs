@@ -9,19 +9,21 @@
  *     (`WHERE synced_version >= dirty_version`, 100% PG16 HOT PK update) so deploys
  *     never serve stale pre-deploy materialized header counters and immediate repeat
  *     runs are 0-row no-ops.
- *  3. Drops ONLY the 7 verified dead/obsolete `mod20` indexes (3 PR-42 dead graph
- *     indexes + 4 PR-13 obsolete Phase-1B `% 20` indexes; preserving
- *     `public.idx_cbp_hashtext_mod20` and `public.idx_wctp_active_mod20` intact)
- *     non-blockingly via `DROP INDEX CONCURRENTLY IF EXISTS` (outside any transaction,
- *     `SHARE UPDATE EXCLUSIVE`, 1 table at a time) when called on a top-level
- *     pool/connection, falling back to non-concurrent `DROP INDEX` only inside an
- *     active transaction (`0` DDL on repeat runs).
+ *  3. Drops ONLY the 9 verified dead/retired indexes (3 PR-42 dead graph indexes +
+ *     4 PR-13 obsolete Phase-1B `% 20` indexes + 2 PR-14 retired HOT-hostile indexes;
+ *     preserving `public.idx_cbp_hashtext_mod20` and `public.idx_wctp_active_mod20`
+ *     intact) non-blockingly via `DROP INDEX CONCURRENTLY IF EXISTS` (outside any
+ *     transaction, `SHARE UPDATE EXCLUSIVE`, 1 table at a time), falling back to
+ *     non-concurrent `DROP INDEX` only inside an active transaction (`0` DDL on repeat).
+ *  4. Creates `public.idx_wk_top_pin_ws` non-blockingly via `CREATE INDEX CONCURRENTLY
+ *     IF NOT EXISTS` outside transactions (falling back to non-concurrent inside tx)
+ *     so `other_ws_links` `workspace_keywords.top_pin_id` probes hit an index seek.
  */
 
 import { FORBIDDEN_UMP_METADATA_KEYS } from '../../src/domain/pin-intelligence-meta.mjs';
 
 const FORBIDDEN_KEYS_ARRAY = Object.freeze(Array.from(FORBIDDEN_UMP_METADATA_KEYS));
-const DEAD_MOD20_INDEX_DROPS = Object.freeze([
+const DEAD_RETIRED_INDEX_DROPS = Object.freeze([
   {
     col: 'has_idx_cgn_seed_mod20', name: 'public.idx_cgn_seed_mod20',
     dropConcurrent: (db) => db`DROP INDEX CONCURRENTLY IF EXISTS public.idx_cgn_seed_mod20;`,
@@ -56,22 +58,63 @@ const DEAD_MOD20_INDEX_DROPS = Object.freeze([
     col: 'has_idx_ww_pin_active_mod20', name: 'public.idx_ww_pin_active_mod20',
     dropConcurrent: (db) => db`DROP INDEX CONCURRENTLY IF EXISTS public.idx_ww_pin_active_mod20;`,
     dropTx: (db) => db`DROP INDEX IF EXISTS public.idx_ww_pin_active_mod20;`
+  },
+  {
+    col: 'has_idx_pdm_pin_date_desc_cov', name: 'public.idx_pdm_pin_date_desc_cov',
+    dropConcurrent: (db) => db`DROP INDEX CONCURRENTLY IF EXISTS public.idx_pdm_pin_date_desc_cov;`,
+    dropTx: (db) => db`DROP INDEX IF EXISTS public.idx_pdm_pin_date_desc_cov;`
+  },
+  {
+    col: 'has_idx_ksp_ws_active_pin', name: 'public.idx_ksp_ws_active_pin',
+    dropConcurrent: (db) => db`DROP INDEX CONCURRENTLY IF EXISTS public.idx_ksp_ws_active_pin;`,
+    dropTx: (db) => db`DROP INDEX IF EXISTS public.idx_ksp_ws_active_pin;`
   }
 ]);
 
-async function dropDeadMod20Indexes(sql, drops) {
+const CONCURRENT_INDEX_CREATES = Object.freeze([
+  {
+    col: 'needs_idx_wk_top_pin_ws',
+    name: 'public.idx_wk_top_pin_ws',
+    createConcurrent: (db) => db`
+      CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_wk_top_pin_ws
+        ON public.workspace_keywords (top_pin_id, workspace_id)
+        WHERE top_pin_id IS NOT NULL;
+    `,
+    createTx: (db) => db`
+      CREATE INDEX IF NOT EXISTS idx_wk_top_pin_ws
+        ON public.workspace_keywords (top_pin_id, workspace_id)
+        WHERE top_pin_id IS NOT NULL;
+    `
+  }
+]);
+
+function isInsideTransaction(sql) {
+  return Boolean(typeof sql.savepoint === 'function' && typeof sql.begin !== 'function');
+}
+
+async function dropDeadRetiredIndexes(sql, drops) {
   if (drops.length === 0) return [];
-  const isInsideTx = Boolean(typeof sql.savepoint === 'function' && typeof sql.begin !== 'function');
+  const inTx = isInsideTransaction(sql);
   for (const item of drops) {
-    if (isInsideTx) await item.dropTx(sql);
+    if (inTx) await item.dropTx(sql);
     else await item.dropConcurrent(sql);
   }
   return drops.map((item) => item.name);
 }
 
+async function createHygieneIndexes(sql, creates) {
+  if (creates.length === 0) return [];
+  const inTx = isInsideTransaction(sql);
+  for (const item of creates) {
+    if (inTx) await item.createTx(sql);
+    else await item.createConcurrent(sql);
+  }
+  return creates.map((item) => item.name);
+}
+
 export async function runPostMigrationDataHygiene(sql) {
   if (typeof sql !== 'function') {
-    return { strippedWnpRows: 0, dirtiedFolders: 0, droppedDeadIndexes: [] };
+    return { strippedWnpRows: 0, dirtiedFolders: 0, droppedDeadIndexes: [], createdIndexes: [] };
   }
 
   const probeRows = await sql`
@@ -84,14 +127,20 @@ export async function runPostMigrationDataHygiene(sql) {
       to_regclass('public.idx_ksp_hashtext_mod20') IS NOT NULL AS has_idx_ksp_hashtext_mod20,
       to_regclass('public.idx_ctp_active_mod20') IS NOT NULL AS has_idx_ctp_active_mod20,
       to_regclass('public.idx_wnp_active_mod20') IS NOT NULL AS has_idx_wnp_active_mod20,
-      to_regclass('public.idx_ww_pin_active_mod20') IS NOT NULL AS has_idx_ww_pin_active_mod20;
+      to_regclass('public.idx_ww_pin_active_mod20') IS NOT NULL AS has_idx_ww_pin_active_mod20,
+      to_regclass('public.idx_pdm_pin_date_desc_cov') IS NOT NULL AS has_idx_pdm_pin_date_desc_cov,
+      to_regclass('public.idx_ksp_ws_active_pin') IS NOT NULL AS has_idx_ksp_ws_active_pin,
+      (to_regclass('public.workspace_keywords') IS NOT NULL AND to_regclass('public.idx_wk_top_pin_ws') IS NULL) AS needs_idx_wk_top_pin_ws;
   `;
   const probe = Array.isArray(probeRows) ? probeRows[0] : null;
   const deadDropsToRun = probe
-    ? DEAD_MOD20_INDEX_DROPS.filter(({ col }) => Boolean(probe[col]))
+    ? DEAD_RETIRED_INDEX_DROPS.filter(({ col }) => Boolean(probe[col]))
     : [];
-  if (!probe || (!probe.has_wnp && !probe.has_fss && deadDropsToRun.length === 0)) {
-    return { strippedWnpRows: 0, dirtiedFolders: 0, droppedDeadIndexes: [] };
+  const createsToRun = probe
+    ? CONCURRENT_INDEX_CREATES.filter(({ col }) => Boolean(probe[col]))
+    : [];
+  if (!probe || (!probe.has_wnp && !probe.has_fss && deadDropsToRun.length === 0 && createsToRun.length === 0)) {
+    return { strippedWnpRows: 0, dirtiedFolders: 0, droppedDeadIndexes: [], createdIndexes: [] };
   }
 
   let strippedWnpRows = 0;
@@ -124,10 +173,15 @@ export async function runPostMigrationDataHygiene(sql) {
     }
   }
 
-  const droppedDeadIndexes = await dropDeadMod20Indexes(sql, deadDropsToRun);
+  const droppedDeadIndexes = await dropDeadRetiredIndexes(sql, deadDropsToRun);
   if (droppedDeadIndexes.length > 0) {
-    console.log(`  [*] Post-migration hygiene: dropped ${droppedDeadIndexes.length} dead mod20 index(es): ${droppedDeadIndexes.join(', ')}.`);
+    console.log(`  [*] Post-migration hygiene: dropped ${droppedDeadIndexes.length} dead/retired index(es): ${droppedDeadIndexes.join(', ')}.`);
   }
 
-  return { strippedWnpRows, dirtiedFolders, droppedDeadIndexes };
+  const createdIndexes = await createHygieneIndexes(sql, createsToRun);
+  if (createdIndexes.length > 0) {
+    console.log(`  [*] Post-migration hygiene: created ${createdIndexes.length} index(es): ${createdIndexes.join(', ')}.`);
+  }
+
+  return { strippedWnpRows, dirtiedFolders, droppedDeadIndexes, createdIndexes };
 }

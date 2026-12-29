@@ -9,7 +9,7 @@ import { TtlSingleflightCache } from '../lib/ttl-cache.mjs';
 import { getEdgePrefixesForScope } from '../lib/cache-epochs.mjs';
 import { registerWorkspaceCache, invalidateWorkspaceCaches } from '../lib/cache-registry.mjs';
 
-const MAX_CACHE_ENTRIES = 512;
+const MAX_CACHE_ENTRIES = 2048;
 const MAX_CACHE_BYTES = 64 * 1024 * 1024; // 64 MiB hard LRU byte cap
 const WS_PREFIX_RE = /^ws:([1-9]\d*):(.*)$/;
 
@@ -89,6 +89,8 @@ export function createEdgeCachePrimitives({ requestContextStorage, redactSecrets
     'edgeCache',
     new TtlSingleflightCache({
       maxEntries: MAX_CACHE_ENTRIES,
+      maxKeyEpochs: MAX_CACHE_ENTRIES,
+      maxPrefixEpochs: MAX_CACHE_ENTRIES * 2,
       maxBytes: MAX_CACHE_BYTES,
       defaultTtlMs: 15_000,
       defaultStaleMs: 60_000

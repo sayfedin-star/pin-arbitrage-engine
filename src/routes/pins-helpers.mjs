@@ -302,17 +302,12 @@ export async function deletePinAtomicallyInWorkspace(sql, pinId, effectiveWid) {
     await tx`DELETE FROM keyword_serp_positions WHERE workspace_id = ${effectiveWid} AND pin_id = ${pinId};`;
     await tx`DELETE FROM keyword_serp_daily_history WHERE workspace_id = ${effectiveWid} AND pin_id = ${pinId};`;
     await tx`DELETE FROM keyword_serp_promoted_pins WHERE workspace_id = ${effectiveWid} AND pin_id = ${pinId};`;
+    await tx`UPDATE workspace_keywords SET top_pin_id = NULL, top_pin_title = NULL, top_pin_image = NULL, updated_at = NOW() WHERE workspace_id = ${effectiveWid} AND top_pin_id = ${pinId};`;
+    await tx`UPDATE keyword_expansions SET seed_pin_id = NULL WHERE workspace_id = ${effectiveWid} AND seed_pin_id = ${pinId};`;
 
     if (isSoleOwner) {
       await tx`DELETE FROM universal_master_pins WHERE pin_id = ${pinId};`;
-      await tx`DELETE FROM pins_daily_metrics WHERE pin_id = ${pinId};`;
-      await tx`DELETE FROM keyword_serp_positions WHERE pin_id = ${pinId};`;
-      await tx`
-        DELETE FROM keyword_serp_daily_history
-        WHERE workspace_id = ANY(ARRAY(SELECT id FROM workspaces))
-          AND pin_id = ${pinId};
-      `;
-      await tx`DELETE FROM competitor_board_pins WHERE pin_id = ${pinId};`;
+      await tx`UPDATE keyword_popular_pins_history SET resolved_pin_id = NULL WHERE resolved_pin_id = ${pinId};`;
       await tx`DELETE FROM candidate_graph_nodes WHERE candidate_pin_id = ${pinId} OR seed_pin_id = ${pinId};`;
       await tx`DELETE FROM cluster_seeds WHERE pin_id = ${pinId};`;
     }

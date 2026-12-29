@@ -24,6 +24,36 @@ function sanitizeOptionalImageUrl(raw) {
   return sanitizeHttpUrl(raw, { allowRelative: false }) || null;
 }
 
+export function isNonActiveProfileSyncResult(r) {
+  return Boolean(
+    r && (r.pruned || r.protected || r.strike_recorded || r.tombstoned || r.is_removed_404 || r.is_personal_account)
+  );
+}
+
+export function buildNonActiveSweepOutcome(r, { mode = null, username = '' } = {}) {
+  const src = r && typeof r === 'object' ? r : {};
+  return {
+    ok: true,
+    ...(mode ? { mode } : {}),
+    pruned: Boolean(src.pruned),
+    deleted: Boolean(src.deleted),
+    unlinked_only: Boolean(src.unlinked_only),
+    protected: Boolean(src.protected),
+    strike_recorded: Boolean(src.strike_recorded),
+    tombstoned: Boolean(src.tombstoned),
+    is_removed_404: Boolean(src.is_removed_404),
+    is_personal_account: Boolean(src.is_personal_account),
+    ...(src.profile_status ? { profile_status: src.profile_status } : {}),
+    ...(src.removed_at ? { removed_at: src.removed_at } : {}),
+    ...(src.http_status ? { http_status: src.http_status } : {}),
+    ...(src.reason ? { reason: src.reason } : {}),
+    monthly_reach: 0,
+    profile_views: 0,
+    username: username || src.username || '',
+    profile: src.profile && isNonActiveProfileSyncResult(src.profile) ? src.profile : src
+  };
+}
+
 export function makeTransientCreatorVerificationError(cleanUsername, httpStatus = null) {
   const status = Number(httpStatus) === 429 ? 429 : 503;
   const msg = status === 429
@@ -97,10 +127,12 @@ export async function pruneOrReportDeadCreator(
     const wasPurged = Number(pruneRes?.deleted_count || 0) > 0;
     const wasUnlinkedOnly = !wasPurged && Number(pruneRes?.unlinked_count || 0) > 0;
     const isProtected = Array.isArray(pruneRes?.protected_ids) && pruneRes.protected_ids.length > 0;
+    const strikeRecorded = Array.isArray(pruneRes?.strike_recorded_ids) && pruneRes.strike_recorded_ids.length > 0;
     return {
       pruned: wasPurged || wasUnlinkedOnly,
       deleted: wasPurged,
       unlinked_only: wasUnlinkedOnly,
+      strike_recorded: strikeRecorded,
       ...(isProtected ? { protected: true } : {}),
       username,
       monthly_reach: Number(monthlyReach || 0),

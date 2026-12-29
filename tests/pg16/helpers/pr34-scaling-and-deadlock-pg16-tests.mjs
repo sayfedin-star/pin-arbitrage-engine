@@ -177,8 +177,10 @@ async function proveBtreeHygieneAndPinDeletePlans(sql) {
       SELECT ${wid2}::int, ${kw.id}::int, (CURRENT_DATE - (g % 90))::date, '1000008888000' || lpad(g::text, 5, '0'), '1000008888000' || lpad(g::text, 5, '0'), 10::smallint FROM generate_series(1, 1500) AS g;
     `;
     await tx`INSERT INTO public.campaign_dismissed_pins (workspace_id, folder_id, pin_id) VALUES (${wid1}, ${f1.id}, ${targetPin}), (${wid2}, ${f2.id}, ${targetPin});`;
+    await tx`INSERT INTO public.workspace_keywords (workspace_id, keyword_id, is_active, top_pin_id, top_pin_title, top_pin_image) VALUES (${wid1}, ${kw.id}, TRUE, ${targetPin}, 'PR34 Top', 'https://i.pinimg.com/test.jpg');`;
+    await tx`WITH fk AS (INSERT INTO public.tracked_keywords (keyword, canonical_keyword) SELECT 'pr34 dk ' || ${suffix}::text || ' ' || g::text, 'pr34-dk-' || ${suffix}::text || '-' || g::text FROM generate_series(1, 100) AS g RETURNING id) INSERT INTO public.workspace_keywords (workspace_id, keyword_id, is_active) SELECT ${wid2}::int, id, TRUE FROM fk;`;
 
-    await tx`ANALYZE public.workspaces, public.competitor_profiles, public.keyword_ignored_pins, public.keyword_serp_promoted_pins, public.keyword_serp_daily_history, public.campaign_dismissed_pins;`;
+    await tx`ANALYZE public.workspaces, public.competitor_profiles, public.keyword_ignored_pins, public.keyword_serp_promoted_pins, public.keyword_serp_daily_history, public.campaign_dismissed_pins, public.workspace_keywords;`;
     await tx`SET LOCAL enable_seqscan = off;`;
 
     // Verified website domain EXPLAIN proof
@@ -192,43 +194,35 @@ async function proveBtreeHygieneAndPinDeletePlans(sql) {
     `;
     assertPlanUsesIndexes(cpPlan, { label: 'idx_cp_verified_website_domain', requiredIndexes: ['idx_cp_verified_website_domain'], forbidSeqScanTables: ['competitor_profiles'] });
 
-    // All 5 P1-06 DELETE /api/pins/:pin_id EXPLAIN proofs (0 Seq Scans)
-    assertPlanUsesIndexes(
-      await tx`EXPLAIN (FORMAT JSON) SELECT kspp.workspace_id FROM public.keyword_serp_promoted_pins kspp WHERE kspp.pin_id = ${targetPin} AND kspp.workspace_id <> ${wid1};`,
-      { label: 'P1-06 kspp sole-owner check', requiredIndexes: ['idx_kspp_pin_ws'], forbidSeqScanTables: ['keyword_serp_promoted_pins'] }
-    );
-    assertPlanUsesIndexes(
-      await tx`EXPLAIN (FORMAT JSON) DELETE FROM public.keyword_ignored_pins kip WHERE kip.workspace_id = ${wid1} AND kip.pin_id = ${targetPin};`,
-      { label: 'P1-06 kip ws delete', anyOfIndexes: ['idx_kip_ws_pin', 'idx_kip_pin_id'], forbidSeqScanTables: ['keyword_ignored_pins'] }
-    );
-    assertPlanUsesIndexes(
-      await tx`EXPLAIN (FORMAT JSON) SELECT pin_id FROM public.keyword_ignored_pins WHERE workspace_id = ${wid1} ORDER BY pin_id ASC LIMIT 10;`,
-      { label: 'P1-06 kip ws order', requiredIndexes: ['idx_kip_ws_pin'], forbidSeqScanTables: ['keyword_ignored_pins'] }
-    );
-    assertPlanUsesIndexes(
-      await tx`EXPLAIN (FORMAT JSON) DELETE FROM public.keyword_serp_daily_history WHERE workspace_id = ANY(ARRAY(SELECT id FROM public.workspaces)) AND pin_id = ${targetPin};`,
-      { label: 'P1-06 ksdh sole-owner delete', requiredIndexes: ['idx_ksdh_ws_pin_date'], forbidSeqScanTables: ['keyword_serp_daily_history'] }
-    );
-    assertPlanUsesIndexes(
-      await tx`EXPLAIN (FORMAT JSON) DELETE FROM public.keyword_ignored_pins WHERE pin_id = ${targetPin};`,
-      { label: 'P1-06 kip sole-owner delete', requiredIndexes: ['idx_kip_pin_id'], forbidSeqScanTables: ['keyword_ignored_pins'] }
-    );
-    assertPlanUsesIndexes(
-      await tx`EXPLAIN (FORMAT JSON) DELETE FROM public.campaign_dismissed_pins WHERE pin_id = ${targetPin};`,
-      { label: 'P1-06 cdp sole-owner delete', requiredIndexes: ['idx_cdp_pin_id'], forbidSeqScanTables: ['campaign_dismissed_pins'] }
-    );
+    // P1-06 DELETE /api/pins/:pin_id EXPLAIN proofs (0 Seq Scans)
+    assertPlanUsesIndexes(await tx`EXPLAIN (FORMAT JSON) SELECT kspp.workspace_id FROM public.keyword_serp_promoted_pins kspp WHERE kspp.pin_id = ${targetPin} AND kspp.workspace_id <> ${wid1};`,
+      { label: 'P1-06 kspp sole-owner check', requiredIndexes: ['idx_kspp_pin_ws'], forbidSeqScanTables: ['keyword_serp_promoted_pins'] });
+    assertPlanUsesIndexes(await tx`EXPLAIN (FORMAT JSON) DELETE FROM public.keyword_ignored_pins kip WHERE kip.workspace_id = ${wid1} AND kip.pin_id = ${targetPin};`,
+      { label: 'P1-06 kip ws delete', anyOfIndexes: ['idx_kip_ws_pin', 'idx_kip_pin_id'], forbidSeqScanTables: ['keyword_ignored_pins'] });
+    assertPlanUsesIndexes(await tx`EXPLAIN (FORMAT JSON) SELECT pin_id FROM public.keyword_ignored_pins WHERE workspace_id = ${wid1} ORDER BY pin_id ASC LIMIT 10;`,
+      { label: 'P1-06 kip ws order', requiredIndexes: ['idx_kip_ws_pin'], forbidSeqScanTables: ['keyword_ignored_pins'] });
+    assertPlanUsesIndexes(await tx`EXPLAIN (FORMAT JSON) SELECT ksdh.workspace_id FROM public.keyword_serp_daily_history ksdh WHERE ksdh.workspace_id = ANY(ARRAY(SELECT id FROM public.workspaces WHERE id <> ${wid1})) AND ksdh.pin_id = ${targetPin};`,
+      { label: 'P1-06 ksdh sole-owner check', requiredIndexes: ['idx_ksdh_ws_pin_date'], forbidSeqScanTables: ['keyword_serp_daily_history'] });
+    assertPlanUsesIndexes(await tx`EXPLAIN (FORMAT JSON) SELECT wk.workspace_id FROM public.workspace_keywords wk WHERE wk.top_pin_id = ${targetPin} AND wk.workspace_id <> ${wid1};`,
+      { label: 'P1-06 wk top_pin_id check', requiredIndexes: ['idx_wk_top_pin_ws'], forbidSeqScanTables: ['workspace_keywords'] });
+    assertPlanUsesIndexes(await tx`EXPLAIN (FORMAT JSON) DELETE FROM public.keyword_ignored_pins WHERE pin_id = ${targetPin};`,
+      { label: 'P1-06 kip sole-owner delete', requiredIndexes: ['idx_kip_pin_id'], forbidSeqScanTables: ['keyword_ignored_pins'] });
+    assertPlanUsesIndexes(await tx`EXPLAIN (FORMAT JSON) DELETE FROM public.campaign_dismissed_pins WHERE pin_id = ${targetPin};`,
+      { label: 'P1-06 cdp sole-owner delete', requiredIndexes: ['idx_cdp_pin_id'], forbidSeqScanTables: ['campaign_dismissed_pins'] });
     await tx`SET LOCAL enable_seqscan = on;`;
 
-    // Sole-owner deletePinAtomicallyInWorkspace purges UMP/KSDH while preserving WS1 & WS2 tombstones (Gap B1)
-    const delRes = await deletePinAtomicallyInWorkspace(tx, targetPin, wid1);
-    assert.equal(delRes.isSoleOwner, true);
-    const [rem] = await tx`
-      SELECT
-        (SELECT COUNT(*)::int FROM public.keyword_ignored_pins WHERE pin_id = ${targetPin}) AS kip,
-        (SELECT COUNT(*)::int FROM public.keyword_serp_daily_history WHERE pin_id = ${targetPin}) AS ksdh,
-        (SELECT COUNT(*)::int FROM public.campaign_dismissed_pins WHERE pin_id = ${targetPin}) AS cdp;
-    `;
-    assert.deepEqual([rem.kip, rem.ksdh, rem.cdp], [2, 0, 2]);
+    // L12 15-table isolation: wid2 ksdh blocks sole-owner purge; clearing wid2 ksdh WITHOUT deleting wid2 kip/cdp tombstones unlocks UMP purge while preserving BOTH wid1 & wid2 tombstones
+    const countRem = async () => (await tx`SELECT (SELECT COUNT(*)::int FROM public.universal_master_pins WHERE pin_id = ${targetPin}) AS ump, (SELECT COUNT(*)::int FROM public.keyword_ignored_pins WHERE pin_id = ${targetPin}) AS kip, (SELECT COUNT(*)::int FROM public.keyword_serp_daily_history WHERE pin_id = ${targetPin}) AS ksdh, (SELECT COUNT(*)::int FROM public.campaign_dismissed_pins WHERE pin_id = ${targetPin}) AS cdp;`)[0];
+    assert.equal((await deletePinAtomicallyInWorkspace(tx, targetPin, wid1)).isSoleOwner, false);
+    const remBlocked = await countRem();
+    assert.deepEqual([remBlocked.ump, remBlocked.kip, remBlocked.ksdh, remBlocked.cdp], [1, 2, 1, 2]);
+    const [wkAfter] = await tx`SELECT top_pin_id, top_pin_title, top_pin_image FROM public.workspace_keywords WHERE workspace_id = ${wid1} AND keyword_id = ${kw.id};`;
+    assert.deepEqual([wkAfter.top_pin_id, wkAfter.top_pin_title, wkAfter.top_pin_image], [null, null, null]);
+    await tx`DELETE FROM public.keyword_serp_daily_history WHERE workspace_id = ${wid2} AND pin_id = ${targetPin};`;
+    await tx`INSERT INTO public.campaign_tracked_pins (folder_id, workspace_id, pin_id, source_type, is_active) VALUES (${f1.id}, ${wid1}, ${targetPin}, 'search', TRUE);`;
+    assert.equal((await deletePinAtomicallyInWorkspace(tx, targetPin, wid1)).isSoleOwner, true);
+    const remSole = await countRem();
+    assert.deepEqual([remSole.ump, remSole.kip, remSole.ksdh, remSole.cdp], [0, 2, 0, 2]);
   });
 }
 

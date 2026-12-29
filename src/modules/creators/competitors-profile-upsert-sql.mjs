@@ -85,6 +85,7 @@ export async function upsertTrackedCompetitorProfileSql(sql, {
   const deltaViews24hExpr = () => sql`CASE WHEN ${hasSyncedTelemetry} AND EXCLUDED.profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE competitor_profiles.delta_views_24h END`;
   const deltaViews3dExpr = () => sql`CASE WHEN ${hasSyncedTelemetry} AND EXCLUDED.profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND competitor_profiles.delta_views_3d IS NOT NULL THEN 0 ELSE competitor_profiles.delta_views_3d END`;
   const metaExpr = () => sql`((CASE WHEN jsonb_typeof(competitor_profiles.metadata) = 'object' THEN competitor_profiles.metadata ELSE '{}'::jsonb END) - 'profile_pulse_only') || ${jsonbParam(sql, metaPatch)}`;
+  const hasPositiveTelemetrySql = () => sql`(${hasSyncedTelemetry} = TRUE AND (EXCLUDED.monthly_reach > 0 OR EXCLUDED.profile_views > 0) AND NOT (EXCLUDED.monthly_reach = 1 AND EXCLUDED.profile_views = 1))`;
 
   const [row] = await sql`
     WITH upserted AS (
@@ -113,6 +114,14 @@ export async function upsertTrackedCompetitorProfileSql(sql, {
           WHEN ${hasSyncedTelemetry} AND competitor_profiles.profile_status IN ('removed_404', 'personal') THEN NULL
           ELSE competitor_profiles.deleted_at
         END,
+        dead_strike_count = CASE
+          WHEN ${hasPositiveTelemetrySql()} THEN 0
+          ELSE competitor_profiles.dead_strike_count
+        END,
+        dead_strike_last_date = CASE
+          WHEN ${hasPositiveTelemetrySql()} THEN NULL
+          ELSE competitor_profiles.dead_strike_last_date
+        END,
         last_synced_at = COALESCE(EXCLUDED.last_synced_at, competitor_profiles.last_synced_at),
         last_pin_at = GREATEST(competitor_profiles.last_pin_at, EXCLUDED.last_pin_at),
         metadata = ${metaExpr()},
@@ -128,6 +137,7 @@ export async function upsertTrackedCompetitorProfileSql(sql, {
         OR GREATEST(competitor_profiles.last_pin_at, EXCLUDED.last_pin_at) IS DISTINCT FROM competitor_profiles.last_pin_at
         OR (${metaExpr()}) IS DISTINCT FROM competitor_profiles.metadata
         OR (${hasSyncedTelemetry} = TRUE AND competitor_profiles.profile_status IN ('removed_404', 'personal'))
+        OR (${hasPositiveTelemetrySql()} AND (competitor_profiles.dead_strike_count > 0 OR competitor_profiles.dead_strike_last_date IS NOT NULL))
         OR (
           ${hasSyncedTelemetry} = TRUE
           AND (
@@ -182,6 +192,7 @@ export async function upsertSyncedCompetitorProfileSql(sql, {
   const dViews3Expr = () => buildSyncedDeltaUpsertExpr(sql, 'profile_views', 'delta_views_3d');
   const dViews7Expr = () => buildSyncedDeltaUpsertExpr(sql, 'profile_views', 'views_delta_7d');
   const metaExpr = () => sql`((CASE WHEN jsonb_typeof(competitor_profiles.metadata) = 'object' THEN competitor_profiles.metadata ELSE '{}'::jsonb END) - 'profile_pulse_only') || ${jsonbParam(sql, metaUpdate)}`;
+  const hasPositiveTelemetrySql = () => sql`((EXCLUDED.monthly_reach > 0 OR EXCLUDED.profile_views > 0) AND NOT (EXCLUDED.monthly_reach = 1 AND EXCLUDED.profile_views = 1))`;
 
   const [updated] = await sql`
     WITH upserted AS (
@@ -226,6 +237,8 @@ export async function upsertSyncedCompetitorProfileSql(sql, {
         last_pin_at = GREATEST(competitor_profiles.last_pin_at, EXCLUDED.last_pin_at),
         profile_status = 'active',
         deleted_at = NULL,
+        dead_strike_count = CASE WHEN ${hasPositiveTelemetrySql()} THEN 0 ELSE competitor_profiles.dead_strike_count END,
+        dead_strike_last_date = CASE WHEN ${hasPositiveTelemetrySql()} THEN NULL ELSE competitor_profiles.dead_strike_last_date END,
         metadata = ${metaExpr()},
         last_synced_at = NOW(),
         updated_at = NOW()
@@ -255,6 +268,7 @@ export async function upsertSyncedCompetitorProfileSql(sql, {
         OR GREATEST(competitor_profiles.last_pin_at, EXCLUDED.last_pin_at) IS DISTINCT FROM competitor_profiles.last_pin_at
         OR competitor_profiles.profile_status IS DISTINCT FROM 'active'
         OR competitor_profiles.deleted_at IS NOT NULL
+        OR (${hasPositiveTelemetrySql()} AND (competitor_profiles.dead_strike_count > 0 OR competitor_profiles.dead_strike_last_date IS NOT NULL))
         OR (${metaExpr()}) IS DISTINCT FROM competitor_profiles.metadata
       RETURNING
         id, username, display_name, avatar_url, bio, website_url,

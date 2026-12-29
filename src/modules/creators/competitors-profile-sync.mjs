@@ -11,7 +11,8 @@ import {
   decodeHtmlEntities,
   normalizePinterestUsername,
   normalizeUtcTimestampIso,
-  isDeadZeroOrOneCreator
+  isDeadZeroOrOneCreator,
+  toNonNegativeTelemetryMetric
 } from '../../domain/normalizers.mjs';
 import { clampPgBigInt, clampPgVarchar } from '../../domain/pg-payload-guards.mjs';
 import {
@@ -33,6 +34,7 @@ import { persistCompetitorSyncArtifacts } from './competitors-sync-persist.mjs';
 import { syncCompetitorBoardsMetadata } from './boards-metadata-sync.mjs';
 import {
   classifyFetchedCreatorProfile,
+  isExistingBusinessProfileRow,
   lookupCreatorNonBusinessCacheBatch,
   upsertCreatorNonBusinessCacheBatch,
   deleteCreatorNonBusinessCacheBatch
@@ -93,13 +95,15 @@ export async function trackCompetitor(
     }
   }
 
-  let evaluatedReach = monthly_reach, evaluatedViews = profile_views, liveNotFound = false, liveHttpStatus = 404, liveLastPinAt = null;
+  let evaluatedReach = monthly_reach, evaluatedViews = profile_views, liveNotFound = false, liveDeadShell = false, liveHttpStatus = 404, liveLastPinAt = null;
   let hasSyncedTelemetry = Boolean(is_synced) && evaluatedReach != null && evaluatedViews != null;
 
   if (fetchLive) {
     const fetchFn = typeof fetchUserOverride === 'function' ? fetchUserOverride : fetchUserResource;
     const res = await fetchFn(cleanUsername, '');
-    const classified = classifyFetchedCreatorProfile(res, cleanUsername);
+    const classified = classifyFetchedCreatorProfile(res, cleanUsername, {
+      isExistingBusinessProfile: isExistingBusinessProfileRow(existing)
+    });
     if (classified.classification === 'not_found') {
       liveNotFound = true;
       liveHttpStatus = classified.httpStatus || 404;
@@ -108,13 +112,14 @@ export async function trackCompetitor(
       if (existing?.id) await markExistingCreatorPersonal(sql, existing.id);
       throw makePersonalAccountRejectionError(cleanUsername);
     } else if (classified.classification === 'dead_shell') {
-      if (!existing?.id) await upsertCreatorNonBusinessCacheBatch(sql, [classified]);
-      evaluatedReach = Number(res?.monthly_reach ?? res?.total_audience ?? 0);
-      evaluatedViews = Number(res?.profile_views ?? res?.monthly_views ?? 0);
+      if (classified.shouldCache30d && !existing?.id) await upsertCreatorNonBusinessCacheBatch(sql, [classified]);
+      liveDeadShell = true;
+      evaluatedReach = toNonNegativeTelemetryMetric(res?.monthly_reach ?? res?.total_audience ?? 0);
+      evaluatedViews = toNonNegativeTelemetryMetric(res?.profile_views ?? res?.monthly_views ?? 0);
       hasSyncedTelemetry = true;
     } else if (res?.ok) {
-      evaluatedReach = Number(res.monthly_reach ?? res.total_audience ?? 0);
-      evaluatedViews = Number(res.profile_views ?? res.monthly_views ?? 0);
+      evaluatedReach = toNonNegativeTelemetryMetric(res.monthly_reach ?? res.total_audience ?? 0);
+      evaluatedViews = toNonNegativeTelemetryMetric(res.profile_views ?? res.monthly_views ?? 0);
       hasSyncedTelemetry = true;
       liveLastPinAt = normalizeUtcTimestampIso(res.last_pin_save_time);
       if (!display_name && res.display_name) display_name = res.display_name;
@@ -124,7 +129,12 @@ export async function trackCompetitor(
     }
   }
 
-  if (liveNotFound || (hasSyncedTelemetry && isDeadZeroOrOneCreator({ monthly_reach: evaluatedReach, profile_views: evaluatedViews, is_synced: true }))) {
+  if (hasSyncedTelemetry) {
+    evaluatedReach = toNonNegativeTelemetryMetric(evaluatedReach);
+    evaluatedViews = toNonNegativeTelemetryMetric(evaluatedViews);
+  }
+
+  if (liveNotFound || liveDeadShell || (hasSyncedTelemetry && isDeadZeroOrOneCreator({ monthly_reach: evaluatedReach, profile_views: evaluatedViews, is_synced: true }))) {
     return pruneOrReportDeadCreator(sql, {
       existingId: existing?.id || null,
       username: cleanUsername,
@@ -251,10 +261,12 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
     throw new Error(`Pinterest API returned error for @${cleanUsername}: ${res.error || res.status}`);
   }
 
-  const rawReach = Number(res.monthly_reach ?? res.total_audience ?? 0);
-  const rawViews = Number(res.profile_views ?? res.monthly_views ?? 0);
+  const rawReach = toNonNegativeTelemetryMetric(res.monthly_reach ?? res.total_audience ?? 0);
+  const rawViews = toNonNegativeTelemetryMetric(res.profile_views ?? res.monthly_views ?? 0);
 
-  const classified = classifyFetchedCreatorProfile(res, cleanUsername);
+  const classified = classifyFetchedCreatorProfile(res, cleanUsername, {
+    isExistingBusinessProfile: isExistingBusinessProfileRow(existingProfile)
+  });
   if (classified.classification === 'personal') {
     await upsertCreatorNonBusinessCacheBatch(sql, [classified]);
     if (existingProfile?.id) await markExistingCreatorPersonal(sql, existingProfile.id, { touchSynced: true });
@@ -271,20 +283,12 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
       reason: 'PERSONAL_ACCOUNT_NOT_ELIGIBLE'
     };
   }
-  if (!existingProfile?.id && classified.classification === 'dead_shell') {
-    await upsertCreatorNonBusinessCacheBatch(sql, [classified]);
-    return pruneOrReportDeadCreator(sql, {
-      existingId: null,
-      username: cleanUsername,
-      workspaceId: parsedSyncWid,
-      deadReason: 'inactive',
-      monthlyReach: rawReach,
-      profileViews: rawViews
-    });
-  }
 
-  // Single-strike dead-account gate for live (0,0)/(1,1) shells: protects watchlisted & removed_404 rows.
-  if (isDeadZeroOrOneCreator({ monthly_reach: rawReach, profile_views: rawViews, is_synced: true })) {
+  // 3-strike dead-account gate for live (0,0)/(1,1)/dead_shell: protects watchlisted, personal & removed_404 rows.
+  if (classified.classification === 'dead_shell' || isDeadZeroOrOneCreator({ monthly_reach: rawReach, profile_views: rawViews, is_synced: true })) {
+    if (classified.shouldCache30d && !existingProfile?.id) {
+      await upsertCreatorNonBusinessCacheBatch(sql, [classified]);
+    }
     return pruneOrReportDeadCreator(sql, {
       existingId: existingProfile?.id || null,
       username: cleanUsername,

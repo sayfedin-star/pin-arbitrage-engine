@@ -52,11 +52,24 @@ export async function runPhaseARemediationW1SyncPinsTests() {
   assert.equal(fleetRes.ok, true);
   assert.equal(fleetRes.deleted, false, 'Global fleet syncCompetitorPins must NOT purge explicit watchlisted creator');
   assert.equal(fleetRes.protected, true);
+  assert.equal(fleetRes.strike_recorded, false);
   assert.equal(globalDeleted.length, 0);
   assert.equal(statusUpdates.length, 1);
   assert.equal(statusUpdates[0].reason, 'inactive');
 
-  // 1B. Workspace-scoped syncCompetitorPins (workspaceId: 2) on non-watchlisted shared creator unlinks WS2 only on single strike (0 global deletes)
+  // 1A-bis. Strike 1 in syncCompetitorPins records strike_recorded: true with FOR NO KEY UPDATE and 0 deletes/cache writes
+  const strike1Sql = createMockSql((q) => {
+    if (/FROM competitor_profiles/i.test(q)) {
+      return [{ id: 102, username: 'strike1_chef', monthly_reach: 0, profile_views: 0, last_synced_at: new Date().toISOString(), is_watchlisted: false, dead_strike_count: 0, dead_strike_last_date: null, metadata: {} }];
+    }
+    return [];
+  });
+  const strike1Res = await syncCompetitorPins(strike1Sql, 102, 'strike1_chef', { workspaceId: 2 });
+  assert.deepEqual([strike1Res.ok, strike1Res.pruned, strike1Res.deleted, strike1Res.protected, strike1Res.strike_recorded], [true, false, false, false, true]);
+  assert.ok(strike1Sql.calls.some((c) => /FOR NO KEY UPDATE/i.test(c.sql)));
+  assert.equal(strike1Sql.calls.some((c) => /DELETE FROM|INSERT INTO trends_cache/i.test(c.sql)), false);
+
+  // 1B. Workspace-scoped syncCompetitorPins (workspaceId: 2) on non-watchlisted shared creator unlinks WS2 only on Strike 3 (0 global deletes)
   let ws2Unlinked = false;
   let sharedGlobalPurged = false;
   const wsSql = createMockSql((q) => {
@@ -72,7 +85,7 @@ export async function runPhaseARemediationW1SyncPinsTests() {
       return [];
     }
     if (/FROM competitor_profiles/i.test(q)) {
-      return [{ id: 101, username: 'shared_chef', monthly_reach: 1, profile_views: 1, last_synced_at: new Date().toISOString(), is_watchlisted: false, metadata: {} }];
+      return [{ id: 101, username: 'shared_chef', monthly_reach: 1, profile_views: 1, last_synced_at: new Date().toISOString(), is_watchlisted: false, dead_strike_count: 2, dead_strike_last_date: '2026-12-01', metadata: {} }];
     }
     if (/DELETE FROM folder_competitor_items/i.test(q)) {
       ws2Unlinked = true;

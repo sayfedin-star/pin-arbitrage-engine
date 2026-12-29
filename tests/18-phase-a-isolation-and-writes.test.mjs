@@ -47,7 +47,7 @@ const WS_HEADERS = (wid) => ({
 });
 
 describe('18. Phase A Write Collisions (W1-W4), Wired Columns & Guest Deadlock Closure', () => {
-  it('W1: single-strike prunes non-watchlisted live (0,0) dead shells, protects watchlisted, and tombstones 404/410 non-destructively', async () => {
+  it('W1: 3-strike dead-creator SSOT records Strike 1/2 without deleting, purges Strike 3 + writes 30d dead_shell cache, protects watchlisted, and tombstones 404/410 non-destructively', async () => {
     const statusStamps = [];
     const tombstones = [];
     const deletedIds = [];
@@ -55,10 +55,17 @@ describe('18. Phase A Write Collisions (W1-W4), Wired Columns & Guest Deadlock C
     const sql = createMockSql((q, vals) => {
       if (/FROM competitor_profiles cp/i.test(q) && /AS is_watchlisted/i.test(q)) {
         assert.equal(/has_catalog_pins|has_catalog_boards|dead_strike_dates/i.test(q), false, 'W1 must remove catalog protection loopholes and dead_strike_dates');
-        return [
-          { id: 101, username: 'protected_wl', is_watchlisted: true },
-          { id: 102, username: 'serp_dead_day1', is_watchlisted: false }
-        ];
+        assert.match(q, /COALESCE\(cp\.profile_status,\s*'active'\)\s*<>\s*'personal'/i, 'W1 scoped SELECT must exclude permanent personal tombstones');
+        assert.match(q, /cp\.dead_strike_last_date IS NULL OR cp\.dead_strike_last_date < \(NOW\(\)\s*AT\s*TIME\s*ZONE\s*'UTC'\)::date/i);
+        if (/FOR NO KEY UPDATE/i.test(q)) {
+          assert.match(q, /ORDER BY cp\.username ASC[\s\S]*FOR NO KEY UPDATE/i, 'W1 non-delete phase must use FOR NO KEY UPDATE');
+          return [
+            { id: 101, username: 'protected_wl', is_watchlisted: true, dead_strike_count: 2, dead_strike_last_date: '2026-12-10' },
+            { id: 102, username: 'serp_dead_day1', is_watchlisted: false, dead_strike_count: 0, dead_strike_last_date: null }
+          ];
+        }
+        assert.match(q, /ORDER BY cp\.username ASC[\s\S]*FOR UPDATE/i, 'W1 Strike-3 delete phase must acquire FOR UPDATE upfront');
+        return [{ id: 103, username: 'serp_dead_day3', is_watchlisted: false, dead_strike_count: 2, dead_strike_last_date: '2026-12-10' }];
       }
       if (/UPDATE competitor_profiles AS cp/i.test(q) && /profile_status\s*=\s*'removed_404'/i.test(q)) {
         assert.match(q, /ORDER BY username ASC[\s\S]*FOR NO KEY UPDATE/i);
@@ -78,20 +85,23 @@ describe('18. Phase A Write Collisions (W1-W4), Wired Columns & Guest Deadlock C
       if (/DELETE FROM competitor_profiles/i.test(q)) {
         const ids = (Array.isArray(vals[0]) ? vals[0] : []).map(Number);
         for (const id of ids) deletedIds.push(id);
-        return ids.map((id) => ({ id, username: id === 102 ? 'serp_dead_day1' : `c_${id}` }));
+        return ids.map((id) => ({ id, username: id === 103 ? 'serp_dead_day3' : `c_${id}` }));
       }
       return [];
     });
 
     const res = await purgeDeadCreatorsImmediate(sql, [
       { id: 101, username: 'protected_wl' },
-      { id: 102, username: 'serp_dead_day1' }
+      { id: 102, username: 'serp_dead_day1' },
+      { id: 103, username: 'serp_dead_day3' }
     ]);
 
     assert.deepEqual(res.protected_ids, [101], 'Explicit user-watchlisted creator must be protected from dead purge');
-    assert.deepEqual(res.deleted_ids, [102], 'Non-watchlisted dead creator must be purged immediately on single strike');
-    assert.deepEqual(deletedIds, [102]);
-    assert.equal(sql.calls.some((c) => /DELETE FROM universal_master_pins/i.test(c.sql)), false, '100% of universal_master_pins must be preserved');
+    assert.deepEqual(res.strike_recorded_ids, [102], 'Day-1 non-watchlisted dead creator must record Strike 1 without deletion');
+    assert.deepEqual(res.deleted_ids, [103], 'Day-3 non-watchlisted dead creator must be purged on Strike 3');
+    assert.deepEqual(deletedIds, [103]);
+    assert.equal(sql.calls.some((c) => /INSERT INTO trends_cache/i.test(c.sql)), true, 'Strike-3 purge must cache 30d dead_shell in trends_cache');
+    assert.equal(sql.calls.some((c) => /DELETE FROM universal_master_pins|entity_type\s*=\s*'pin'/i.test(c.sql)), false, 'UMP must survive and wctp DELETE must omit illusory pin-watchlist guard');
     assert.deepEqual(statusStamps[0], { reason: 'inactive', ids: [101] });
 
     // Confirmed 404/410 on enrolled business creators is strictly non-destructive (Removed · 404 tombstone, 0 DELETEs)

@@ -10,6 +10,7 @@
 import {
   BOOL,
   STR,
+  INT,
   NULLABLE_STR,
   NULLABLE_NUM,
   NULLABLE_INT,
@@ -88,7 +89,16 @@ export const PULSE_24H_200_SCHEMA = openObject({
   breakout_pins: FLEX_OBJ_ARRAY,
   fresh_rocket_pins: FLEX_OBJ_ARRAY,
   vault_surge_pins: FLEX_OBJ_ARRAY,
-  payload_budget: FLEX_OBJ
+  truncation: openObject({
+    is_truncated: BOOL,
+    stripped_verbose_fields: BOOL,
+    ...propsOf(INT, [
+      'trim_rounds', 'payload_bytes', 'max_bytes',
+      'breakout_pins_total', 'breakout_pins_returned',
+      'fresh_rocket_pins_total', 'fresh_rocket_pins_returned',
+      'vault_surge_pins_total', 'vault_surge_pins_returned'
+    ])
+  })
 });
 
 export const DOMAIN_DOSSIER_200_SCHEMA = openObject({

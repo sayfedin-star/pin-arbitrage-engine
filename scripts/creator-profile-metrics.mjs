@@ -20,7 +20,7 @@ import { redactSecrets } from '../src/http/security-and-response.mjs';
 import { redactCreator } from '../src/lib/ci-redaction.mjs';
 import {
   CREATOR_PROFILE_NEG_DEAD_TTL_SECONDS, CREATOR_PROFILE_NEG_TRANSIENT_TTL_SECONDS,
-  classifyFetchedCreatorProfile, upsertCreatorProfileNegCacheBatch,
+  classifyFetchedCreatorProfile, isExistingBusinessProfileRow, upsertCreatorProfileNegCacheBatch,
   upsertCreatorNonBusinessCacheBatch, stampCreatorProfileAttemptedBatch
 } from '../src/modules/workspaces/creator-metrics-due-sql.mjs';
 import { clampInt, parseBoolFlag, parseOptionalPositiveInt, parseOptionalWorkspaceId, toPositiveIntOrNull } from './lib/fleet-matrix.mjs';
@@ -124,7 +124,7 @@ async function runPlan(sql, cfg) {
 
 async function pruneDeadEntriesWatchlistSafe(sql, deadEntries) {
   if (!Array.isArray(deadEntries) || deadEntries.length === 0) {
-    return { deletedCount: 0, protectedCount: 0, deletedHandles: [] };
+    return { deletedCount: 0, protectedCount: 0, strikeRecordedCount: 0, deletedHandles: [] };
   }
   const byReason = new Map();
   for (const item of deadEntries) {
@@ -134,8 +134,7 @@ async function pruneDeadEntriesWatchlistSafe(sql, deadEntries) {
     if (!byReason.has(reason)) byReason.set(reason, new Set());
     byReason.get(reason).add(id);
   }
-  let deletedCount = 0;
-  let protectedCount = 0;
+  let [deletedCount, protectedCount, strikeRecordedCount] = [0, 0, 0];
   const deletedHandles = [];
   for (const [deadReason, idSet] of byReason.entries()) {
     const res = await pruneDeadZeroOneCreators(sql, {
@@ -147,11 +146,12 @@ async function pruneDeadEntriesWatchlistSafe(sql, deadEntries) {
     });
     deletedCount += Number(res?.deleted_count || 0);
     protectedCount += Array.isArray(res?.protected_ids) ? res.protected_ids.length : 0;
+    strikeRecordedCount += Array.isArray(res?.strike_recorded_ids) ? res.strike_recorded_ids.length : 0;
     for (const username of (res?.deleted_usernames || [])) {
       if (username) deletedHandles.push({ username, status: deadReason });
     }
   }
-  return { deletedCount, protectedCount, deletedHandles };
+  return { deletedCount, protectedCount, strikeRecordedCount, deletedHandles };
 }
 
 async function runWorker(sql, cfg, { fetchUserResourceFn = fetchUserResource, circuitBreaker = globalPinterestCircuitBreaker, skipJitter = false, signal = null } = {}) {
@@ -198,7 +198,7 @@ async function runWorker(sql, cfg, { fetchUserResourceFn = fetchUserResource, ci
   const deadlineMs = wallLimitMs > 0 ? (Date.now() + wallLimitMs) : null;
 
   let [hydrated, deadNewSkipped, errors, hardErrors, ceilingGuardHits] = [0, 0, 0, 0, 0];
-  let [tombstoned404, deadPruned, watchlistProtected, personalChurned, personalUnlinked] = [0, 0, 0, 0, 0];
+  let [tombstoned404, deadPruned, watchlistProtected, strikeRecorded, personalChurned, personalUnlinked] = [0, 0, 0, 0, 0, 0];
   let [nonBizCached, negCached, attemptedStamped, batchesFlushed, circuitBreakerDeferred] = [0, 0, 0, 0, 0];
   let [softWallClockHit, circuitOpenStopped, circuitOpenWarned] = [false, false, false];
   const isCircuitOpen = () => Boolean(circuitBreaker?.isOpen?.());
@@ -270,7 +270,8 @@ async function runWorker(sql, cfg, { fetchUserResourceFn = fetchUserResource, ci
           return;
         }
 
-        const classified = classifyFetchedCreatorProfile(res, acc.username);
+        const isExistingBiz = isExistingBusinessProfileRow(acc);
+        const classified = classifyFetchedCreatorProfile(res, acc.username, { isExistingBusinessProfile: isExistingBiz });
         if (classified.classification === 'personal') {
           if (acc.id) batchPersonalIds.push(acc.id);
           else deadNewSkipped += 1;
@@ -278,10 +279,14 @@ async function runWorker(sql, cfg, { fetchUserResourceFn = fetchUserResource, ci
           recordNeg(acc.username, 'personal', CREATOR_PROFILE_NEG_DEAD_TTL_SECONDS);
           return;
         }
-        if (!acc.id && !classified.eligible) {
-          deadNewSkipped += 1;
-          if (classified.shouldCache30d) batchNonBiz.push(classified);
-          recordNeg(acc.username, classified.classification || 'inactive', CREATOR_PROFILE_NEG_DEAD_TTL_SECONDS);
+        if (classified.classification === 'dead_shell' || (!acc.id && !classified.eligible)) {
+          if (acc.id) {
+            if (isExistingBiz) batchDeadExisting.push({ id: acc.id, username: acc.username, deadReason: 'inactive' });
+          } else {
+            deadNewSkipped += 1;
+            if (classified.shouldCache30d) batchNonBiz.push(classified);
+            recordNeg(acc.username, classified.classification || 'inactive', CREATOR_PROFILE_NEG_DEAD_TTL_SECONDS);
+          }
           return;
         }
 
@@ -329,6 +334,7 @@ async function runWorker(sql, cfg, { fetchUserResourceFn = fetchUserResource, ci
       const pruneStats = await pruneDeadEntriesWatchlistSafe(sql, batchDeadExisting);
       deadPruned += pruneStats.deletedCount;
       watchlistProtected += pruneStats.protectedCount;
+      strikeRecorded += pruneStats.strikeRecordedCount;
       for (const pruned of pruneStats.deletedHandles) {
         recordNeg(pruned.username, pruned.status || 'inactive', CREATOR_PROFILE_NEG_DEAD_TTL_SECONDS);
       }
@@ -347,7 +353,7 @@ async function runWorker(sql, cfg, { fetchUserResourceFn = fetchUserResource, ci
     `${softWallClockHit ? ' [soft-wall-clock]' : ''}${circuitOpenStopped ? ' [circuit-breaker-open]' : ''}`
   );
   const hasHardFailure = circuitOpenStopped ? (hardErrors > 0) : (errors > 0);
-  const hasProgress = hydrated > 0 || tombstoned404 > 0 || deadPruned > 0 || watchlistProtected > 0 || personalChurned > 0 || deadNewSkipped > 0 || nonBizCached > 0;
+  const hasProgress = hydrated > 0 || tombstoned404 > 0 || deadPruned > 0 || watchlistProtected > 0 || strikeRecorded > 0 || personalChurned > 0 || deadNewSkipped > 0 || nonBizCached > 0;
   if (hasHardFailure && !hasProgress && !signal?.aborted) {
     throw new Error(
       `Creator profile metrics shard ${cfg.workerIndex + 1}/${cfg.workerTotal} failed 100% of targets ` +
@@ -360,7 +366,7 @@ async function runWorker(sql, cfg, { fetchUserResourceFn = fetchUserResource, ci
   });
   return {
     hydrated, batchesFlushed, softWallClockHit, circuitBreakerOpen: circuitOpenStopped, circuitBreakerDeferred,
-    negCached, nonBizCached, personalChurned, tombstoned404, deadPruned, watchlistProtected, deadNewSkipped, errors
+    negCached, nonBizCached, personalChurned, tombstoned404, deadPruned, watchlistProtected, strikeRecorded, deadNewSkipped, errors
   };
 }
 
