@@ -6,11 +6,14 @@
  * Uses `runSettledFatalSafe` and rethrows fatal PostgreSQL SQLSTATE errors (`22*`/`23*`/`42*`).
  */
 
+import { withDbRetry } from '../../src/db/client.mjs';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
+import { sleep } from '../../src/core/pinterest/index.mjs';
 import { normalizePinterestUsername } from '../../src/domain/normalizers.mjs';
 import { matchesTargetBoard } from '../../src/domain/board-matcher.mjs';
 import { creatorNotRemoved404Sql } from '../../src/modules/workspaces/creator-metrics-due-sql.mjs';
 import { creatorNotPersonalStatusSql } from '../../src/modules/workspaces/entity-status-sql.mjs';
+import { workspaceOwnsCreatorSql } from '../../src/modules/workspaces/ownership-sql.mjs';
 import { Semaphore } from '../../src/utils.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { shardModSql } from '../../src/lib/sql-guards.mjs';
@@ -19,7 +22,8 @@ import { runSettledFatalSafe } from './fleet-runner.mjs';
 import {
   PHASE2_PIDGETS_DEDUP_MINUTES,
   syncPinsToMasterCatalog,
-  stage2TrackedPinEligibilitySql
+  stage2TrackedPinEligibilitySql,
+  updateCreatorPhase1Metadata
 } from './creator-velocity-context.mjs';
 import { buildCreatorPhase2FreshnessClause } from './creator-velocity-velocity.mjs';
 import {
@@ -165,10 +169,14 @@ export async function crawlShardedBatchBoardsPass({
     const batchIds = allBatchAccounts.map((a) => Number(a.id));
     const userById = new Map(allBatchAccounts.map((a) => [Number(a.id), normalizePinterestUsername(a.username) || String(a.username || '').replace(/^@+/, '').trim().toLowerCase()]));
     const rawBoards = await dbSql`
-      SELECT competitor_id, board_id, name, url, metadata
-      FROM competitor_boards
-      WHERE competitor_id = ANY(${batchIds}::int[])
-      ORDER BY competitor_id ASC, pin_count DESC NULLS LAST, board_id ASC;
+      SELECT cb.competitor_id, cb.board_id, cb.name, cb.url, cb.metadata
+      FROM competitor_boards cb
+      JOIN competitor_profiles cp ON cp.id = cb.competitor_id
+      WHERE cb.competitor_id = ANY(${batchIds}::int[])
+        AND cp.deleted_at IS NULL
+        AND ${creatorNotRemoved404Sql(dbSql, 'cp')}
+        AND ${creatorNotPersonalStatusSql(dbSql, 'cp')}
+      ORDER BY cb.competitor_id ASC, cb.pin_count DESC NULLS LAST, cb.board_id ASC;
     `;
     const perCreatorCounts = new Map();
     const eligibleBoards = [];
@@ -202,4 +210,120 @@ export async function crawlShardedBatchBoardsPass({
     errors.push(redactSecrets(redactText(shardedErr?.message || String(shardedErr), { env })));
   }
   return boardsCrawled;
+}
+
+export function resolveModeCBatchRunToken(env = process.env, cfg = {}) {
+  const explicit = String(cfg?.runToken || env?.CRAWL_RUN_ID || '').trim();
+  if (explicit) return { token: explicit, isExplicit: true };
+  if (env?.GITHUB_RUN_ID) {
+    return { token: `${String(env.GITHUB_RUN_ID).trim()}_${String(env.GITHUB_RUN_ATTEMPT || '1').trim()}`, isExplicit: true };
+  }
+  return { token: 'mode_c_batch', isExplicit: false };
+}
+
+export async function announceModeCNonActiveBarrier(dbSql, targetId, syncRes, runTokenInfo) {
+  const isDeleted = Boolean(syncRes?.pruned && syncRes?.deleted !== false && !syncRes?.unlinked_only);
+  if (isDeleted || typeof dbSql !== 'function') return;
+  const barrierStatus = syncRes?.unlinked_only ? 'unlinked' : 'non_active';
+  const token = String(runTokenInfo?.token || 'mode_c_batch').trim() || 'mode_c_batch';
+  try {
+    await withDbRetry(() => updateCreatorPhase1Metadata(dbSql, targetId, barrierStatus, token), {
+      maxRetries: 2, baseDelayMs: 150, maxDelayMs: 600
+    });
+  } catch (uErr) {
+    if (isFatalPgSqlError(uErr)) throw uErr;
+    console.warn(`[MultiBatch] Failed to announce ${barrierStatus} terminal barrier status:`, redactSecrets(uErr?.message || String(uErr)));
+  }
+}
+
+function classifySiblingBatchRow(r, { freshCutoffMs, todayUtc, runTokenInfo }) {
+  if (!r) return { nonActive: true, resolved: true };
+  const st = String(r.profile_status || '').trim().toLowerCase();
+  if (r.deleted_at != null || st === 'removed_404' || st === 'personal' || r.ws_owned === false) {
+    return { nonActive: true, resolved: true };
+  }
+  const token = String(runTokenInfo?.token || 'mode_c_batch');
+  const runs = (r.metadata && typeof r.metadata === 'object' && r.metadata.phase1_runs && typeof r.metadata.phase1_runs === 'object')
+    ? r.metadata.phase1_runs
+    : null;
+  const entry = runs && runs[token] && typeof runs[token] === 'object' ? runs[token] : null;
+  const phaseStatus = String(entry?.status || '').trim().toLowerCase();
+  const phaseTs = entry?.updated_at ? new Date(entry.updated_at).getTime() : NaN;
+  if (
+    ['non_active', 'unlinked', 'pruned'].includes(phaseStatus) &&
+    (runTokenInfo?.isExplicit === true || (Number.isFinite(phaseTs) && phaseTs >= freshCutoffMs))
+  ) {
+    return { nonActive: true, resolved: true };
+  }
+  const rawStrikeDate = r.dead_strike_last_date instanceof Date
+    ? r.dead_strike_last_date.toISOString().slice(0, 10)
+    : (typeof r.dead_strike_last_date === 'string' ? r.dead_strike_last_date.trim().slice(0, 10) : '');
+  if (Number(r.dead_strike_count || 0) > 0 && (r.struck_today === true || (rawStrikeDate !== '' && rawStrikeDate >= todayUtc))) {
+    return { nonActive: true, resolved: true };
+  }
+  const boardsTs = r.boards_last_synced_at ? new Date(r.boards_last_synced_at).getTime() : NaN;
+  return { nonActive: false, resolved: Number.isFinite(boardsTs) && boardsTs >= freshCutoffMs };
+}
+
+export async function coordinateSiblingBatchAccounts(dbSql, {
+  allBatchAccounts = [],
+  ownAccountIds = new Set(),
+  nonActiveOwnIds = new Set(),
+  waitForBoardsBarrier = false,
+  barrierStartMs = Date.now(),
+  workspaceIdInput = null,
+  runTokenInfo = { token: 'mode_c_batch', isExplicit: false },
+  signal = null,
+  pollMs = 500,
+  timeoutMs = 30_000,
+  sleepFn = sleep
+} = {}) {
+  const ownFiltered = allBatchAccounts.filter((a) => !nonActiveOwnIds.has(Number(a.id)));
+  const siblingIds = ownFiltered
+    .map((a) => Number(a?.id))
+    .filter((id) => Number.isInteger(id) && id > 0 && !ownAccountIds.has(id));
+  if (siblingIds.length === 0 || signal?.aborted || typeof dbSql !== 'function') return ownFiltered;
+
+  const cleanWid = Number.isInteger(Number(workspaceIdInput)) && Number(workspaceIdInput) > 0 ? Number(workspaceIdInput) : null;
+  const deadline = Date.now() + Math.max(0, Number(timeoutMs) || 30_000);
+  const safePollMs = Math.max(10, Math.min(2000, Number(pollMs) || 500));
+  const freshCutoffMs = barrierStartMs - 120_000;
+  const nonActiveSiblingIds = new Set();
+
+  while (!signal?.aborted) {
+    const wsOwnedExpr = cleanWid !== null ? workspaceOwnsCreatorSql(dbSql, cleanWid, 'cp') : dbSql`TRUE`;
+    const rows = await dbSql`
+      SELECT
+        cp.id,
+        cp.boards_last_synced_at,
+        cp.profile_status,
+        cp.deleted_at,
+        COALESCE(cp.dead_strike_count, 0)::int AS dead_strike_count,
+        cp.dead_strike_last_date,
+        (cp.dead_strike_last_date IS NOT NULL AND cp.dead_strike_last_date >= (NOW() AT TIME ZONE 'UTC')::date) AS struck_today,
+        cp.metadata,
+        ${wsOwnedExpr} AS ws_owned
+      FROM competitor_profiles cp
+      WHERE cp.id = ANY(${siblingIds}::int[]);
+    `;
+    const rowById = new Map();
+    for (const r of (Array.isArray(rows) ? rows : [])) {
+      const id = Number(r?.id);
+      if (Number.isInteger(id) && id > 0) rowById.set(id, r);
+    }
+
+    const todayUtc = new Date().toISOString().slice(0, 10);
+    let allResolved = true;
+    for (const sid of siblingIds) {
+      const state = classifySiblingBatchRow(rowById.get(sid) || null, { freshCutoffMs, todayUtc, runTokenInfo });
+      if (state.nonActive) nonActiveSiblingIds.add(sid);
+      else nonActiveSiblingIds.delete(sid);
+      if (!state.resolved) allResolved = false;
+    }
+
+    if (!waitForBoardsBarrier || allResolved || Date.now() >= deadline) break;
+    await sleepFn(Math.min(safePollMs, Math.max(10, deadline - Date.now())));
+  }
+
+  return ownFiltered.filter((a) => !nonActiveSiblingIds.has(Number(a.id)));
 }

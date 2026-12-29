@@ -24,8 +24,10 @@ import {
   linkSpecificCreatorsToEligibleFoldersSql
 } from '../../../src/modules/keywords/campaign-creators-autolink-sql.mjs';
 import { pruneDeadZeroOneCreators } from '../../../src/modules/creators/competitors-seeds-repo.mjs';
+import { syncCompetitorBoardsMetadata } from '../../../src/modules/creators/boards-metadata-sync.mjs';
 import { upsertSyncedCompetitorProfileSql } from '../../../src/modules/creators/competitors-profile-upsert-sql.mjs';
 import { flushCreatorProfilesChunk } from '../../../scripts/lib/creator-velocity-profile-flush.mjs';
+import { runMultiAccountBatchWorker } from '../../../scripts/lib/creator-velocity-worker-slices.mjs';
 import { deletePinAtomicallyInWorkspace } from '../../../src/routes/pins-helpers.mjs';
 import {
   EXPECTED_V6_BASE_TABLE_COUNT, measurePg16CpuScale, runWarmedExplain,
@@ -425,10 +427,61 @@ async function proveMig018DeletePin17TableIsolationE2e(sql) {
   });
 }
 
+async function proveMig018Strike3ConcurrencyAndModeCBarrier(sql) {
+  const sfx = Date.now().toString(36);
+  const pinIds = [`99183${String(Date.now()).slice(-7)}01`, `99183${String(Date.now()).slice(-7)}02`];
+  const usernames = [`mig018_c_zeta_${sfx}`, `mig018_c_alpha_${sfx}`, `mig018_mc_s1_${sfx}`, `mig018_mc_ok_${sfx}`];
+  let wsId = null;
+  let kwId = null;
+  let [sess1, sess2] = [null, null];
+  try {
+    wsId = await createIsoWs(sql, `conc-${sfx}`);
+    const [f] = await sql`INSERT INTO public.keyword_folders (workspace_id, name, project_id, auto_track_serp_creators) VALUES (${wsId}, 'Mig018 Conc Folder', 'default', TRUE) RETURNING id;`;
+    const [kw] = await sql`INSERT INTO public.tracked_keywords (keyword, canonical_keyword) VALUES (${`mig018 conc ${sfx}`}, ${`mig018-conc-${sfx}`}) RETURNING id;`;
+    kwId = Number(kw.id);
+    await sql`INSERT INTO public.workspace_keywords (workspace_id, keyword_id, is_active) VALUES (${wsId}, ${kwId}, TRUE);`;
+    await sql`INSERT INTO public.keyword_folder_items (folder_id, workspace_id, keyword_id, is_active) VALUES (${f.id}, ${wsId}, ${kwId}, TRUE);`;
+    const [cpZeta] = await sql`INSERT INTO public.competitor_profiles (username, display_name, monthly_reach, profile_views, last_synced_at, dead_strike_count, dead_strike_last_date) VALUES (${usernames[0]}, 'Zeta', 0, 0, NOW(), 2, (NOW() AT TIME ZONE 'UTC')::date - 1) RETURNING id, username;`;
+    const [cpAlpha] = await sql`INSERT INTO public.competitor_profiles (username, display_name, monthly_reach, profile_views, last_synced_at, dead_strike_count, dead_strike_last_date) VALUES (${usernames[1]}, 'Alpha', 0, 0, NOW(), 2, (NOW() AT TIME ZONE 'UTC')::date - 1) RETURNING id, username;`;
+    assert.ok(Number(cpZeta.id) < Number(cpAlpha.id), 'Inverted (id, username) pair required for 40P01 regression proof');
+    await sql`INSERT INTO public.universal_master_pins (pin_id, creator_username, title, save_count, is_hydrated, pin_status) VALUES (${pinIds[0]}, ${cpZeta.username}, 'Z Pin', 100, TRUE, 'live'), (${pinIds[1]}, ${cpAlpha.username}, 'A Pin', 100, TRUE, 'live');`;
+    await sql`INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, is_displaced) VALUES (${wsId}, ${kwId}, ${pinIds[0]}, 1, FALSE), (${wsId}, ${kwId}, ${pinIds[1]}, 2, FALSE);`;
+
+    [sess1, sess2] = await Promise.all([sql.reserve(), sql.reserve()]);
+    const allowFk23503Only = (err) => { if (String(err?.code || '') === '23503') return { fkGone: true }; throw err; };
+    const [pruneRes] = await Promise.all([
+      pruneDeadZeroOneCreators(sess1, { competitorIds: [Number(cpZeta.id), Number(cpAlpha.id)], includeUnsynced: true, confirmedDead: true }),
+      syncCompetitorBoardsMetadata(sess2, { competitorId: Number(cpZeta.id), username: cpZeta.username, isBaseline: false, fetchBoardsResourceFn: async () => ({ ok: true, boards: [{ board_id: `b_${sfx}`, name: 'B', url: '/z/b/', pin_count: 1 }] }) }).catch(allowFk23503Only),
+      linkSpecificCreatorsToEligibleFoldersSql(sql, [{ competitor_id: Number(cpZeta.id), username: cpZeta.username }, { competitor_id: Number(cpAlpha.id), username: cpAlpha.username }], { workspaceId: wsId, folderId: Number(f.id) }).catch(allowFk23503Only)
+    ]);
+    assert.deepEqual([...pruneRes.deleted_ids].sort((a, b) => a - b), [Number(cpZeta.id), Number(cpAlpha.id)]);
+
+    // Mode C sibling barrier on real PG16: Worker 0 records Strike-1 + non_active barrier; Worker 1 resolves with 0 sleeps and skips cpS1 boards
+    const [cpS1] = await sql`INSERT INTO public.competitor_profiles (username, display_name, monthly_reach, profile_views, last_synced_at, dead_strike_count, dead_strike_last_date) VALUES (${usernames[2]}, 'S1', 0, 0, NOW(), 1, (NOW() AT TIME ZONE 'UTC')::date) RETURNING id, username;`;
+    const [cpOk] = await sql`INSERT INTO public.competitor_profiles (username, display_name, monthly_reach, profile_views, last_synced_at, boards_last_synced_at) VALUES (${usernames[3]}, 'Ok', 50000, 90000, NOW(), NOW()) RETURNING id, username;`;
+    await sql`INSERT INTO public.competitor_boards (competitor_id, board_id, name, url, pin_count) VALUES (${cpS1.id}, ${`bs1_${sfx}`}, 'DeadB', '/s1/b/', 5), (${cpOk.id}, ${`bok0_${sfx}`}, 'OkB0', '/ok/b0/', 10), (${cpOk.id}, ${`bok1_${sfx}`}, 'OkB1', '/ok/b1/', 8);`;
+    const allBatch = [{ id: Number(cpS1.id), username: cpS1.username }, { id: Number(cpOk.id), username: cpOk.username }];
+    const [crawledCids, runEnv] = [[], { CRAWL_RUN_ID: `pg16_mc_${sfx}` }];
+    let barrierSleeps = 0;
+    await runMultiAccountBatchWorker(sql, [allBatch[0]], { crawlMode: 'sharded_boards', workerIndex: 0, workerTotal: 4, allBatchAccounts: allBatch }, { env: runEnv, syncCompetitorProfileFn: async () => ({ strike_recorded: true, pruned: false, deleted: false, username: cpS1.username }), syncCompetitorBoardPinsFn: async (_s, cid) => { crawledCids.push(cid); return { ok: true }; } });
+    await runMultiAccountBatchWorker(sql, [allBatch[1]], { crawlMode: 'sharded_boards', workerIndex: 1, workerTotal: 4, allBatchAccounts: allBatch, boardsBarrierTimeoutMs: 5000 }, { env: runEnv, sleepFn: async () => { barrierSleeps++; }, syncCompetitorProfileFn: async () => ({ ok: true }), syncCompetitorBoardsFn: async () => ({ ok: true }), syncCompetitorPinsFn: async () => ({ ok: true }), syncCompetitorBoardPinsFn: async (_s, cid) => { crawledCids.push(cid); return { ok: true }; }, stampWatchlistCreatorSweepFn: async () => [] });
+    assert.deepEqual([barrierSleeps, crawledCids.includes(Number(cpS1.id)), crawledCids.includes(Number(cpOk.id))], [0, false, true]);
+  } finally {
+    if (sess1) sess1.release();
+    if (sess2) sess2.release();
+    if (wsId) await sql`DELETE FROM public.workspaces WHERE id = ${wsId};`.catch(() => {});
+    if (kwId) await sql`DELETE FROM public.tracked_keywords WHERE id = ${kwId};`.catch(() => {});
+    await sql`DELETE FROM public.universal_master_pins WHERE pin_id = ANY(${pinIds}::text[]);`.catch(() => {});
+    await sql`DELETE FROM public.competitor_profiles WHERE username = ANY(${usernames}::text[]);`.catch(() => {});
+    await sql`DELETE FROM public.trends_cache WHERE filter_key = ANY(${usernames}::text[]);`.catch(() => {});
+  }
+}
+
 export async function runMig018Pr14StorageStrikesAndAutolinkPg16Tests(sql) {
   await proveMig018CatalogAndForceReplay(sql);
   await proveMig018ConstraintsHotAndReloptions(sql);
   await proveMig018HotIndexesAndAutolinkExplain(sql);
   await proveMig018DeadStrikesAndRecoveryE2e(sql);
   await proveMig018DeletePin17TableIsolationE2e(sql);
+  await proveMig018Strike3ConcurrencyAndModeCBarrier(sql);
 }

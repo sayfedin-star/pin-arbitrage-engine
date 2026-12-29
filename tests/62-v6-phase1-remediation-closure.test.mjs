@@ -81,6 +81,7 @@ async function runScriptWithHooks(scriptRelPath, args = [], extraEnv = {}) {
     '      return { format: "module", shortCircuit: true, source: `',
     '        export function jsonbParam(_sql, v) { return JSON.stringify(v); }',
     '        export async function runInTx(sql, fn) { return await fn(sql); }',
+    '        export async function runInRetryableTx(sql, fn) { return await fn(sql); }',
     '        export async function runInSavepoint(sql, _n, fn) { return await fn(sql); }',
     '        export function createSqlClient(_url, opts = {}) {',
     '          globalThis.__PAE_SCRIPT_TRACE__.poolMax.push(opts?.max ?? null);',

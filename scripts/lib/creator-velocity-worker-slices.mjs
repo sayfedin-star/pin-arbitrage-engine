@@ -30,8 +30,11 @@ import {
 } from './creator-velocity-context.mjs';
 import { runPhase1ABatchPulse } from './creator-velocity-phase1a.mjs';
 import {
+  announceModeCNonActiveBarrier,
+  coordinateSiblingBatchAccounts,
   crawlShardedBatchBoardsPass,
   crawlSingleCreatorBoardsPass,
+  resolveModeCBatchRunToken,
   runMultiAccountBatchPhase2Slice
 } from './creator-velocity-worker-slices-helpers.mjs';
 
@@ -155,45 +158,6 @@ export async function resolveAllBatchAccountIds(dbSql, cfg, fallbackIds = []) {
   return Array.isArray(fallbackIds) ? fallbackIds : [];
 }
 
-async function waitForSiblingBoardsSyncBarrier(dbSql, {
-  allBatchAccounts = [],
-  ownAccountIds = new Set(),
-  barrierStartMs = Date.now(),
-  signal = null,
-  pollMs = 500,
-  timeoutMs = 30_000,
-  sleepFn = sleep
-} = {}) {
-  const siblingIds = allBatchAccounts
-    .map((a) => Number(a?.id))
-    .filter((id) => Number.isInteger(id) && id > 0 && !ownAccountIds.has(id));
-  if (siblingIds.length === 0 || signal?.aborted || typeof dbSql !== 'function') return;
-
-  const deadline = Date.now() + Math.max(0, Number(timeoutMs) || 30_000);
-  const safePollMs = Math.max(10, Math.min(2000, Number(pollMs) || 500));
-  const freshCutoffMs = barrierStartMs - 120_000;
-
-  while (!signal?.aborted) {
-    const rows = await dbSql`
-      SELECT id, boards_last_synced_at, profile_status, deleted_at
-      FROM competitor_profiles
-      WHERE id = ANY(${siblingIds}::int[]);
-    `;
-    if (!Array.isArray(rows) || rows.length === 0) return;
-
-    const allReady = rows.every((r) => {
-      if (!r) return true;
-      const st = String(r.profile_status || '').trim().toLowerCase();
-      if (r.deleted_at != null || st === 'removed_404' || st === 'personal') return true;
-      if (!r.boards_last_synced_at) return false;
-      const ts = new Date(r.boards_last_synced_at).getTime();
-      return Number.isFinite(ts) && ts >= freshCutoffMs;
-    });
-    if (allReady || Date.now() >= deadline) return;
-    await sleepFn(Math.min(safePollMs, Math.max(10, deadline - Date.now())));
-  }
-}
-
 export async function runMultiAccountBatchWorker(
   dbSql,
   myAccounts = [],
@@ -244,6 +208,7 @@ export async function runMultiAccountBatchWorker(
   const shouldCrawlBoards = crawlMode === 'sharded_boards' || hasTargetBoards || crawlMode !== 'refresh';
   const shardBoardsAcrossWorkers = workerTotal > 1 && allBatchAccounts.length < workerTotal;
   const barrierStartMs = Date.now();
+  const runTokenInfo = resolveModeCBatchRunToken(env, cfg);
   const ownAccountIds = new Set(accounts.map((a) => Number(a.id)).filter((id) => Number.isInteger(id) && id > 0));
   const nonActiveOwnIds = new Set();
   let accountsProcessed = 0, boardsCrawled = 0, stampedCount = 0;
@@ -262,6 +227,9 @@ export async function runMultiAccountBatchWorker(
       });
       if (isNonActiveProfileSyncResult(profileRes) || profileRes?.reason === 'DEAD_ZERO_OR_ONE_CREATOR') {
         nonActiveOwnIds.add(targetId);
+        if (workerTotal > 1) {
+          await announceModeCNonActiveBarrier(dbSql, targetId, profileRes, runTokenInfo);
+        }
         accountsProcessed++;
         continue;
       }
@@ -326,24 +294,28 @@ export async function runMultiAccountBatchWorker(
     accountsProcessed++;
   }
 
-  const activeBatchAccounts = allBatchAccounts.filter((a) => !nonActiveOwnIds.has(Number(a.id)));
-  if (!signal?.aborted && !(deadlineMs && Date.now() >= deadlineMs) && shouldCrawlBoards && shardBoardsAcrossWorkers && activeBatchAccounts.length > 0) {
-    await waitForSiblingBoardsSyncBarrier(dbSql, {
-      allBatchAccounts: activeBatchAccounts,
-      ownAccountIds,
-      barrierStartMs,
-      signal,
-      pollMs: cfg?.boardsBarrierPollMs ?? 500,
-      timeoutMs: cfg?.boardsBarrierTimeoutMs ?? 30_000,
-      sleepFn
+  const needSiblingWait = !signal?.aborted && !(deadlineMs && Date.now() >= deadlineMs) && shouldCrawlBoards && shardBoardsAcrossWorkers;
+  const activeBatchAccounts = (!signal?.aborted && !(deadlineMs && Date.now() >= deadlineMs))
+    ? await coordinateSiblingBatchAccounts(dbSql, {
+        allBatchAccounts,
+        ownAccountIds,
+        nonActiveOwnIds,
+        waitForBoardsBarrier: needSiblingWait,
+        barrierStartMs,
+        workspaceIdInput,
+        runTokenInfo,
+        signal,
+        pollMs: cfg?.boardsBarrierPollMs ?? 500,
+        timeoutMs: cfg?.boardsBarrierTimeoutMs ?? 30_000,
+        sleepFn
+      })
+    : [];
+  if (needSiblingWait && !signal?.aborted && !(deadlineMs && Date.now() >= deadlineMs) && activeBatchAccounts.length > 0) {
+    boardsCrawled += await crawlShardedBatchBoardsPass({
+      dbSql, allBatchAccounts: activeBatchAccounts, personalBoardsOnly, hasTargetBoards, targetBoardTokens,
+      maxBoards: syncBounds.maxBoards, workerIndex, workerTotal, targetPages,
+      workspaceIdInput, signal, env, syncCompetitorBoardPinsFn, errors
     });
-    if (!signal?.aborted && !(deadlineMs && Date.now() >= deadlineMs)) {
-      boardsCrawled += await crawlShardedBatchBoardsPass({
-        dbSql, allBatchAccounts: activeBatchAccounts, personalBoardsOnly, hasTargetBoards, targetBoardTokens,
-        maxBoards: syncBounds.maxBoards, workerIndex, workerTotal, targetPages,
-        workspaceIdInput, signal, env, syncCompetitorBoardPinsFn, errors
-      });
-    }
   }
 
   let phase2RefreshedCount = 0;

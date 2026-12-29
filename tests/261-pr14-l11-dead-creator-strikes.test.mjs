@@ -1,15 +1,8 @@
 /**
- * tests/261-pr14-l11-dead-creator-strikes.test.mjs
- *
- * Behavioral verification suite for PR-14 Pillar B (`L11`):
- *  1. Closing the 1-strike `'personal'` loophole for existing business profiles across
- *     `classifyFetchedCreatorProfile`, `trackCompetitor`, `syncCompetitorProfile`,
- *     `creator-profile-metrics`, and Phase 1A (`creator-velocity-phase1a`).
- *  2. Same-UTC-day strike deduplication (3 probes on Day 1 === Strike 1, 0 deletes, 0 `trends_cache`).
- *  3. Day 1 -> Day 2 -> Day 3 Strike-3 reap + 30d `dead_shell` `trends_cache` write + UMP preservation.
- *  4. Cross-workspace watchlist immunity on Strike 3+ (unfiltered by `workspace_id` / `is_paused`).
- *  5. Unscoped `creator-fleet` sweep reaps `dead_strike_count >= 3` only (never increments strikes).
- *  6. Positive-sync strike reset & intra-15m debounce unlock across all 4 profile writers.
+ * tests/261-pr14-l11-dead-creator-strikes.test.mjs — PR-14 Pillar B (`L11`) 3-Strike Behavioral Suite:
+ * 1) Existing business vs personal classification; 2) UTC-day dedup & Day 1->2->3 disjoint lock phases
+ * (`FOR NO KEY UPDATE` vs `ORDER BY cp.username ASC FOR UPDATE` + `40P01` retry); 3) Cross-WS watchlist
+ * immunity & unscoped sweep; 4) Guarded positive-sync strike reset & Mode B/C (multi-worker barrier)/1B.
  */
 
 import { describe, it } from 'node:test';
@@ -47,23 +40,21 @@ function makeStatefulStrikeDb(initialProfiles = []) {
   const sql = createMockSql((q, vals) => {
     if (/FROM competitor_profiles cp/i.test(q) && /AS is_watchlisted/i.test(q)) {
       const isScoped = /cp\.id\s*=\s*ANY/i.test(q);
+      const isNoKeyPhase = /FOR NO KEY UPDATE/i.test(q);
       const idFilter = isScoped && Array.isArray(vals[0]) ? new Set(vals[0].map(Number)) : null;
       const out = [];
       for (const p of state.profiles.values()) {
         if (idFilter && !idFilter.has(p.id)) continue;
         if (p.profile_status === 'removed_404' || p.profile_status === 'personal') continue;
-        if (!isScoped) {
-          if (p.is_watchlisted || Number(p.dead_strike_count || 0) < 3) continue;
-          const [mr, pv] = [Number(p.monthly_reach ?? 0), Number(p.profile_views ?? 0)];
-          if (!((mr === 0 && pv === 0) || (mr === 1 && pv === 1))) continue;
-        }
         const prev = Number(p.dead_strike_count || 0);
         const isNewDay = !p.dead_strike_last_date || p.dead_strike_last_date < state.todayUtc;
-        out.push({
-          id: p.id, username: p.username, dead_strike_count: prev, dead_strike_last_date: p.dead_strike_last_date ?? null,
-          effective_strike_count: isScoped ? (isNewDay ? Math.min(3, prev + 1) : prev) : prev,
-          is_watchlisted: isScoped ? Boolean(p.is_watchlisted) : false
-        });
+        const eff = isScoped ? (isNewDay ? Math.min(3, prev + 1) : prev) : prev;
+        if (isNoKeyPhase) { if (!p.is_watchlisted && eff >= 3) continue; }
+        else {
+          if (p.is_watchlisted || eff < 3) continue;
+          if (!isScoped && !((Number(p.monthly_reach ?? 0) === 0 && Number(p.profile_views ?? 0) === 0) || (Number(p.monthly_reach ?? 0) === 1 && Number(p.profile_views ?? 0) === 1))) continue;
+        }
+        out.push({ id: p.id, username: p.username, dead_strike_count: prev, dead_strike_last_date: p.dead_strike_last_date ?? null, effective_strike_count: eff, is_watchlisted: isNoKeyPhase ? Boolean(p.is_watchlisted) : false });
       }
       return out.sort((a, b) => a.username.localeCompare(b.username));
     }
@@ -124,24 +115,15 @@ describe('261.1 L11 Classification Gate — Closing the 1-Strike Personal Loopho
 
     const cExistZero = classifyFetchedCreatorProfile(bizZeroWithPins, 'glitched_biz', { isExistingBusinessProfile: true });
     assert.deepEqual([cExistZero.classification, cExistZero.is_personal_account, cExistZero.eligible, cExistZero.shouldCache30d], ['dead_shell', false, false, false]);
-
     const cExistOneOne = classifyFetchedCreatorProfile(bizOneOne, 'glitched_11', { isExistingBusinessProfile: true });
     assert.deepEqual([cExistOneOne.classification, cExistOneOne.shouldCache30d], ['dead_shell', false]);
-
     const cExplicitPers = classifyFetchedCreatorProfile(explicitPersonal, 'switched_personal', { isExistingBusinessProfile: true });
     assert.deepEqual([cExplicitPers.classification, cExplicitPers.is_personal_account, cExplicitPers.shouldCache30d], ['personal', true, true]);
-
     const cBrandNewZero = classifyFetchedCreatorProfile(bizZeroWithPins, 'glitched_biz');
     assert.deepEqual([cBrandNewZero.classification, cBrandNewZero.is_personal_account, cBrandNewZero.shouldCache30d], ['personal', true, true]);
-
     const cAsym = classifyFetchedCreatorProfile(asymmetricBiz, 'asymmetric_biz', { isExistingBusinessProfile: true });
     assert.deepEqual([cAsym.classification, cAsym.eligible], ['business', true]);
-    assert.deepEqual([
-      isExistingBusinessProfileRow({ id: 1, profile_status: 'active' }),
-      isExistingBusinessProfileRow({ id: 2, profile_status: 'personal' }),
-      isExistingBusinessProfileRow({ id: 3, profile_status: 'removed_404' }),
-      isExistingBusinessProfileRow(null)
-    ], [true, false, false, false]);
+    assert.deepEqual([isExistingBusinessProfileRow({ id: 1, profile_status: 'active' }), isExistingBusinessProfileRow({ id: 2, profile_status: 'personal' }), isExistingBusinessProfileRow({ id: 3, profile_status: 'removed_404' }), isExistingBusinessProfileRow(null)], [true, false, false, false]);
   });
 
   it('preserves permanent personal tombstones under force_all/manifest/Phase1A/batch and prevents POST /api/watchlist 1-strike cache poisoning', async () => {
@@ -155,17 +137,10 @@ describe('261.1 L11 Classification Gate — Closing the 1-Strike Personal Loopho
     // creator-profile-metrics manifest/force_all on existing profile_status='personal' -> churns/caches personal, 0 deadPruned
     const persWorkerSql = createMockSql((q) => {
       if (/FROM trends_cache/i.test(q) && /filter_key/i.test(q)) return [{ payload: { usernames: ['perm_pers'] } }];
-      if (/FROM UNNEST/i.test(q) || /FROM valid_handles vh/i.test(q)) {
-        return [{ id: 77, username: 'perm_pers', monthly_reach: 0, profile_views: 0, profile_status: 'personal', metadata: {} }];
-      }
-      if (/DELETE FROM folder_competitor_items/i.test(q)) return [{ churned_count: 1, unlinked_count: 0 }];
-      return [];
+      if (/FROM UNNEST/i.test(q) || /FROM valid_handles vh/i.test(q)) return [{ id: 77, username: 'perm_pers', monthly_reach: 0, profile_views: 0, profile_status: 'personal', metadata: {} }];
+      return /DELETE FROM folder_competitor_items/i.test(q) ? [{ churned_count: 1, unlinked_count: 0 }] : [];
     });
-    const pwRes = await runWorkerForTest(
-      persWorkerSql,
-      { mode: 'force_all', workspaceId: 1, folderId: null, forceRefresh: true, manifestKey: 'k1', workerIndex: 0, workerTotal: 1, concurrency: 2 },
-      { skipJitter: true, fetchUserResourceFn: async () => glitchPayload }
-    );
+    const pwRes = await runWorkerForTest(persWorkerSql, { mode: 'force_all', workspaceId: 1, folderId: null, forceRefresh: true, manifestKey: 'k1', workerIndex: 0, workerTotal: 1, concurrency: 2 }, { skipJitter: true, fetchUserResourceFn: async () => glitchPayload });
     assert.deepEqual([pwRes.personalChurned, pwRes.deadPruned, pwRes.strikeRecorded], [1, 0, 0]);
     assert.equal(persWorkerSql.calls.some((c) => /DELETE FROM competitor_profiles/i.test(c.sql)), false);
 
@@ -185,15 +160,9 @@ describe('261.1 L11 Classification Gate — Closing the 1-Strike Personal Loopho
     // POST /api/watchlist on existing unhydrated business profile + transient (0,0) -> 0 trends_cache writes, records scoped strike; 404 -> markCompetitorRemoved404
     const wlSql = createMockSql((q) => {
       if (/FROM workspaces w/i.test(q)) return [{ id: 1, name: 'Default', slug: 'default', is_default: true, campaign_count: 1 }];
-      if (/FROM competitor_profiles cp/i.test(q) && /AS is_watchlisted/i.test(q)) {
-        return [{ id: 88, username: 'exist_unhyd_biz', is_watchlisted: false, dead_strike_count: 0, dead_strike_last_date: null }];
-      }
-      if (/FROM competitor_profiles WHERE username/i.test(q)) {
-        return [{ id: 88, username: 'exist_unhyd_biz', profile_status: 'active', monthly_reach: 0, profile_views: 0, last_synced_at: null, metadata: {} }];
-      }
-      if (/UPDATE competitor_profiles AS cp/i.test(q) && /profile_status\s*=\s*'removed_404'/i.test(q)) {
-        return [{ id: 88, username: 'exist_unhyd_biz', removed_at: '2026-12-29T00:00:00.000Z' }];
-      }
+      if (/FROM competitor_profiles cp/i.test(q) && /AS is_watchlisted/i.test(q)) return [{ id: 88, username: 'exist_unhyd_biz', is_watchlisted: false, dead_strike_count: 0, dead_strike_last_date: null }];
+      if (/FROM competitor_profiles WHERE username/i.test(q)) return [{ id: 88, username: 'exist_unhyd_biz', profile_status: 'active', monthly_reach: 0, profile_views: 0, last_synced_at: null, metadata: {} }];
+      if (/UPDATE competitor_profiles AS cp/i.test(q) && /profile_status\s*=\s*'removed_404'/i.test(q)) return [{ id: 88, username: 'exist_unhyd_biz', removed_at: '2026-12-29T00:00:00.000Z' }];
       return [];
     });
     const app = await createPooledTestApp({ sql: wlSql });
@@ -304,11 +273,12 @@ describe('261.2 L11 3-Strike UTC-Day Progression, Same-Day Dedup, Watchlist Immu
       assert.equal(state.deletedProfileIds.length, 0);
     }
 
-    // Verify SQL hygiene on scoped SELECT (FOR NO KEY UPDATE, <> 'personal', monotonic < UTC date)
+    // Verify SQL hygiene on Day-1 non-delete phase (strictly FOR NO KEY UPDATE, 0 FOR UPDATE, <> 'personal', monotonic < UTC date)
     const selectCall = sql.calls.find((c) => /FROM competitor_profiles cp/i.test(c.sql) && /AS is_watchlisted/i.test(c.sql));
     assert.match(selectCall.sql, /cp\.dead_strike_last_date IS NULL OR cp\.dead_strike_last_date < \(NOW\(\)\s*AT\s*TIME\s*ZONE\s*'UTC'\)::date/i);
     assert.match(selectCall.sql, /COALESCE\(cp\.profile_status,\s*'active'\)\s*<>\s*'personal'/i);
     assert.match(selectCall.sql, /ORDER BY cp\.username ASC[\s\S]*FOR NO KEY UPDATE/i);
+    assert.equal(sql.calls.some((c) => /\bFOR UPDATE\b/i.test(c.sql)), false, 'Day-1 Strike 1 must execute 0 FOR UPDATE queries');
     assert.equal(/dead_strike_dates|competitor_seed_pins|account_type|has_catalog_pins|has_catalog_boards/i.test(selectCall.sql), false);
 
     // Monotonic clock-skew guard: future dead_strike_last_date never double-strikes
@@ -316,21 +286,24 @@ describe('261.2 L11 3-Strike UTC-Day Progression, Same-Day Dedup, Watchlist Immu
     const skewProbe = await pruneDeadZeroOneCreators(sql, { competitorIds: [101], includeUnsynced: true, confirmedDead: true, deadReason: 'inactive' });
     assert.deepEqual([skewProbe.deleted_count, state.profiles.get(101)?.dead_strike_count], [0, 1]);
 
-    // Day 2: advance prior date to yesterday -> Strike 2, still 0 deletes & 0 trends_cache writes
+    // Day 2: advance prior date to yesterday -> Strike 2, still 0 deletes, 0 FOR UPDATE, 0 trends_cache writes
     state.profiles.get(101).dead_strike_last_date = '2026-12-28';
     const day2 = await pruneDeadZeroOneCreators(sql, { competitorIds: [101], includeUnsynced: true, confirmedDead: true, deadReason: 'inactive' });
     assert.deepEqual([day2.deleted_count, day2.strike_recorded_ids, state.profiles.get(101)?.dead_strike_count], [0, [101], 2]);
+    assert.equal(sql.calls.some((c) => /\bFOR UPDATE\b/i.test(c.sql)), false, 'Day-2 Strike 2 must execute 0 FOR UPDATE queries');
     assert.equal(state.trendsCacheWrites.length, 0);
 
-    // Day 3: advance prior date to yesterday -> Strike 3 atomic reap + 30d dead_shell cache + 100% UMP preservation
+    // Day 3: Strike 3 acquires ORDER BY cp.username ASC FOR UPDATE upfront (0 lock upgrade) + locked_doomed DELETE + 40P01 retry safety
     state.profiles.get(101).dead_strike_last_date = '2026-12-28';
     const preDay3Calls = sql.calls.length;
     const day3 = await pruneDeadZeroOneCreators(sql, { competitorIds: [101], includeUnsynced: true, confirmedDead: true, deadReason: 'inactive' });
     assert.deepEqual([day3.deleted_count, day3.deleted_ids, day3.deleted_usernames, day3.strike_recorded_ids], [1, [101], ['dead_biz_3d'], []]);
     assert.deepEqual([state.deletedWctpIds, state.deletedFciIds, state.deletedProfileIds], [[101], [101], [101]]);
     const day3Sqls = sql.calls.slice(preDay3Calls);
+    assert.ok(day3Sqls.some((c) => /ORDER BY cp\.username ASC[\s\S]*FOR UPDATE/i.test(c.sql) && /cp\.id\s*=\s*ANY/i.test(c.sql)), 'Strike-3 delete phase must lock upfront via ORDER BY cp.username ASC FOR UPDATE');
     assert.equal(day3Sqls.some((c) => /entity_type\s*=\s*'pin'/i.test(c.sql)), false, 'wctp DELETE must omit illusory entity_type=pin guard');
-    assert.match(day3Sqls.find((c) => /DELETE FROM competitor_profiles/i.test(c.sql)).sql, /COALESCE\(cp\.profile_status,\s*'active'\)\s*<>\s*'personal'/i);
+    const delCpCall = day3Sqls.find((c) => /DELETE FROM competitor_profiles/i.test(c.sql));
+    assert.match(delCpCall.sql, /WITH locked_doomed AS[\s\S]*COALESCE\(cp\.profile_status,\s*'active'\)\s*<>\s*'personal'[\s\S]*ORDER BY cp\.username ASC[\s\S]*FOR UPDATE[\s\S]*DELETE FROM competitor_profiles cp/i);
     assert.equal(sql.calls.some((c) => /DELETE FROM universal_master_pins/i.test(c.sql)), false, '100% of universal_master_pins must survive Strike-3 reap');
     assert.equal(state.trendsCacheWrites.length, 1);
     assert.deepEqual(
@@ -338,7 +311,19 @@ describe('261.2 L11 3-Strike UTC-Day Progression, Same-Day Dedup, Watchlist Immu
       [CREATOR_NON_BUSINESS_CACHE_KIND, 'GL', 'dead_biz_3d', 'dead_shell', false, 200]
     );
     assert.match(state.trendsCacheWrites[0].sql, /INTERVAL '30 days'/i);
-    assert.ok(sql.calls.slice(preDay3Calls).every((c) => c.inTx === true), 'Strike-3 deletes and 30d cache write must execute atomically in runInTx');
+    assert.ok(day3Sqls.every((c) => c.inTx === true), 'Strike-3 deletes and 30d cache write must execute atomically inside tx');
+
+    // Transient SQLSTATE 40P01 retry safety via runInRetryableTx (0 duplicate strike_recorded_ids)
+    let retryAttempts = 0;
+    const retrySql = createMockSql((q) => {
+      if (/FROM competitor_profiles cp/i.test(q) && /FOR NO KEY UPDATE/i.test(q)) {
+        if (retryAttempts++ === 0) throw Object.assign(new Error('deadlock detected'), { code: '40P01' });
+        return [{ id: 109, username: 'retry_s1', is_watchlisted: false, dead_strike_count: 0, dead_strike_last_date: null }];
+      }
+      return [];
+    });
+    const retryRes = await pruneDeadZeroOneCreators(retrySql, { competitorIds: [109], includeUnsynced: true, confirmedDead: true });
+    assert.deepEqual([retryAttempts, retryRes.strike_recorded_ids], [2, [109]]);
   });
 
   it('enforces cross-WS watchlist immunity on Strike 3+ and unscoped non-starvation & dead-metric/personal guards', async () => {
@@ -435,11 +420,26 @@ describe('261.3 L11 Guarded Positive-Sync Strike Reset, Negative/NaN Telemetry &
     await runSingleAccountSwarm(w1Sql, { targetAccountInput: 's1_biz', workerIndex: 1, workerTotal: 4, env: { CRAWL_RUN_ID: 'tok_s1', GITHUB_ACTIONS: 'true' } }, { syncCompetitorBoardPinsFn: async () => { mBoards++; } });
     assert.equal(mBoards, 0);
 
-    // Mode C multi_account_batch & Phase 1B (!skipProfileCheck) short-circuit Strike 1
-    const cRes = await runMultiAccountBatchWorker(createMockSql(() => []), [{ id: 91, username: 's1_biz' }], { crawlMode: 'sharded_boards', workerIndex: 0, workerTotal: 2 }, {
-      syncCompetitorProfileFn: async () => strike1, syncCompetitorBoardsFn: async () => { cBoards++; }, syncCompetitorPinsFn: async () => { cBoards++; }, stampWatchlistCreatorSweepFn: async () => { cBoards++; }
+    // Mode C multi_account_batch: Worker 0 stamps DB phase1_runs barrier; sibling Worker 1 resolves with 0 sleeps and skips non-active boards/Phase-2
+    const modeCRows = new Map([
+      [91, { id: 91, username: 's1_biz', profile_status: 'active', deleted_at: null, boards_last_synced_at: null, dead_strike_count: 1, dead_strike_last_date: new Date().toISOString().slice(0, 10), struck_today: true, metadata: {}, ws_owned: true }],
+      [92, { id: 92, username: 'prot_biz', profile_status: 'active', deleted_at: null, boards_last_synced_at: null, dead_strike_count: 0, dead_strike_last_date: null, struck_today: false, metadata: {}, ws_owned: true }],
+      [93, { id: 93, username: 'alive_biz', profile_status: 'active', deleted_at: null, boards_last_synced_at: new Date().toISOString(), dead_strike_count: 0, dead_strike_last_date: null, struck_today: false, metadata: {}, ws_owned: true }]
+    ]);
+    const [w1CrawledIds, w1Phase2BatchIds] = [[], []];
+    let w1Sleeps = 0;
+    const modeCSharedSql = createMockSql((q, vals) => {
+      if (/phase1_runs/i.test(q) && /UPDATE competitor_profiles/i.test(q)) { const p = vals.map(unwrapJsonb).find((v) => v?.mc_tok_1); const tid = Number(vals.at(-1)); if (p && modeCRows.has(tid)) modeCRows.get(tid).metadata = { phase1_runs: p }; return []; }
+      if (/FROM competitor_profiles cp/i.test(q) && /AS ws_owned/i.test(q)) return (vals.find((v) => Array.isArray(v)) || []).map((id) => modeCRows.get(Number(id))).filter(Boolean);
+      if (/FROM competitor_boards cb/i.test(q)) return (vals.find((v) => Array.isArray(v)) || []).flatMap((cid) => [{ competitor_id: Number(cid), board_id: `b_${cid}_0`, name: 'B0', url: '/u/b0/', metadata: {} }, { competitor_id: Number(cid), board_id: `b_${cid}_1`, name: 'B1', url: '/u/b1/', metadata: {} }]);
+      if (/FROM public\.workspace_creator_tracked_pins wctp/i.test(q)) { w1Phase2BatchIds.push(...(vals.find((v) => Array.isArray(v)) || []).map(Number)); return []; }
+      return [];
     });
-    assert.deepEqual([cRes.accountsProcessed, cBoards, cRes.stampedCount], [1, 0, 0]);
+    const allBatch = [{ id: 91, username: 's1_biz' }, { id: 92, username: 'prot_biz' }, { id: 93, username: 'alive_biz' }];
+    const cRes0 = await runMultiAccountBatchWorker(modeCSharedSql, [allBatch[0], allBatch[1]], { crawlMode: 'sharded_boards', workerIndex: 0, workerTotal: 4, allBatchAccounts: allBatch }, { env: { CRAWL_RUN_ID: 'mc_tok_1' }, sleepFn: async () => { w1Sleeps++; }, syncCompetitorProfileFn: async (_s, u) => (u === 's1_biz' ? strike1 : { pruned: false, deleted: false, protected: true, username: u }), syncCompetitorBoardsFn: async () => { cBoards++; }, syncCompetitorPinsFn: async () => { cBoards++; }, syncCompetitorBoardPinsFn: async (_s, cid) => { w1CrawledIds.push(cid); return { ok: true }; }, stampWatchlistCreatorSweepFn: async () => { cBoards++; } });
+    const cRes1 = await runMultiAccountBatchWorker(modeCSharedSql, [allBatch[2]], { crawlMode: 'sharded_boards', workerIndex: 1, workerTotal: 4, allBatchAccounts: allBatch, boardsBarrierTimeoutMs: 5000 }, { env: { CRAWL_RUN_ID: 'mc_tok_1' }, sleepFn: async () => { w1Sleeps++; }, syncCompetitorProfileFn: async () => ({ ok: true }), syncCompetitorBoardsFn: async () => ({ ok: true }), syncCompetitorPinsFn: async () => ({ ok: true }), syncCompetitorBoardPinsFn: async (_s, cid) => { w1CrawledIds.push(cid); return { ok: true }; }, stampWatchlistCreatorSweepFn: async () => [] });
+    assert.deepEqual([cRes0.accountsProcessed, cBoards, cRes0.stampedCount, modeCRows.get(91).metadata?.phase1_runs?.mc_tok_1?.status, modeCRows.get(92).metadata?.phase1_runs?.mc_tok_1?.status], [2, 0, 0, 'non_active', 'non_active']);
+    assert.deepEqual([cRes1.accountsProcessed, w1Sleeps, w1CrawledIds.every((id) => id === 93), w1Phase2BatchIds.every((id) => id === 93)], [1, 0, true, true]);
     const p1bRes = await runPhase1BWatchlistFullSweep(createMockSql(() => []), [{ id: 91, username: 's1_biz' }], { fullSweepDueMap: new Map([['s1_biz', [{ workspace_id: 1 }]]]) }, {
       skipProfileCheck: false, syncCompetitorProfileFn: async () => strike1, syncFullCreatorCatalogFn: async () => { p1bCatalog++; return { ok: true }; }
     });

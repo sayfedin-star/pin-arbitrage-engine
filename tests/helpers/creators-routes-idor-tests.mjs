@@ -226,7 +226,7 @@ export async function runRoutesIdorAndRetirementsTests({ rulesShimRetired = fals
     // Strike 1 & 2 short-circuit cleanly with 0 board/catalog crawls; Strike 3 unlinks & reaps across quickPulseCreator & runFullSweepCreator
     const makeDeadSql = ({ isWatchlisted = false, strikeCount = 2, lastDate = '2026-12-01', reach = 0, views = 0 } = {}) => createMockSql((q) => {
       if (/BOOL_OR\(wid\s*=|WITH creator_workspaces AS/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
-      if (/FROM competitor_profiles cp[\s\S]*NOT EXISTS/i.test(q)) return [{ id: 88 }];
+      if (!/AS is_watchlisted/i.test(q) && /FROM competitor_profiles cp[\s\S]*NOT EXISTS/i.test(q)) return [{ id: 88 }];
       if (/FROM competitor_profiles/i.test(q)) {
         return [{
           id: 88,
