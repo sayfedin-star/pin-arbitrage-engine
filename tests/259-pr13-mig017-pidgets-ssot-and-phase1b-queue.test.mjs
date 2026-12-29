@@ -44,6 +44,7 @@ import {
   computeCreatorMetricsShardCount
 } from '../scripts/lib/creator-profile-metrics-queries.mjs';
 import {
+  EXPECTED_CANONICAL_MIGRATIONS,
   createMockSql,
   loadMigrationBytes,
   okJson,
@@ -80,7 +81,7 @@ describe('259.1 Migration 017 Integrity — LF, 0-BOM, Validator, Parity & Doubl
 
     const parity = verifyMigrationsDirectoryParity();
     assert.equal(parity.ok, true);
-    assert.equal(parity.migrations.length, 17);
+    assert.equal(parity.migrations.length, EXPECTED_CANONICAL_MIGRATIONS.length);
     assert.equal(parity.migrations[16], '017_phase1b_work_batches.sql');
 
     for (const token of [
