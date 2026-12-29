@@ -148,7 +148,7 @@ export async function ensurePhase1BWorkBatchesSeeded(sql, {
             const locked = await tx`
               SELECT batch_id FROM public.phase1b_work_batches
               WHERE run_key = ${cleanKey} AND batch_no = -1 AND status = 'seeding' AND lease_token = ${seedToken} FOR UPDATE;`;
-            if (!Array.isArray(locked) || locked.length === 0) return { seeded: false, alreadySeeded: true, pinCount: 0, batchCount: 0 };
+            if (!Array.isArray(locked) || locked.length === 0) return { lostLease: true };
             if (batchRows.length > 0) {
               await tx`
                 INSERT INTO public.phase1b_work_batches (run_key, mode, workspace_id, folder_id, batch_no, priority_tier, pin_ids)
@@ -172,6 +172,7 @@ export async function ensurePhase1BWorkBatchesSeeded(sql, {
             return { seeded: true, alreadySeeded: false, pinCount: duePins.length, batchCount: batchRows.length };
           });
 
+          if (commitRes?.lostLease) { missingSentinelStreak = 0; continue; }
           if (commitRes.seeded && cleanWid === null) {
             try { await pruneExpiredGlobalPhase1BWorkBatches(sql); } catch (pruneErr) {
               if (isFatalPgSqlError(pruneErr)) throw pruneErr;

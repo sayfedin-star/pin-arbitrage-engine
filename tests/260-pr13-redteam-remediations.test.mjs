@@ -161,6 +161,26 @@ describe('260.1 P0-1 / P0-4 / P0-5 / P0-6 / P2-1 — Queue Vortex, Non-Blocking 
       const recovered = await ensurePhase1BWorkBatchesSeededForTest(errSeedSql, { runKey: 'rk-seed-err', mode: 'keyword_sweep', workspaceId: 1 });
       assert.deepEqual([recovered.seeded, recovered.pinCount], [true, 1]);
 
+      // P2-NEW-1: Stale leader whose runInTx sees locked.length === 0 re-polls until successor transitions batch_no=-1 to seeded
+      let [staleSentinel, lostLockObserved, postLossPolls, batchesReadyAtReturn, staleBatchInserts] = [null, false, 0, false, 0];
+      const staleTakeoverSql = createMockSql((q, vals) => {
+        if (/batch_no = -1/i.test(q) && /lease_expired/i.test(q)) {
+          if (lostLockObserved) {
+            postLossPolls += 1;
+            if (postLossPolls === 1) { staleSentinel = { status: 'seeded', token: null }; batchesReadyAtReturn = true; return [{ status: 'seeding', lease_expired: false }]; }
+          }
+          return staleSentinel ? [{ status: staleSentinel.status, lease_expired: false }] : [];
+        }
+        if (/ON CONFLICT \(run_key, batch_no\) DO UPDATE/i.test(q)) { staleSentinel = { status: 'seeding', token: vals[5] }; return [{ batch_id: 88, lease_token: vals[5] }]; }
+        if (/FROM keyword_serp_positions ksp/i.test(q)) { staleSentinel = { status: 'seeding', token: 'tok-w2' }; return [{ pin_id: '960000000011', is_displaced: false, best_rank: 1 }]; }
+        if (/batch_no = -1 AND status = 'seeding'[\s\S]*FOR UPDATE/i.test(q)) { lostLockObserved = vals[1] !== staleSentinel?.token; return lostLockObserved ? [] : [{ batch_id: 88 }]; }
+        if (/FROM jsonb_to_recordset/i.test(q)) { staleBatchInserts += 1; return []; }
+        return [];
+      });
+      const staleRes = await ensurePhase1BWorkBatchesSeededForTest(staleTakeoverSql, { runKey: 'rk-stale-leader', mode: 'keyword_sweep', workspaceId: 1, seedPollMs: 10 });
+      assert.deepEqual([lostLockObserved, postLossPolls, batchesReadyAtReturn, staleBatchInserts], [true, 2, true, 0]);
+      assert.deepEqual(staleRes, { seeded: false, alreadySeeded: true, pinCount: 0, batchCount: 0 });
+
       // P0-5: Mid-batch crash immediately settles batch instead of stranding claimed for 300s
       const crashRequeued = [];
       const crashSql = mkSeededQueueSql(
