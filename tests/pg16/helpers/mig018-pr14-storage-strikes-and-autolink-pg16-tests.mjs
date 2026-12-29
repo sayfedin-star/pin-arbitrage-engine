@@ -210,7 +210,7 @@ async function proveMig018HotIndexesAndAutolinkExplain(sql) {
     await sql`INSERT INTO public.workspace_keywords (workspace_id, keyword_id, is_active, top_pin_id, top_pin_title, top_pin_image) SELECT ${wsTarget}, kw, TRUE, p, REPEAT('x', 240), 'https://i.pinimg.com/736x/18/' || REPEAT('a', 180) FROM UNNEST(${kwIds}::int[], ${noisePins.slice(0, 100)}::text[]) AS t(kw, p);`;
     await sql`INSERT INTO public.workspace_keywords (workspace_id, keyword_id, is_active, top_pin_id, top_pin_title, top_pin_image) SELECT ${wsOther1}, kw, TRUE, CASE WHEN ord = 1 THEN ${pins[0]} ELSE p END, REPEAT('x', 240), 'https://i.pinimg.com/736x/18/' || REPEAT('a', 180) FROM UNNEST(${kwIds}::int[], ${noisePins.slice(100, 200)}::text[]) WITH ORDINALITY AS t(kw, p, ord);`;
     await sql`INSERT INTO public.workspace_keywords (workspace_id, keyword_id, is_active, top_pin_id, top_pin_title, top_pin_image) SELECT ${wsOther2}, kw, TRUE, p, REPEAT('x', 240), 'https://i.pinimg.com/736x/18/' || REPEAT('a', 180) FROM UNNEST(${kwIds}::int[], ${noisePins.slice(200, 300)}::text[]) AS t(kw, p);`;
-    await sql`INSERT INTO public.keyword_folder_items (folder_id, workspace_id, keyword_id, is_active) SELECT ${fTarget.id}, ${wsTarget}, UNNEST(${kwIds.slice(0, 5)}::int[]), TRUE;`;
+    await sql`INSERT INTO public.keyword_folder_items (folder_id, workspace_id, keyword_id, is_active) SELECT ${fTarget.id}, ${wsTarget}, UNNEST(${kwIds.slice(0, 1)}::int[]), TRUE;`;
 
     const creatorRows = await sql`INSERT INTO public.competitor_profiles (username, display_name, monthly_reach, profile_views, profile_status, last_synced_at) SELECT u, 'Creator ' || u, 25000, 40000, 'active', NOW() FROM UNNEST(${creators}::text[]) AS u RETURNING id, username;`;
     const padPayload = { classification: 'dead_shell', pad: 'x'.repeat(350) };
@@ -222,9 +222,10 @@ async function proveMig018HotIndexesAndAutolinkExplain(sql) {
       ON CONFLICT (cache_kind, country, filter_key) DO UPDATE SET payload = EXCLUDED.payload, expires_at = EXCLUDED.expires_at, updated_at = NOW();
     `;
     const pinCreators = allPins.map((_, i) => (i < pins.length ? creators[i % creators.length] : null));
-    await sql`INSERT INTO public.universal_master_pins (pin_id, creator_username, title, save_count, repin_count, is_hydrated, pin_status) SELECT p, c, 'Mig018 Pin ' || p || ' ' || REPEAT('x', 240), 450, 80, TRUE, 'live' FROM UNNEST(${allPins}::text[], ${pinCreators}::text[]) AS t(p, c);`;
+    await sql`INSERT INTO public.universal_master_pins (pin_id, creator_username, title, save_count, repin_count, is_hydrated, pin_status) SELECT p, c, 'Mig018 Pin ' || p || ' ' || REPEAT('x', 900), 450, 80, TRUE, 'live' FROM UNNEST(${allPins}::text[], ${pinCreators}::text[]) AS t(p, c);`;
+    await sql`INSERT INTO public.universal_master_pins (pin_id, title, save_count, repin_count, is_hydrated, pin_status) SELECT ${pinPrefix} || lpad((1000 + g)::text, 4, '0'), 'Mig018 Fill ' || g || ' ' || REPEAT('x', 900), 100, 10, TRUE, 'live' FROM generate_series(1, 4000) AS g;`;
     await sql`INSERT INTO public.pins_daily_metrics (pin_id, recorded_date, save_count, repin_count, is_hydrated) SELECT p, (CURRENT_DATE - d)::date, (200 + d * 10)::bigint, (20 + d)::bigint, TRUE FROM UNNEST(${pins.slice(0, 20)}::text[]) AS p CROSS JOIN generate_series(0, 19) AS d;`;
-    await sql`INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, guest_rank_position, is_displaced) SELECT ${wsTarget}, kw, p, ord::int, ord::int, FALSE FROM UNNEST(${kwIds.slice(0, 5)}::int[]) AS kw CROSS JOIN UNNEST(${pins.slice(1)}::text[]) WITH ORDINALITY AS u(p, ord);`;
+    await sql`INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, guest_rank_position, is_displaced) SELECT ${wsTarget}, kw, p, ord::int, ord::int, FALSE FROM UNNEST(${kwIds.slice(0, 1)}::int[]) AS kw CROSS JOIN UNNEST(${pins.slice(1)}::text[]) WITH ORDINALITY AS u(p, ord);`;
     for (const sibWs of [wsOther1, wsOther2]) {
       await sql`INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, guest_rank_position, is_displaced) SELECT ${sibWs}, kw, p, ord::int, ord::int, FALSE FROM UNNEST(${kwIds.slice(0, 15)}::int[]) AS kw CROSS JOIN UNNEST(${noisePins.slice(0, 25)}::text[]) WITH ORDINALITY AS u(p, ord);`;
     }
