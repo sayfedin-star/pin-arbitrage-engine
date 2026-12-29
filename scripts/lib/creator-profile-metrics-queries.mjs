@@ -49,6 +49,7 @@ export const MAX_CREATOR_METRICS_SHARDS = 20;
 const CREATOR_METRICS_PER_SHARD = 200;
 
 export function computeCreatorMetricsShardCount(dueCount, optionsOrMax = {}) {
+  if (typeof dueCount === 'boolean') return 0;
   const opts = (typeof optionsOrMax === 'number' || typeof optionsOrMax === 'string')
     ? { maxShards: optionsOrMax }
     : (optionsOrMax && typeof optionsOrMax === 'object' ? optionsOrMax : {});

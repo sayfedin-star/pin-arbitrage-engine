@@ -36,6 +36,10 @@ import {
   deleteInactivePromotedPinsBatch
 } from './retention-pruner-class-a-queries.mjs';
 import {
+  PHASE1B_WORK_BATCHES_RETENTION_HOURS,
+  deleteStalePhase1BWorkBatchesBatch
+} from './retention-pruner-class-a-ephemeral-queries.mjs';
+import {
   loadRetentionEnabledWorkspaces,
   loadWorkspaceRetentionPolicy,
   deleteKeywordSerpDailyHistoryBatch,
@@ -47,8 +51,7 @@ import {
 import { prunePinsDailyMetricsBatch } from './retention-pruner-pdm-queries.mjs';
 import {
   pruneKeywordPopularPinsHistoryBatch,
-  pruneCompetitorHistorySnapshotsBatch,
-  deleteStalePhase1BWorkBatchesBatch
+  pruneCompetitorHistorySnapshotsBatch
 } from './retention-pruner-shared-queries.mjs';
 
 const RETENTION_DEFAULTS = Object.freeze({
@@ -56,6 +59,7 @@ const RETENTION_DEFAULTS = Object.freeze({
   defaultRetentionDays: 95,
   ephemeralSerpTtlDays: EPHEMERAL_SERP_RETENTION_DAYS,
   disabledPromotedSerpTtlDays: DISABLED_PROMOTED_SERP_RETENTION_DAYS,
+  phase1bWorkBatchesTtlHours: PHASE1B_WORK_BATCHES_RETENTION_HOURS,
   orphanCreatorBatchSize: 200,
   orphanCreatorMaxBatches: 50,
   timeBudgetMs: 60_000,
@@ -237,7 +241,7 @@ export async function runTelemetryRetentionPruner(sql, options = {}) {
   const classALanes = [
     batchLane('keyword_serp_promoted_pins', (lim) => deleteInactivePromotedPinsBatch(sql, { workspaceId: targetWorkspaceId, ttlDays, disabledTtlDays, lim, dryRun })),
     batchLane('keyword_serp_guest_unresolved', (lim) => deleteDisplacedGuestUnresolvedBatch(sql, { workspaceId: targetWorkspaceId, ttlDays, lim, dryRun })),
-    batchLane('phase1b_work_batches', (lim) => deleteStalePhase1BWorkBatchesBatch(sql, { workspaceId: targetWorkspaceId, ttlHours: 24, lim, dryRun }))
+    batchLane('phase1b_work_batches', (lim) => deleteStalePhase1BWorkBatchesBatch(sql, { workspaceId: targetWorkspaceId, ttlHours: RETENTION_DEFAULTS.phase1bWorkBatchesTtlHours, lim, dryRun }))
   ];
   if (!isWorkspaceScoped) {
     classALanes.unshift(

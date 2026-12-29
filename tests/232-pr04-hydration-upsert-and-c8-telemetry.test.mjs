@@ -400,17 +400,19 @@ describe('232.5 [P2 #1 + Wave 1B C8] Stamped-Stub Telemetry, Distinct Multi-Pass
     await withTempSyntheticRepo('pae-232-modes-', { 'a.md': '', 'b.md': '', 'c.md': '' }, async (dir) => {
       const mkModeSql = (pinId) => {
         let seededRows = [];
+        let seededDone = false;
         let claimedOnce = false;
         return createMockSql((q, vals) => {
-          if (/SELECT EXISTS \(SELECT 1 FROM public\.phase1b_work_batches/i.test(q)) return [{ seeded: seededRows.length > 0 }];
-          if (/INSERT INTO public\.phase1b_work_batches/i.test(q)) {
-            seededRows = unwrapJson(vals[4]) || [];
-            return [];
-          }
+          if (/FROM public\.phase1b_work_batches WHERE run_key = \$1 AND batch_no = -1/i.test(q) && /lease_expired/i.test(q)) return seededDone ? [{ status: 'seeded', lease_expired: false }] : [];
+          if (/ON CONFLICT \(run_key, batch_no\) DO UPDATE/i.test(q)) return [{ batch_id: 999, lease_token: vals[5] }];
+          if (/batch_no = -1 AND status = 'seeding'[\s\S]*FOR UPDATE/i.test(q)) return [{ batch_id: 999 }];
+          if (/INSERT INTO public\.phase1b_work_batches[\s\S]*jsonb_to_recordset/i.test(q)) { seededRows = unwrapJson(vals[4]) || []; return []; }
+          if (/SET status = 'seeded'/i.test(q)) { seededDone = true; return []; }
+          if (/UPDATE public\.phase1b_work_batches\s+SET\s+(?:status = '(?:completed|failed)'|pin_ids =|lease_until =)/i.test(q)) return [{ batch_id: 1 }];
           if (/FOR UPDATE OF wb SKIP LOCKED/i.test(q)) {
             if (claimedOnce || seededRows.length === 0) return [];
             claimedOnce = true;
-            return [{ batch_id: 1, run_key: vals[0], batch_no: 0, priority_tier: seededRows[0].priority_tier, pin_ids: seededRows[0].pin_ids, lease_token: vals[4], attempt_count: 1, requeue_count: 0 }];
+            return [{ batch_id: 1, run_key: vals[0], batch_no: 0, priority_tier: seededRows[0].priority_tier, pin_ids: seededRows[0].pin_ids, lease_token: vals[2], attempt_count: 1, requeue_count: 0 }];
           }
           if (/FROM universal_master_pins ump/i.test(q) && /WHERE ump\.pin_id = ANY/i.test(q)) {
             return [{ pin_id: pinId, save_count: null, is_hydrated: false, metadata: { hydration_attempted_utc: '2026-12-25' } }];

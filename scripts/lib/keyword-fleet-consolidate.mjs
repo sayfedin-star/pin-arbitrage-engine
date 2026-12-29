@@ -33,7 +33,10 @@ import {
   consolidateSingleKeyword,
   consolidateGlobalBroadcast
 } from './keyword-fleet-consolidate-modes.mjs';
-import { cleanupPhase1BWorkBatchesForRun } from './phase1b-work-batches.mjs';
+import {
+  cleanupPhase1BWorkBatchesForRun,
+  inspectPhase1BRunQueueSummary
+} from './phase1b-work-batches.mjs';
 
 export { refreshRollingWindowGainsBatch };
 
@@ -151,40 +154,21 @@ async function catchPage1NewbornPinsSql(sql, {
       FROM ranked_candidates rc
     )
     INSERT INTO workspace_newborn_pins (
-      workspace_id, pin_id, stage, qualified, folder_id, source_keyword_id,
-      first_surface, discovered_surfaces, seed_query,
-      discovery_board_name, discovery_board_url,
-      golden_score, is_golden_pin, outlier_ratio,
+      workspace_id, pin_id, stage, qualified, folder_id, source_keyword_id, first_surface, discovered_surfaces,
+      seed_query, discovery_board_name, discovery_board_url, golden_score, is_golden_pin, outlier_ratio,
       last_polled_at, first_seen_at, last_seen_at, updated_at, metadata
     )
     SELECT
-      d.workspace_id,
-      d.pin_id,
-      'discovered',
-      TRUE,
-      d.folder_id,
-      d.source_keyword_id,
-      'serp_dual_capture',
-      '["serp_dual_capture"]'::jsonb,
-      d.seed_query,
-      d.discovery_board_name,
-      d.discovery_board_url,
-      d.golden_score,
-      (d.golden_score >= 10.0 OR d.repins >= GREATEST(20, d.min_repins)),
-      d.outlier_ratio,
-      NOW(),
-      NOW(),
-      NOW(),
-      NOW(),
+      d.workspace_id, d.pin_id, 'discovered', TRUE, d.folder_id, d.source_keyword_id,
+      'serp_dual_capture', '["serp_dual_capture"]'::jsonb, d.seed_query, d.discovery_board_name, d.discovery_board_url,
+      d.golden_score, (d.golden_score >= 10.0 OR d.repins >= GREATEST(20, d.min_repins)), d.outlier_ratio,
+      NOW(), NOW(), NOW(), NOW(),
       jsonb_build_object(
-        'captured_from', 'serp_dual_capture',
-        'rank_position', d.rank_position,
-        'guest_rank_position', d.guest_rank_position,
-        'pinner_follower_count', d.follower_count,
+        'captured_from', 'serp_dual_capture', 'rank_position', d.rank_position,
+        'guest_rank_position', d.guest_rank_position, 'pinner_follower_count', d.follower_count,
         'pinner_pin_count', d.pinner_pin_count
       )
-    FROM scored d
-    ORDER BY d.workspace_id ASC, d.pin_id ASC
+    FROM scored d ORDER BY d.workspace_id ASC, d.pin_id ASC
     ON CONFLICT (workspace_id, pin_id) DO UPDATE SET
       qualified = TRUE,
       folder_id = COALESCE(workspace_newborn_pins.folder_id, EXCLUDED.folder_id),
@@ -214,6 +198,9 @@ export { catchPage1NewbornPinsSql as catchPage1NewbornPinsSqlForTest };
  */
 export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
   const manifestKey = String(env?.MANIFEST_KEY || '').trim();
+  let primaryErr = null;
+  let cleanupFatalErr = null;
+  let result = null;
   try {
     const mode = String(env.MODE || 'keyword_sweep').toLowerCase().trim();
     const targetKeyword = String(env.TARGET_KEYWORD || '').trim().toLowerCase();
@@ -233,7 +220,9 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
       outcome = await consolidateGlobalBroadcast(sql, env, workspaceId, targetKeyword, intakeBatchId);
     }
 
-    if (outcome.skipped) return { mode, skipped: true };
+    if (outcome.skipped) {
+      result = { mode, skipped: true };
+    } else {
 
     const isWildcard = !intakeBatchId && isWildcardTarget(targetKeyword);
     const isGlobalSweep = mode === 'keyword_sweep' && !folderIdInput && !intakeBatchId && isWildcard && workspaceId === null;
@@ -329,6 +318,16 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
       console.warn('[!] Daily Pulse Phase-1A self-resume evaluation warning:', redactCredentialSecrets(p1aErr?.message || String(p1aErr)));
     }
 
+    let queueSummary = null;
+    if (manifestKey && stage1bResult !== 'skipped' && stage1bResult !== 'cancelled' && typeof sql === 'function') {
+      try {
+        queueSummary = await inspectPhase1BRunQueueSummary(sql, manifestKey);
+      } catch (qErr) {
+        if (isFatalPgSqlError(qErr)) throw qErr;
+        console.warn('[!] Phase-1B queue summary reconciliation warning:', redactCredentialSecrets(qErr?.message || String(qErr)));
+      }
+    }
+
     let resumeRes = { resume_dispatched: false, needs_resume: false, remaining_due: null, reason: 'skipped' };
     if (phase1aResumeRes.needs_phase1a_resume) {
       resumeRes = {
@@ -338,9 +337,19 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
       };
     } else {
       try {
+        let resumeSoftWallClockHit = manifest ? Boolean(manifest.softWallClockHit) : undefined;
+        let resumeTransientDeferredCount = manifest ? Number(manifest.transientDeferredCount || 0) : undefined;
+        if (queueSummary?.wasSeeded && queueSummary.unfinishedBatches === 0) {
+          resumeSoftWallClockHit = false;
+          resumeTransientDeferredCount = 0;
+        } else if (queueSummary && (queueSummary.unfinishedBatches > 0 || queueSummary.seedingIncomplete)) {
+          const manifestDef = Math.max(0, Math.trunc(Number(manifest?.transientDeferredCount) || 0));
+          resumeSoftWallClockHit = Boolean(manifest?.softWallClockHit);
+          resumeTransientDeferredCount = Math.max(manifestDef, Math.max(1, Number(queueSummary.unfinishedPins || 0)));
+        }
         resumeRes = await evaluateAndDispatchDailyPulseResume(sql, {
-          env, manifestKey, softWallClockHit: manifest ? Boolean(manifest.softWallClockHit) : undefined,
-          transientDeferredCount: manifest ? Number(manifest.transientDeferredCount || 0) : undefined,
+          env, manifestKey, softWallClockHit: resumeSoftWallClockHit,
+          transientDeferredCount: resumeTransientDeferredCount, queueSummary,
           remainingDueOverride: preMutationRemainingDue,
           triggerSource: env.TRIGGER_SOURCE || '', todayUtcIso: manifest?.targetUtcDate || undefined,
           workspaceId: effectiveWid, folderId: effectiveFid, targetKeyword: isWildcard ? '' : targetKeyword, intakeBatchId, velocityKeywordIds
@@ -375,18 +384,31 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
     }
 
     appendStepSummary(outcome.mdReport, stepSummaryPath);
-    return {
+    result = {
       mode, skipped: false, linked_serp_creators: linkedSerpCreators, newborn_page1_staged: newbornPage1Staged,
       folder_summary_refreshed: folderSummaryRefreshed, needs_resume: Boolean(resumeRes.needs_resume),
       resume_dispatched: anyResumeDispatched, needs_phase1a_resume: Boolean(phase1aResumeRes.needs_phase1a_resume),
       remaining_phase1a_due: remP1a, phase1a_resume: phase1aResumeRes, resume: resumeRes
     };
+    }
+  } catch (err) {
+    primaryErr = err;
   } finally {
     if (manifestKey && typeof sql === 'function') {
-      await cleanupPhase1BWorkBatchesForRun(sql, manifestKey).catch((cleanupErr) => {
-        if (isFatalPgSqlError(cleanupErr)) throw cleanupErr;
-        console.warn('[!] Phase-1B work-batches cleanup warning:', redactCredentialSecrets(cleanupErr?.message || String(cleanupErr)));
-      });
+      try {
+        await cleanupPhase1BWorkBatchesForRun(sql, manifestKey);
+      } catch (cleanupErr) {
+        if (isFatalPgSqlError(cleanupErr)) cleanupFatalErr = cleanupErr;
+        else console.warn('[!] Phase-1B work-batches cleanup warning:', redactCredentialSecrets(cleanupErr?.message || String(cleanupErr)));
+      }
     }
   }
+  if (primaryErr) {
+    if (cleanupFatalErr) {
+      console.error('[!] Secondary fatal Phase-1B work-batches cleanup error (preserving primary error):', redactCredentialSecrets(cleanupFatalErr?.message || String(cleanupFatalErr)));
+    }
+    throw primaryErr;
+  }
+  if (cleanupFatalErr) throw cleanupFatalErr;
+  return result;
 }

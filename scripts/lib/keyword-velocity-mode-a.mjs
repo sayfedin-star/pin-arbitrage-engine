@@ -77,15 +77,16 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
   const isTargetedCommaRun = Boolean(intakeBatchId || scopedKeywordsEnv || fallbackScopedIds.length > 0 || !isWildcard);
   const commaTargets = isWildcard ? [] : splitCsv(cleanRawTarget, { lower: true, unique: true });
 
+  const hasSingleNonWildcardTarget = Boolean(targetKeyword && !isWildcardTarget(targetKeyword) && workerTotal === 1);
   let velocityKeywordIds = velocityKeywordIdsInput.length > 0 ? velocityKeywordIdsInput : [];
   const useUnscopedGlobalVelocitySql = Boolean(
-    runPhase1B && !isTargetedCommaRun && !hasExplicitAllKeywordIdsEnv && velocityKeywordIds.length === 0 && !(targetKeyword && workerTotal === 1)
+    runPhase1B && !isTargetedCommaRun && !hasExplicitAllKeywordIdsEnv && velocityKeywordIds.length === 0 && !hasSingleNonWildcardTarget
   );
   if (runPhase1B && !useUnscopedGlobalVelocitySql && velocityKeywordIds.length === 0 && !hasExplicitAllKeywordIdsEnv) {
     if (fallbackScopedIds.length > 0) velocityKeywordIds = fallbackScopedIds;
     else if (isTargetedCommaRun && commaTargets.length > 0) velocityKeywordIds = await queryModeAKeywordIds(sql, { workspaceIdInput, filterSqlFn: activeVelocityCampaignFilterSql, terms: commaTargets });
     else if (isTargetedCommaRun) velocityKeywordIds = [];
-    else if (targetKeyword && workerTotal === 1) velocityKeywordIds = await queryModeAKeywordIds(sql, { workspaceIdInput, filterSqlFn: activeVelocityCampaignFilterSql, terms: [targetKeyword] });
+    else if (hasSingleNonWildcardTarget) velocityKeywordIds = await queryModeAKeywordIds(sql, { workspaceIdInput, filterSqlFn: activeVelocityCampaignFilterSql, terms: [targetKeyword] });
   }
 
   const { bypassSameDaySkip } = resolvePhase1BForceFlags(cfg);
@@ -114,7 +115,7 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
     if (hasExplicitAllSerpKeywordIdsEnv || (Array.isArray(allSerpKeywordIdsInput) && allSerpKeywordIdsInput.length > 0)) allSerpFleetKeywordIds = allSerpKeywordIdsInput;
     else if (isTargetedCommaRun && commaTargets.length > 0) allSerpFleetKeywordIds = await queryModeAKeywordIds(sql, { workspaceIdInput, filterSqlFn: activeSerpCampaignFilterSql, terms: commaTargets });
     else if (isTargetedCommaRun) allSerpFleetKeywordIds = serpKeywordIdsInput.length > 0 ? serpKeywordIdsInput : fallbackScopedIds;
-    else if (targetKeyword && workerTotal === 1 && !hasExplicitKeywordIdsEnv) allSerpFleetKeywordIds = await queryModeAKeywordIds(sql, { workspaceIdInput, filterSqlFn: activeSerpCampaignFilterSql, terms: [targetKeyword] });
+    else if (hasSingleNonWildcardTarget && !hasExplicitKeywordIdsEnv) allSerpFleetKeywordIds = await queryModeAKeywordIds(sql, { workspaceIdInput, filterSqlFn: activeSerpCampaignFilterSql, terms: [targetKeyword] });
     else if (!hasExplicitKeywordIdsEnv || (cleanRawTarget && isWildcard)) allSerpFleetKeywordIds = await queryModeAKeywordIds(sql, { workspaceIdInput, filterSqlFn: activeSerpCampaignFilterSql });
     else allSerpFleetKeywordIds = serpKeywordIdsInput;
   }
@@ -257,13 +258,18 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
     if (phase1aTotalFailureA && !signal?.aborted) process.exitCode = 1;
     return;
   }
-  if (workerTotal > 1 && workerIndex > 0 && !isTestEnv()) await sleepAbortable(Math.min(15000, workerIndex * 750), signal);
+  if (workerTotal > 1 && workerIndex > 0 && !isTestEnv()) {
+    await sleepAbortable(Math.min(15000, workerIndex * 750), signal).catch((err) => {
+      if (!signal?.aborted) throw err;
+    });
+  }
+  if (signal?.aborted) return;
 
   const retryConfig = await resolvePhase1BEmptyAnnotationRetryConfig(sql, { workspaceId: workspaceIdInput, logPrefix: '[Mode A]' });
   const fleetContext = { is_global_fleet: true, is_synthetic_context: true, all_keyword_ids: velocityKeywordIds, workspace_id: workspaceIdInput, id: null };
   const {
     assignedPinCount = 0, enrichedCount = 0, unifiedDbSynced = 0, cachedCount = 0, fetchedCount = 0, deadCount = 0,
-    skippedSameDayCount = 0, sameDayAttemptSkippedCount = 0, stampedStubCount = 0,
+    terminalSkippedCount = 0, skippedSameDayCount = 0, sameDayAttemptSkippedCount = 0, stampedStubCount = 0,
     transientDeferredCount = 0, softWallClockHit = false, remainingCount = 0, batchesClaimed = 0
   } = await runPhase1BDynamicQueueWorker({
     sql, mode: 'keyword_sweep', cfg, context: fleetContext,
@@ -304,6 +310,8 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
     transientDeferredCount,
     assignedPinCount,
     enrichedCount,
+    deadCount,
+    terminalSkippedCount,
     aborted: Boolean(signal?.aborted)
   })) process.exitCode = 1;
 }

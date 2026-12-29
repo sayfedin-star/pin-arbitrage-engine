@@ -6,7 +6,7 @@
  */
 
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
-import { sleep } from '../../src/core/pinterest/index.mjs';
+import { sleepAbortable } from '../../src/utils.mjs';
 import { activeSerpCampaignFilterSql, shardModSql } from '../../src/lib/sql-guards.mjs';
 import { redactFolder } from '../../src/lib/ci-redaction.mjs';
 import { clampInt, isWildcardTarget, splitCsv, toPositiveIntOrNull } from './fleet-matrix.mjs';
@@ -73,7 +73,9 @@ export async function runFolderPinPartitionMode({ sql, signal = null, cfg, runPh
 
   const effectiveFolderWid = workspaceIdInput ?? folderRow.workspace_id;
   const cleanRawTarget = String(rawTargetKeyword || '').trim().toLowerCase();
-  const targetKeywordsList = isWildcardTarget(cleanRawTarget) ? [] : splitCsv(cleanRawTarget, { lower: true, unique: true });
+  const targetKeywordsList = (intakeBatchId || isWildcardTarget(cleanRawTarget))
+    ? []
+    : splitCsv(cleanRawTarget, { lower: true, unique: true });
   const effectiveMySerpInput = serpKeywordIdsInput.length > 0 ? serpKeywordIdsInput : keywordIdsInput;
   const effectiveVelocityIds = velocityKeywordIdsInput.length > 0 ? velocityKeywordIdsInput : allKeywordIdsInput;
   const fallbackScopedIds = [...scopedKeywordIdsInput, ...targetKeywordIdsInput].map(toPositiveIntOrNull).filter((n) => n !== null);
@@ -160,29 +162,36 @@ export async function runFolderPinPartitionMode({ sql, signal = null, cfg, runPh
     return;
   }
 
-  if (workerTotal > 1 && workerIndex > 0) await sleep(Math.min(1200, workerIndex * 60));
+  if (workerTotal > 1 && workerIndex > 0) {
+    await sleepAbortable(Math.min(1200, workerIndex * 60), signal).catch((err) => {
+      if (!signal?.aborted) throw err;
+    });
+  }
+  if (signal?.aborted) return;
 
   const retryConfig = await resolvePhase1BEmptyAnnotationRetryConfig(sql, { workspaceId: effectiveFolderWid, logPrefix: '[Mode C]' });
   const folderKeywordIdSet = new Set([...effectiveVelocityIds, ...phase1bScopedIds, ...mySerpKeywordIds]);
   const folderContext = { is_synthetic_context: true, folder_id: fid, workspace_id: effectiveFolderWid, keyword: folderRow.name, all_keyword_ids: Array.from(folderKeywordIdSet), id: null };
-  const scopedIdsForQueue = targetKeywordsList.length > 0 ? null : (phase1bScopedIds.length > 0 ? phase1bScopedIds : null);
+  const hasExplicitScopedIds = Boolean(scopedKeywordsEnv || fallbackScopedIds.length > 0 || effectiveVelocityIds.length > 0 || intakeBatchId);
+  const scopedIdsForQueue = phase1bScopedIds.length > 0 ? phase1bScopedIds : (hasExplicitScopedIds ? [] : null);
+  const queueTargetTerms = targetKeywordsList.length > 0 ? targetKeywordsList : null;
 
   const {
     assignedPinCount = 0, enrichedCount = 0, unifiedDbSynced = 0, cachedCount = 0, fetchedCount = 0, deadCount = 0,
-    skippedSameDayCount = 0, sameDayAttemptSkippedCount = 0, stampedStubCount = 0,
+    terminalSkippedCount = 0, skippedSameDayCount = 0, sameDayAttemptSkippedCount = 0, stampedStubCount = 0,
     transientDeferredCount = 0, softWallClockHit = false, remainingCount = 0, batchesClaimed = 0
   } = await runPhase1BDynamicQueueWorker({
     sql, mode: 'folder_pin_partition', cfg, context: folderContext,
     sliceLabel: `Folder Slice ${workerIndex + 1}/${workerTotal}`,
     logPrefix: '[Mode C]', workspaceId: effectiveFolderWid, folderId: fid,
     scopedKeywordIds: scopedIdsForQueue,
-    targetTerms: targetKeywordsList,
+    targetTerms: queueTargetTerms,
     includeStandalonePools: !isScopedFolderTarget,
     retryConfig, signal,
     hydrationScope: {
       includeSerpKeywordIds: true, folderId: fid,
       keywordIds: scopedIdsForQueue,
-      targetTerms: targetKeywordsList
+      targetTerms: queueTargetTerms
     }
   });
   if (assignedPinCount === 0) { if (phase1aTotalFailureC && !signal?.aborted) process.exitCode = 1; return; }
@@ -206,6 +215,8 @@ export async function runFolderPinPartitionMode({ sql, signal = null, cfg, runPh
     transientDeferredCount,
     assignedPinCount,
     enrichedCount,
+    deadCount,
+    terminalSkippedCount,
     aborted: Boolean(signal?.aborted)
   })) process.exitCode = 1;
 }

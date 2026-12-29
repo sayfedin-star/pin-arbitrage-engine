@@ -234,14 +234,14 @@ describe('PR #29 — Campaign Taxonomy Parity, Newborn Metadata Hygiene & Post-M
     assert.equal(parityEval.pass, true, `Expected zero self-ref & zero forbidden meta keys, got: ${parityEval.detail}`);
   });
 
-  it('runs idempotent post-migration data hygiene cleanly on live V6 tables, drops only the 3 dead mod20 indexes when present & no-ops on repeat/empty probes', async () => {
+  it('runs idempotent post-migration data hygiene cleanly on live V6 tables, drops only the 7 dead/obsolete mod20 indexes when present & no-ops on repeat/empty probes', async () => {
     // 1. Mock/empty probe returning [] -> 0 UPDATE/DDL queries
     const emptySql = createMockSql(() => []);
     const emptyOut = await runPostMigrationDataHygiene(emptySql);
     assert.deepEqual(emptyOut, { strippedWnpRows: 0, dirtiedFolders: 0, droppedDeadIndexes: [] });
     assert.equal(emptySql.calls.length, 1, 'Should issue only the single to_regclass probe on missing tables');
 
-    // 2. Live V6 tables + 3 dead mod20 indexes present -> strips wnp keys, bumps synced folder_summary_stats & drops only dead mod20 indexes
+    // 2. Live V6 tables + 7 dead/obsolete mod20 indexes present -> strips wnp keys, bumps synced folder_summary_stats & drops only dead/obsolete mod20 indexes
     const liveSql = createMockSql((q) => {
       if (/to_regclass/i.test(q)) {
         return [{
@@ -249,7 +249,11 @@ describe('PR #29 — Campaign Taxonomy Parity, Newborn Metadata Hygiene & Post-M
           has_fss: true,
           has_idx_cgn_seed_mod20: true,
           has_idx_cgn_candidate_mod20: true,
-          has_idx_cpgs_queued_mod20: true
+          has_idx_cpgs_queued_mod20: true,
+          has_idx_ksp_hashtext_mod20: true,
+          has_idx_ctp_active_mod20: true,
+          has_idx_wnp_active_mod20: true,
+          has_idx_ww_pin_active_mod20: true
         }];
       }
       if (/UPDATE public\.workspace_newborn_pins/i.test(q)) return [{ pin_id: '111' }, { pin_id: '222' }];
@@ -263,7 +267,11 @@ describe('PR #29 — Campaign Taxonomy Parity, Newborn Metadata Hygiene & Post-M
       droppedDeadIndexes: [
         'public.idx_cgn_seed_mod20',
         'public.idx_cgn_candidate_mod20',
-        'public.idx_cpgs_queued_mod20'
+        'public.idx_cpgs_queued_mod20',
+        'public.idx_ksp_hashtext_mod20',
+        'public.idx_ctp_active_mod20',
+        'public.idx_wnp_active_mod20',
+        'public.idx_ww_pin_active_mod20'
       ]
     });
     const wnpUpdate = liveSql.calls.find((c) => /UPDATE public\.workspace_newborn_pins/i.test(c.sql));
@@ -271,9 +279,9 @@ describe('PR #29 — Campaign Taxonomy Parity, Newborn Metadata Hygiene & Post-M
     const dropCalls = liveSql.calls.filter((c) => /DROP INDEX CONCURRENTLY IF EXISTS/i.test(c.sql));
     assert.ok(wnpUpdate && wnpUpdate.values.some((p) => Array.isArray(p) && p.includes('root_pin_id') && p.length === FORBIDDEN_UMP_METADATA_KEYS.length));
     assert.match(fssUpdate.sql, /WHERE\s+synced_version\s*>=\s*dirty_version/i, 'Must only bump currently synced rows so repeat runs are 0-row no-ops');
-    assert.equal(dropCalls.length, 3);
+    assert.equal(dropCalls.length, 7);
     assert.ok(dropCalls.every((c) => c.inTx === false), 'Top-level dead mod20 index drops must run non-blockingly via CONCURRENTLY outside any transaction');
-    assert.equal(liveSql.calls.some((c) => /idx_ctp_active_mod20/i.test(c.sql)), false, 'Live idx_ctp_active_mod20 must NEVER be probed or dropped');
+    assert.equal(liveSql.calls.some((c) => /idx_cbp_hashtext_mod20|idx_wctp_active_mod20/i.test(c.sql)), false, 'Live idx_cbp_hashtext_mod20 & idx_wctp_active_mod20 must NEVER be probed or dropped');
 
     // 3. Repeat run with dead indexes absent -> 0 DROP INDEX statements
     const repeatSql = createMockSql((q) => {
@@ -283,7 +291,11 @@ describe('PR #29 — Campaign Taxonomy Parity, Newborn Metadata Hygiene & Post-M
           has_fss: true,
           has_idx_cgn_seed_mod20: false,
           has_idx_cgn_candidate_mod20: false,
-          has_idx_cpgs_queued_mod20: false
+          has_idx_cpgs_queued_mod20: false,
+          has_idx_ksp_hashtext_mod20: false,
+          has_idx_ctp_active_mod20: false,
+          has_idx_wnp_active_mod20: false,
+          has_idx_ww_pin_active_mod20: false
         }];
       }
       return [];

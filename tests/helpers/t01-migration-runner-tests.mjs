@@ -237,7 +237,12 @@ export async function runMigrationCliAndBaselineTests() {
   await assertMig(byVer('014'), ['DROP TABLE IF EXISTS public.cluster_arbitrage_metrics', 'taxonomy_refresh_days SMALLINT NOT NULL DEFAULT 7', 'taxonomy_scope_include_related BOOLEAN NOT NULL DEFAULT TRUE', 'chk_ws_taxonomy_refresh_days', 'DROP COLUMN IF EXISTS extraction_targets', 'chk_nr_run_type', 'DROP COLUMN IF EXISTS owner_user_id']);
   await assertMig(byVer('015'), ['$mig015_ws$', 'aimd_target_rps', 'aimd_generation', 'backoff_strike_count', 'fillfactor = 50', 'idx_wk_active_lease_claim', 'auth_max_concurrent_shards_per_cookie >= 1 AND auth_max_concurrent_shards_per_cookie <= 20']);
   await assertMig(byVer('016'), ['SET COMPRESSION lz4', 'board_cover_url', 'annotations_with_links', 'pinterest_interest_taxonomy', 'DROP INDEX IF EXISTS public.idx_ksdh_pin_id']);
-  await assertMig(byVer('017'), ['CREATE TABLE IF NOT EXISTS public.phase1b_work_batches', 'idx_p1b_wb_workspace_id', 'idx_p1b_wb_claimable', 'idx_p1b_wb_created_at', 'DROP INDEX IF EXISTS public.idx_ksp_hashtext_mod20', 'DROP INDEX IF EXISTS public.idx_ctp_active_mod20', 'DROP INDEX IF EXISTS public.idx_wnp_active_mod20', 'DROP INDEX IF EXISTS public.idx_ww_pin_active_mod20']);
+  const text017 = await assertMig(byVer('017'), [
+    'CREATE TABLE IF NOT EXISTS public.phase1b_work_batches', 'fillfactor = 85', 'COMPRESSION lz4', 'available_at',
+    'chk_p1b_wb_state_coherence', 'fk_p1b_wb_folder_ws', 'idx_p1b_wb_workspace_created', 'idx_p1b_wb_folder_ws',
+    'idx_p1b_wb_pending', 'idx_p1b_wb_claimed_lease', 'idx_p1b_wb_created_at'
+  ]);
+  assert.equal(/\bDROP\s+INDEX\b/i.test(text017), false, '017 must not contain transactional DROP INDEX statements');
 
   const rawBytes = await loadMigrationBytes('001_clean_schema.sql');
   const crCount = rawBytes.filter((b) => b === 13).length;

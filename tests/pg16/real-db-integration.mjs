@@ -363,7 +363,7 @@ describe('PG16 Real-Database Integration (001..014 Canonical Schema & Behavioral
     await runMig016Pr10JsonbCompactionPg16Tests(sql);
   });
 
-  it('proves PR-13 Migration 017 phase1b_work_batches catalog/CHECK/CASCADE, 2-connection SKIP LOCKED queue, 429 tail requeue, Class A 24h retention & 0-Sort idx_p1b_wb_claimable EXPLAIN', async () => {
+  it('proves PR-13 Migration 017 phase1b_work_batches catalog/LZ4/CHECK/FK/CASCADE, 2-connection SKIP LOCKED queue, batch_no=-1 seeding, Class A 24h retention & 0-Sort split-index EXPLAINs', async () => {
     await runMig017Pr13Phase1BWorkBatchesPg16Tests(sql, DATABASE_URL);
   });
 });

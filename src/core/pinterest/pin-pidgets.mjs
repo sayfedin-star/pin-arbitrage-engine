@@ -58,6 +58,12 @@ const EMPTY_PIDGETS_METRICS = Object.freeze({
   has_explicit_saves: false, has_explicit_repins: false
 });
 
+function needsSerialRecoveryProbe(breaker) {
+  if (!breaker || breaker.isOpen?.()) return false;
+  const state = typeof breaker.getState === 'function' ? breaker.getState()?.state : breaker.state;
+  return Boolean(state && state !== 'CLOSED');
+}
+
 function resolveRetryDelayMs(explicitRetryDelayMs, randomFn) {
   if (explicitRetryDelayMs !== null) return explicitRetryDelayMs;
   const r = Number(randomFn());
@@ -134,11 +140,15 @@ export async function fetchPinsBatchFromPidgets(pinIds = [], options = {}) {
   };
   const isDeadlineExceeded = () => Boolean(deadlineSignal?.aborted || !hasRemainingBudget(0));
 
+  const resolveRateLimitRetryAfterSec = (rawRetryAfter) => (
+    pidgetsBreaker?.isOpen?.()
+      ? (resolveOpenBreakerRetryAfterSec(pidgetsBreaker) ?? parseRetryAfterSeconds(rawRetryAfter, null))
+      : (parseRetryAfterSeconds(rawRetryAfter, null) ?? resolveOpenBreakerRetryAfterSec(pidgetsBreaker))
+  );
+
   const markChunkTransientError = (slice, status = 0, isRateLimited = false, retryAfterSec = null) => {
     const rateLimited = Boolean(isRateLimited || status === 429);
-    const cleanRetryAfter = rateLimited
-      ? (parseRetryAfterSeconds(retryAfterSec, null) ?? resolveOpenBreakerRetryAfterSec(pidgetsBreaker))
-      : null;
+    const cleanRetryAfter = rateLimited ? resolveRateLimitRetryAfterSec(retryAfterSec) : null;
     failedChunks += 1;
     if (rateLimited) {
       rateLimitedChunks += 1;
@@ -244,7 +254,7 @@ export async function fetchPinsBatchFromPidgets(pinIds = [], options = {}) {
           await cancelResponseBody(res);
           const status = isRateLimited ? 429 : rawStatus;
           const retryAfterSec = isRateLimited
-            ? (parseRetryAfterSeconds(extractRetryAfterHeader(res), null) ?? resolveOpenBreakerRetryAfterSec(pidgetsBreaker))
+            ? resolveRateLimitRetryAfterSec(extractRetryAfterHeader(res))
             : null;
           const shouldRetry = await attemptTransientRetryOrDefer({
             slice, attempt, status, code: `HTTP_${status}`, isRateLimited, retryAfter: retryAfterSec, forensic429,
@@ -293,34 +303,43 @@ export async function fetchPinsBatchFromPidgets(pinIds = [], options = {}) {
     }
   };
 
+  const processChunk = async (idx) => {
+    const slice = chunks[idx];
+    if (!slice || slice.length === 0) return;
+    if (options.signal?.aborted) { deferChunk(slice, 0, 0, 'ABORTED', 'aborted'); return; }
+    if (deferIfBreakerOrDeadline(slice, 0)) return;
+
+    if (idx > 0 && explicitSleepMs !== null && explicitSleepMs > 0) {
+      const delayMs = explicitSleepMs + Math.floor(randomFn() * explicitSleepMs);
+      if (!hasRemainingBudget(delayMs)) { deferChunk(slice, 0, 0, 'DEADLINE_EXCEEDED', 'deadline_exceeded'); return; }
+      try {
+        await sleepFn(delayMs, effectiveSignal);
+      } catch (_) {
+        const isCallerAbort = Boolean(options.signal?.aborted);
+        deferChunk(slice, 0, 0, isCallerAbort ? 'ABORTED' : 'DEADLINE_EXCEEDED', isCallerAbort ? 'aborted' : (isDeadlineExceeded() ? 'deadline_exceeded' : 'aborted'));
+        return;
+      }
+      if (options.signal?.aborted) { deferChunk(slice, 0, 0, 'ABORTED', 'aborted'); return; }
+      if (deferIfBreakerOrDeadline(slice, 0)) return;
+    }
+
+    await fetchChunkOnce(slice, { chunkIdx: idx + 1 });
+  };
+
   const runChunkWorker = async () => {
     while (nextChunkIdx < chunks.length) {
-      const idx = nextChunkIdx++;
-      const slice = chunks[idx];
-      if (!slice || slice.length === 0) continue;
-      if (options.signal?.aborted) { deferChunk(slice, 0, 0, 'ABORTED', 'aborted'); continue; }
-      if (deferIfBreakerOrDeadline(slice, 0)) continue;
-
-      if (idx > 0 && explicitSleepMs !== null && explicitSleepMs > 0) {
-        const delayMs = explicitSleepMs + Math.floor(randomFn() * explicitSleepMs);
-        if (!hasRemainingBudget(delayMs)) { deferChunk(slice, 0, 0, 'DEADLINE_EXCEEDED', 'deadline_exceeded'); continue; }
-        try {
-          await sleepFn(delayMs, effectiveSignal);
-        } catch (_) {
-          const isCallerAbort = Boolean(options.signal?.aborted);
-          deferChunk(slice, 0, 0, isCallerAbort ? 'ABORTED' : 'DEADLINE_EXCEEDED', isCallerAbort ? 'aborted' : (isDeadlineExceeded() ? 'deadline_exceeded' : 'aborted'));
-          continue;
-        }
-        if (options.signal?.aborted) { deferChunk(slice, 0, 0, 'ABORTED', 'aborted'); continue; }
-        if (deferIfBreakerOrDeadline(slice, 0)) continue;
-      }
-
-      await fetchChunkOnce(slice, { chunkIdx: idx + 1 });
+      await processChunk(nextChunkIdx++);
     }
   };
 
   try {
-    await Promise.all(Array.from({ length: workerCount }, () => runChunkWorker()));
+    while (nextChunkIdx < chunks.length && chunks.length > 1 && workerCount > 1 && needsSerialRecoveryProbe(pidgetsBreaker)) {
+      await processChunk(nextChunkIdx++);
+    }
+    const remWorkers = Math.min(workerCount, chunks.length - nextChunkIdx);
+    if (remWorkers > 0) {
+      await Promise.all(Array.from({ length: remWorkers }, () => runChunkWorker()));
+    }
   } finally { cleanupDeadline(); }
 
   return Object.assign(resultsMap, {

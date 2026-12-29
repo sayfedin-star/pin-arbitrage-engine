@@ -6,7 +6,7 @@
  * via explicit dispatch env flags or `resolveKeywordCampaignSwitches`.
  */
 
-import { sleep } from '../../src/core/pinterest/index.mjs';
+import { sleepAbortable } from '../../src/utils.mjs';
 import { redactKeyword } from '../../src/lib/ci-redaction.mjs';
 import { appendStepSummary } from './fleet-runner.mjs';
 import { resolveKeywordCampaignSwitches } from './keyword-fleet-dispatch-queries.mjs';
@@ -109,12 +109,17 @@ export async function runSingleKeywordPartitionMode({ sql, signal = null, cfg })
     console.log(`[Phase 1B] Velocity tracking disabled for ${redactKeyword(kwRow.keyword, { id: kwRow.id })}. Skipping Phase 1B.`);
     return;
   }
-  if (workerTotal > 1 && workerIndex > 0) await sleep(Math.min(1200, workerIndex * 60));
+  if (workerTotal > 1 && workerIndex > 0) {
+    await sleepAbortable(Math.min(1200, workerIndex * 60), signal).catch((err) => {
+      if (!signal?.aborted) throw err;
+    });
+  }
+  if (signal?.aborted) return;
 
   const retryConfig = await resolvePhase1BEmptyAnnotationRetryConfig(sql, { workspaceId: workspaceIdInput, logPrefix: '[Mode B]' });
   const {
     assignedPinCount = 0, enrichedCount = 0, unifiedDbSynced = 0, cachedCount = 0, fetchedCount = 0, deadCount = 0,
-    skippedSameDayCount = 0, sameDayAttemptSkippedCount = 0, stampedStubCount = 0,
+    terminalSkippedCount = 0, skippedSameDayCount = 0, sameDayAttemptSkippedCount = 0, stampedStubCount = 0,
     transientDeferredCount = 0, softWallClockHit = false, remainingCount = 0, batchesClaimed = 0
   } = await runPhase1BDynamicQueueWorker({
     sql, mode: 'pin_partition', cfg, context: kwRow,
@@ -147,6 +152,8 @@ export async function runSingleKeywordPartitionMode({ sql, signal = null, cfg })
     transientDeferredCount,
     assignedPinCount,
     enrichedCount,
+    deadCount,
+    terminalSkippedCount,
     aborted: Boolean(signal?.aborted)
   })) process.exitCode = 1;
 }

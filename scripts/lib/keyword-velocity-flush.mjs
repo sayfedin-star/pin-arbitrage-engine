@@ -16,6 +16,7 @@ import { tombstoneMasterPins } from '../../src/modules/pins/tombstone.mjs';
 import { MAX_VISUAL_ANNOTATION_TAGS, sanitizeVisualAnnotations } from '../../src/domain/pin-intelligence-titles.mjs';
 import { buildRichPinMetadataPayload } from '../../src/domain/pin-intelligence-meta.mjs';
 import { toPositiveIntOrNull } from './fleet-matrix.mjs';
+import { buildActiveVelocityWsKeywordExistsSql } from './keyword-velocity-due-sql.mjs';
 import { isPinConfirmedDeleted } from './keyword-velocity-guard.mjs';
 
 let defaultSqlHandle = null;
@@ -68,12 +69,18 @@ async function flushChunkToHub(activeEntries, kw, targetSql = null, workspaceId 
   const dbSql = targetSql || defaultSqlHandle?.noRetry || defaultSqlHandle;
   if (!dbSql) return;
 
+  const notIgnoredSql = dbSql`NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ksp.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)`;
+  const wsScopeSql = cleanWid !== null
+    ? dbSql`AND ksp.workspace_id = ${cleanWid}`
+    : dbSql`AND ${buildActiveVelocityWsKeywordExistsSql(dbSql, 'ksp')}`;
+
   await dbSql`
     UPDATE keyword_serp_positions ksp
     SET crawled_at = NOW(), updated_at = NOW()
     FROM jsonb_to_recordset(${jsonbParam(dbSql, pairRows)}) AS u(pin_id text, keyword_id int)
     WHERE ksp.pin_id = u.pin_id AND ksp.keyword_id = u.keyword_id
-      AND (${cleanWid}::int IS NULL OR ksp.workspace_id = ${cleanWid});`;
+      AND ${notIgnoredSql}
+      ${wsScopeSql};`;
 }
 
 /**

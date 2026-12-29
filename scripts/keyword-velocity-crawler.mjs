@@ -160,7 +160,15 @@ async function run({ sql: dbSql, signal = null } = {}) {
       return null;
     });
     if (snap) {
-      if (cfg.velocityKeywordIdsInput.length === 0 && snap.velocityKeywordIds.length > 0) {
+      const isUnscopedGlobalSweep = Boolean(
+        cfg.mode === 'keyword_sweep' &&
+        !cfg.folderIdInput &&
+        !cfg.intakeBatchId &&
+        !cfg.scopedKeywordsEnv &&
+        !cfg.hasExplicitAllKeywordIdsEnv &&
+        isWildcardTarget(cfg.rawTargetKeyword)
+      );
+      if (!isUnscopedGlobalSweep && cfg.velocityKeywordIdsInput.length === 0 && snap.velocityKeywordIds.length > 0) {
         cfg.velocityKeywordIdsInput = snap.velocityKeywordIds;
         cfg.hasExplicitAllKeywordIdsEnv = true;
       }

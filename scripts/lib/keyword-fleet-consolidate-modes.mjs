@@ -7,7 +7,7 @@
  */
 
 import { winsorize } from '../../src/modules/keywords/analytics.mjs';
-import { effectiveSerpTopNSql } from '../../src/lib/sql-guards.mjs';
+import { activeVelocityCampaignFilterSql, effectiveSerpTopNSql } from '../../src/lib/sql-guards.mjs';
 import { buildCampaignNotDismissedPinSql } from '../../src/modules/workspaces/campaign-dismissals-sql.mjs';
 import {
   MAX_VISUAL_ANNOTATION_TAGS,
@@ -65,7 +65,7 @@ function computeCoreVisualAnchors(serpPins) {
     .filter((t) => t.count >= 3);
 }
 
-export async function consolidateFolderCluster(sql, folderIdInput, env, workspaceId = null) {
+export async function consolidateFolderCluster(sql, folderIdInput, env, workspaceId = null, targetKeyword = '') {
   console.log(`[*] Consolidating Folder Cluster ID: ${folderIdInput}...`);
   const [folder] = await sql`
     SELECT id, name, description, workspace_id::int AS workspace_id
@@ -80,6 +80,14 @@ export async function consolidateFolderCluster(sql, folderIdInput, env, workspac
     return { skipped: true, mdReport: '' };
   }
   console.log(`  [+] Folder Confirmed: ${redactFolder(folder.name, { id: folder.id, env })}`);
+  const hasIntakeBatch = Boolean(String(env?.INTAKE_BATCH_ID || '').trim());
+  const rawFolderTarget = String(targetKeyword || env?.TARGET_KEYWORD || '').trim().toLowerCase();
+  const folderTargetTerms = (!hasIntakeBatch && !isWildcardTarget(rawFolderTarget))
+    ? splitCsv(rawFolderTarget, { lower: true, unique: true })
+    : [];
+  const folderTermsFilterSql = folderTargetTerms.length > 0
+    ? sql`AND LOWER(tk.keyword) = ANY(${folderTargetTerms}::text[])`
+    : sql``;
 
   const folderKwPinVels = await sql`
     SELECT kfi.keyword_id, ump.daily_save_velocity
@@ -100,7 +108,7 @@ export async function consolidateFolderCluster(sql, folderIdInput, env, workspac
     .filter(Number.isFinite);
 
   const clusterKeywords = await sql`
-    SELECT tk.id, tk.keyword, tk.category, wk.last_crawled_at, COUNT(DISTINCT ksp.pin_id)::int as pin_count
+    SELECT tk.id, tk.keyword, tk.category, kfi.is_active, wk.last_crawled_at, COUNT(DISTINCT ksp.pin_id)::int as pin_count
     FROM keyword_folder_items kfi
     JOIN tracked_keywords tk ON tk.id = kfi.keyword_id
     LEFT JOIN workspace_keywords wk ON wk.workspace_id = kfi.workspace_id AND wk.keyword_id = tk.id
@@ -111,8 +119,8 @@ export async function consolidateFolderCluster(sql, folderIdInput, env, workspac
        SELECT 1 FROM keyword_ignored_pins kip
        WHERE kip.workspace_id = kfi.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
      )
-    WHERE kfi.folder_id = ${folder.id}
-    GROUP BY tk.id, tk.keyword, tk.category, wk.last_crawled_at
+    WHERE kfi.folder_id = ${folder.id} ${folderTermsFilterSql}
+    GROUP BY tk.id, tk.keyword, tk.category, kfi.is_active, wk.last_crawled_at
     ORDER BY pin_count DESC, tk.keyword ASC;
   `;
 
@@ -209,7 +217,11 @@ export async function consolidateFolderCluster(sql, folderIdInput, env, workspac
     ['left', 'center', 'center']
   ) + '\n';
   md += renderTopRisingPinsSection('🔥 Top High-Velocity Rising Pins in Cluster', topRising);
-  const clusterKwIds = (clusterKeywords || []).map((k) => Number(k.id)).filter((n) => Number.isInteger(n) && n > 0);
+  const folderTermSet = folderTargetTerms.length > 0 ? new Set(folderTargetTerms) : null;
+  const clusterKwIds = (clusterKeywords || [])
+    .filter((k) => k?.is_active !== false && (!folderTermSet || folderTermSet.has(String(k?.keyword || '').trim().toLowerCase())))
+    .map((k) => Number(k.id))
+    .filter((n) => Number.isInteger(n) && n > 0);
   return { skipped: false, mdReport: md, folderId: Number(folder.id), workspaceId: Number(folder.workspace_id), keywordIds: clusterKwIds };
 }
 
@@ -340,7 +352,13 @@ export async function consolidateGlobalBroadcast(sql, env, workspaceId = null, t
       )
       AND (${hasTargets}::boolean = FALSE OR LOWER(tk.keyword) = ANY(${commaTargets}::text[]))
       AND (
-        EXISTS (SELECT 1 FROM keyword_folder_items kfi_a WHERE kfi_a.keyword_id = tk.id AND kfi_a.is_active = TRUE AND (${workspaceId}::int IS NULL OR kfi_a.workspace_id = ${workspaceId}))
+        EXISTS (
+          SELECT 1 FROM keyword_folder_items kfi_a
+          JOIN keyword_folders kf_a ON kf_a.id = kfi_a.folder_id AND kf_a.workspace_id = kfi_a.workspace_id
+          WHERE kfi_a.keyword_id = tk.id AND kfi_a.is_active = TRUE
+            AND (${workspaceId}::int IS NULL OR kfi_a.workspace_id = ${workspaceId})
+            AND ${activeVelocityCampaignFilterSql(sql, 'kf_a')}
+        )
         OR EXISTS (
           SELECT 1 FROM workspace_keywords wk_a
           WHERE wk_a.keyword_id = tk.id AND wk_a.is_active = TRUE AND (${workspaceId}::int IS NULL OR wk_a.workspace_id = ${workspaceId})

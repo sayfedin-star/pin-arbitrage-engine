@@ -141,6 +141,7 @@ function buildSkippedLockPruneResult(cfg) {
         tracked_keywords_intake_meta: 0,
         keyword_serp_guest_unresolved: 0,
         keyword_serp_promoted_pins: 0,
+        phase1b_work_batches: 0,
         orphaned_creators: 0
       },
       class_b: {
@@ -240,13 +241,15 @@ export async function runMaintenanceRetention({ sql, argv = [], env = process.en
     const orphanedCreators = Number(classACounts.orphaned_creators || 0);
     const promotedPinsCount = Number(classACounts.keyword_serp_promoted_pins || 0);
     const guestUnresolvedCount = Number(classACounts.keyword_serp_guest_unresolved || 0);
+    const phase1bWorkBatchesCount = Number(classACounts.phase1b_work_batches || 0);
     const budgetExhausted = Boolean(pruneResult?.budget_exhausted);
     const durationMs = Date.now() - startedAt;
 
     console.log(
       `  ✓ Retention (${cfg.dryRun ? 'dry-run' : 'apply'}): total=${totalDeleted} ` +
       `(classA=${Number(pruneResult?.totals?.class_a || 0)} [kspp=${promotedPinsCount}, ` +
-      `ksgu=${guestUnresolvedCount}, orphans=${orphanedCreators}/${Number(orphanSweep.scanned || 0)} scanned], ` +
+      `ksgu=${guestUnresolvedCount}, phase1b_work_batches=${phase1bWorkBatchesCount}, ` +
+      `orphans=${orphanedCreators}/${Number(orphanSweep.scanned || 0)} scanned], ` +
       `classB=${Number(pruneResult?.totals?.class_b || 0)}, classC=${Number(pruneResult?.totals?.class_c || 0)}, ` +
       `nullified=${totalNullified})`
     );
@@ -281,6 +284,7 @@ export async function runMaintenanceRetention({ sql, argv = [], env = process.en
           [`Class A ${actionLabel} (Caches/Intake/Ephemeral/Orphans)`, String(pruneResult?.totals?.class_a || 0)],
           [`Class A Promoted Ads (30d/7d TTL ${actionLabel})`, String(promotedPinsCount)],
           [`Class A Displaced Guest Unresolved (30d TTL ${actionLabel})`, String(guestUnresolvedCount)],
+          [`Class A Phase 1B Work Batches (24h TTL ${actionLabel})`, String(phase1bWorkBatchesCount)],
           [`Class A Orphaned Creators (${actionLabel})`, orphanSummary],
           [`Class B ${actionLabel} (Workspace History)`, String(pruneResult?.totals?.class_b || 0)],
           [`Class C ${actionLabel} (Shared History)`, String(pruneResult?.totals?.class_c || 0)],

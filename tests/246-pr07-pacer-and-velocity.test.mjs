@@ -162,20 +162,25 @@ describe('246.2 [P0-2] Mode A Exit Code — 100% Pidgets 429 Deferral vs Hard 0-
 
       const makeQueueMockSql = (pins, extraHandler = () => []) => {
         let seededRows = [];
+        let seededDone = false;
         let claimedOnce = false;
         const byId = new Map(pins.map((p) => [p.pin_id, p]));
         return createMockSql((q, vals) => {
-          if (/EXISTS\s*\(\s*SELECT 1 FROM public\.phase1b_work_batches/i.test(q)) return [{ seeded: seededRows.length > 0 }];
-          if (/INSERT INTO public\.phase1b_work_batches/i.test(q)) {
+          if (/FROM public\.phase1b_work_batches WHERE run_key = \$1 AND batch_no = -1/i.test(q) && /lease_expired/i.test(q)) return seededDone ? [{ status: 'seeded', lease_expired: false }] : [];
+          if (/ON CONFLICT \(run_key, batch_no\) DO UPDATE/i.test(q)) return [{ batch_id: 999, lease_token: vals[5] }];
+          if (/batch_no = -1 AND status = 'seeding'[\s\S]*FOR UPDATE/i.test(q)) return [{ batch_id: 999 }];
+          if (/INSERT INTO public\.phase1b_work_batches[\s\S]*jsonb_to_recordset/i.test(q)) {
             const raw = vals[4]?.value ?? vals[4];
             seededRows = typeof raw === 'string' ? JSON.parse(raw) : (Array.isArray(raw) ? raw : []);
             return [];
           }
+          if (/SET status = 'seeded'/i.test(q)) { seededDone = true; return []; }
+          if (/UPDATE public\.phase1b_work_batches\s+SET\s+(?:status = '(?:completed|failed)'|pin_ids =|lease_until =)/i.test(q)) return [{ batch_id: 1 }];
           if (/FOR UPDATE OF wb SKIP LOCKED/i.test(q)) {
             if (claimedOnce || seededRows.length === 0) return [];
             claimedOnce = true;
             const allSeededPinIds = seededRows.flatMap((r) => (Array.isArray(r.pin_ids) ? r.pin_ids : []));
-            return [{ batch_id: 1, run_key: vals[0], batch_no: 0, priority_tier: seededRows[0].priority_tier, pin_ids: allSeededPinIds, lease_token: vals[4], attempt_count: 1, requeue_count: 0 }];
+            return [{ batch_id: 1, run_key: vals[0], batch_no: 0, priority_tier: seededRows[0].priority_tier, pin_ids: allSeededPinIds, lease_token: vals[2], attempt_count: 1, requeue_count: 0 }];
           }
           if (/FROM universal_master_pins ump/i.test(q) && /WHERE ump\.pin_id = ANY/i.test(q)) {
             const ids = vals.find(Array.isArray) || [];

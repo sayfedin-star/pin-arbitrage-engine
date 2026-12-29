@@ -47,42 +47,8 @@ import { readTempFileText, withTempSyntheticRepo } from './helpers/mock-harness.
 const parseMod = (code) => acorn.parse(code, { ecmaVersion: 'latest', sourceType: 'module', locations: true });
 const PATCH_SCRIPT = path.resolve(process.cwd(), 'scripts', 'patch-postgres.mjs');
 
-const BASE_PG_CONN = [
-  '  function nextWrite(fn) {',
-  '    const x = socket.write(chunk, fn)',
-  '    nextWriteTimer !== null && clearImmediate(nextWriteTimer)',
-  '    chunk = nextWriteTimer = null',
-  '    return x',
-  '  }',
-  '  async function closed(hadError) {',
-  '    incoming = Buffer.alloc(0)',
-  '    remaining = 0',
-  '    incomings = null',
-  '    clearImmediate(nextWriteTimer)',
-  "    socket.removeListener('data', data)",
-  "    socket.removeListener('connect', connected)",
-  '    idleTimer.cancel()',
-  '    lifeTimer.cancel()',
-  '    connectTimer.cancel()',
-  '',
-  '    socket.removeAllListeners()',
-  '    socket = null',
-  '  }',
-  '      type = types[i]',
-  '      parameters[i] = x = type in options.serializers',
-  '        ? options.serializers[type](x)',
-  "        : '' + x"
-].join('\n');
-
-const BASE_PG_INDEX = [
-  '      } catch (e) {',
-  '        await (name',
-  '          ? sql`rollback to ${ sql(name) }`',
-  '          : sql`rollback`',
-  '        )',
-  "        throw e instanceof PostgresError && e.code === '25P02' && uncaughtError || e",
-  '      }'
-].join('\n');
+const BASE_PG_CONN = `  function nextWrite(fn) {\n    const x = socket.write(chunk, fn)\n    nextWriteTimer !== null && clearImmediate(nextWriteTimer)\n    chunk = nextWriteTimer = null\n    return x\n  }\n  async function closed(hadError) {\n    incoming = Buffer.alloc(0)\n    remaining = 0\n    incomings = null\n    clearImmediate(nextWriteTimer)\n    socket.removeListener('data', data)\n    socket.removeListener('connect', connected)\n    idleTimer.cancel()\n    lifeTimer.cancel()\n    connectTimer.cancel()\n\n    socket.removeAllListeners()\n    socket = null\n  }\n      type = types[i]\n      parameters[i] = x = type in options.serializers\n        ? options.serializers[type](x)\n        : '' + x`;
+const BASE_PG_INDEX = `      } catch (e) {\n        await (name\n          ? sql\`rollback to \${ sql(name) }\`\n          : sql\`rollback\`\n        )\n        throw e instanceof PostgresError && e.code === '25P02' && uncaughtError || e\n      }`;
 
 function runPatchCli(cwd, args = []) {
   try {
@@ -321,11 +287,11 @@ describe('244.3 Iron Gate G3 — patch-postgres.mjs --check & Fail-Closed Apply'
 });
 
 describe('244.4 Iron Gate G5 — Declarative AST Retired-Symbol Guard', () => {
-  it('enforces all 40 retired V6-001, V6-014, PR-12/V6-018 & PR-13/V6-017 symbols with strict AST SQL-context scoping and zero non-SQL false positives', async () => {
+  it('enforces all 58 retired V6-001, V6-014, PR-12/V6-018 & PR-13/V6-017 symbols across literals + JS AST identifiers with hygiene drop scoping', async () => {
     const reg = getRetiredSymbolRegistryForTest();
-    assert.equal(reg.length, 40);
+    assert.equal(reg.length, 58);
     const names = reg.map((r) => r.symbol);
-    assert.ok(names.includes('pin_visual_search_cache') && names.includes('competitor_seed_pins') && names.includes('STAGE7_CUTOFF_REACHED') && names.includes('idx_ctp_active_mod20') && names.includes('allowCooldownProbe'));
+    assert.ok(names.includes('pin_visual_search_cache') && names.includes('competitor_seed_pins') && names.includes('STAGE7_CUTOFF_REACHED') && names.includes('idx_ctp_active_mod20') && names.includes('allowCooldownProbe') && names.includes('FLEET_PIDGETS_CONCURRENCY') && names.includes('pidgetsCooldownState'));
 
     for (const sym of names) {
       const src = `export const q = (sql) => sql\`SELECT ${sym} FROM t\`;`;
@@ -338,12 +304,45 @@ describe('244.4 Iron Gate G5 — Declarative AST Retired-Symbol Guard', () => {
       'DEFAULT_OVERNIGHT_TAIL_CUTOFF_UTC', 'parseOvernightTailCutoffUtc', 'evaluateOvernightTailCutoff',
       'STAGE7_CUTOFF_REACHED', 'stage7_cutoff_reached',
       'idx_ksp_hashtext_mod20', 'idx_ctp_active_mod20', 'idx_wnp_active_mod20', 'idx_ww_pin_active_mod20',
-      'allowCooldownProbe', 'createFleetPidgetsCooldownState', 'executeFleetCooldownChunkLoop', 'queryDueVelocityMod20Buckets'
+      'allowCooldownProbe', 'createFleetPidgetsCooldownState', 'executeFleetCooldownChunkLoop', 'queryDueVelocityMod20Buckets',
+      'FLEET_PIDGETS_CONCURRENCY', 'FLEET_PIDGETS_PACE_MIN_MS', 'FLEET_PIDGETS_PACE_MAX_MS',
+      'FLEET_PIDGETS_BACKOFF_SCHEDULE_MS', 'FLEET_PIDGETS_MAX_COOLDOWN_BUDGET_MS',
+      'fetchCampaignTrackedPinsForWorker', 'fetchWatchlistPinsForWorker', 'fetchNewbornInboxPinsForWorker',
+      'fetchCreatorTrackedPinsForWorker', 'fetchFullSweepWatchlistBoardPinsForWorker',
+      'resolveSteadyFleetPaceMs', 'resolveFleetCooldownWaitPlan', 'due_mod20_buckets', 'dueMod20Buckets',
+      'shard_salt', 'shardSalt', 'pidgetsCooldownRecovery', 'pidgetsCooldownState'
     ];
     for (const sym of globalV614) {
       const nonSql = `export const k = '${sym}';`;
       assert.ok(inspectFileRetiredSymbolsForTest(parseMod(nonSql), nonSql, 'src/bad.mjs').some((m) => m.includes(sym)), `Global retired ${sym} must fail outside SQL`);
     }
+    // P1-10 JS AST identifier enforcement: declarations, class methods/fields, property keys, member calls, imports & exports
+    const jsAstRetiredSnippets = [
+      ['class method def', 'export class CB { allowCooldownProbe() { return true; } }', ['allowCooldownProbe']],
+      ['class field def', 'export class CB { pidgetsCooldownState = null; }', ['pidgetsCooldownState']],
+      ['member call', 'export const f = (cb) => cb.allowCooldownProbe();', ['allowCooldownProbe']],
+      ['object property key', 'export const cfg = { shardSalt: 1, due_mod20_buckets: [] };', ['shardSalt', 'due_mod20_buckets']],
+      ['named import list', "import { createFleetPidgetsCooldownState, fetchCampaignTrackedPinsForWorker, FLEET_PIDGETS_CONCURRENCY } from './x.mjs'; export const y = [createFleetPidgetsCooldownState, fetchCampaignTrackedPinsForWorker, FLEET_PIDGETS_CONCURRENCY];", ['createFleetPidgetsCooldownState', 'fetchCampaignTrackedPinsForWorker', 'FLEET_PIDGETS_CONCURRENCY']],
+      ['aliased import', "import { resolveSteadyFleetPaceMs as pace } from './x.mjs'; export const p = pace;", ['resolveSteadyFleetPaceMs']],
+      ['named export', 'const x = 1; export { x as pidgetsCooldownRecovery };', ['pidgetsCooldownRecovery']]
+    ];
+    for (const [label, src, expectedSyms] of jsAstRetiredSnippets) {
+      const found = inspectFileRetiredSymbolsForTest(parseMod(src), src, 'src/bad.mjs');
+      for (const s of expectedSyms) {
+        assert.ok(found.some((m) => m.includes(s)), `G5 JS AST must catch ${label} (${s}): ${JSON.stringify(found)}`);
+      }
+    }
+    // P1-11 migrate-data-hygiene.mjs index-drop allowlist (strictly scoped to that single file + kind==='index')
+    const hygieneOkSrc = [
+      "const DROPS = [{ col: 'has_idx_ksp_hashtext_mod20', name: 'public.idx_ksp_hashtext_mod20', dropConcurrent: (db) => db`DROP INDEX CONCURRENTLY IF EXISTS public.idx_ksp_hashtext_mod20;`, dropTx: (db) => db`DROP INDEX IF EXISTS public.idx_ksp_hashtext_mod20;` }];",
+      "export const f = (sql) => sql`SELECT to_regclass('public.idx_ctp_active_mod20') IS NOT NULL AS has_idx_ctp_active_mod20`;",
+      'export { DROPS };'
+    ].join('\n');
+    assert.deepEqual(inspectFileRetiredSymbolsForTest(parseMod(hygieneOkSrc), hygieneOkSrc, 'scripts/lib/migrate-data-hygiene.mjs'), []);
+    const hygieneBadCreate = "export const f = (sql) => sql`CREATE INDEX IF NOT EXISTS idx_ksp_hashtext_mod20 ON public.keyword_serp_positions (pin_id)`;";
+    assert.ok(inspectFileRetiredSymbolsForTest(parseMod(hygieneBadCreate), hygieneBadCreate, 'scripts/lib/migrate-data-hygiene.mjs').length > 0);
+    const otherFileDrop = "export const f = (sql) => sql`DROP INDEX CONCURRENTLY IF EXISTS public.idx_ksp_hashtext_mod20;`;";
+    assert.ok(inspectFileRetiredSymbolsForTest(parseMod(otherFileDrop), otherFileDrop, 'scripts/lib/other.mjs').length > 0);
     const sqlOnlyV614 = ['min_save_count', 'watchlist_pins_related_limit', 'newborn_max_daily_campaigns', 'extraction_targets', 'watchlist_pins_auto_related_enabled'];
     for (const sym of sqlOnlyV614) {
       const sqlSnippets = [

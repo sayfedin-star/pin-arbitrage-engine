@@ -168,7 +168,10 @@ function formatPidgetsWidgetPin(p, fallbackUsername = '', rssData = null, boardC
 }
 
 function resolvePidgets429RetryAfter(res, breaker) {
-  return parseRetryAfterSeconds(extractRetryAfterHeader(res), null) ?? resolveOpenBreakerRetryAfterSec(breaker);
+  const rawHeader = extractRetryAfterHeader(res);
+  return breaker?.isOpen?.()
+    ? (resolveOpenBreakerRetryAfterSec(breaker) ?? parseRetryAfterSeconds(rawHeader, null))
+    : (parseRetryAfterSeconds(rawHeader, null) ?? resolveOpenBreakerRetryAfterSec(breaker));
 }
 
 function buildPidgetsErr(err, extra = {}, breaker = null) {

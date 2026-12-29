@@ -120,7 +120,7 @@ export async function resetDailyPulseScopeResumeBudget(sql, opts = {}) {
  */
 export async function evaluateAndDispatchDailyPulseResume(sql, {
   env = process.env, manifestKey = '', softWallClockHit = undefined, transientDeferredCount = undefined,
-  remainingDueOverride = undefined,
+  queueSummary = null, remainingDueOverride = undefined,
   triggerSource = '', inDagResume = undefined, todayUtcIso = null,
   workspaceId = null, folderId = null, targetKeyword = '', intakeBatchId = '', velocityKeywordIds = [],
   maxResumes = MAX_DAILY_PULSE_RESUMES, nowMs = Date.now(), fetchImpl = null, sleepImpl = undefined
@@ -171,10 +171,23 @@ export async function evaluateAndDispatchDailyPulseResume(sql, {
     if (!hasExplicitSoftWall) effectiveSoftWallClockHit = signals.softWallClockHit;
     if (!hasExplicitDeferred) effectiveTransientDeferredCount = signals.transientDeferredCount;
   }
+  const hasAuthoritativeQueueClean = Boolean(queueSummary?.wasSeeded && Number(queueSummary.unfinishedBatches || 0) === 0);
+  const hasAuthoritativeQueueUnfinished = Boolean(
+    queueSummary && (Number(queueSummary.unfinishedBatches || 0) > 0 || queueSummary.seedingIncomplete === true)
+  );
+  if (hasAuthoritativeQueueClean) {
+    effectiveSoftWallClockHit = false;
+    effectiveTransientDeferredCount = 0;
+  } else if (hasAuthoritativeQueueUnfinished) {
+    effectiveTransientDeferredCount = Math.max(
+      effectiveTransientDeferredCount,
+      Math.max(1, Math.trunc(Number(queueSummary.unfinishedPins) || 0))
+    );
+  }
   const baseWithSignals = { ...base, transient_deferred_count: effectiveTransientDeferredCount };
   if (stage1bResult === 'success' && !effectiveSoftWallClockHit && effectiveTransientDeferredCount === 0) {
     await clearLatchSafe();
-    console.log(`[Daily Pulse] Phase 1B completed cleanly (0 wall-clock deferrals, 0 transient Pidgets deferrals; ${remainingDue} remaining due pin(s) not deferred by Phase 1B, e.g. newly added mid-run) — no self-resume needed.`);
+    console.log(`[Daily Pulse] Phase 1B completed cleanly (0 wall-clock deferrals, 0 transient deferrals / unfinished queue batches; ${remainingDue} remaining due pin(s) not deferred by Phase 1B, e.g. newly added mid-run) — no self-resume needed.`);
     return { ...baseWithSignals, remaining_due: remainingDue, reason: 'phase1b_clean_no_wall_clock_hit' };
   }
 

@@ -8,8 +8,8 @@
  *     barriers) & PR #28/#41 `promoteUnresolvedGuestPinsBatch` 3-statement + `sig:%` lock contracts.
  *  3. Pure `resolveGuestPinsFourTier` & `resolveGuestCandidatesWithMultiSignal` (dead
  *     `persistTier4Unresolved` removed; 0 un-transactional Tier-4 DB writes).
- *  4. Idempotent live-safe drop of ONLY the 3 PR-42 dead `mod20` indexes in
- *     `runPostMigrationDataHygiene` (never touching unrelated indexes handled by migrations).
+ *  4. Idempotent live-safe drop of ONLY the 7 dead/obsolete `mod20` indexes in
+ *     `runPostMigrationDataHygiene` (never touching preserved `idx_cbp_hashtext_mod20` / `idx_wctp_active_mod20`).
  *  5. Exact composite PK-join retention deletes (`keyword_serp_daily_history`, `trends_cache`,
  *     `pinterest_interest_taxonomy`) with zero `ctid` references.
  */
@@ -246,61 +246,70 @@ describe('191.3 Pure Guest Pin Resolver (Dead persistTier4Unresolved Removed)', 
 });
 
 describe('191.4 Idempotent Dead mod20 Index Hygiene (Non-Blocking CONCURRENTLY + Active-Tx Fallback)', () => {
-  it('drops ONLY present PR-42 dead mod20 indexes via CONCURRENTLY outside transactions, falls back inside active tx, never probes unrelated indexes & no-ops on repeat', async () => {
+  it('drops ONLY present dead/obsolete mod20 indexes (7 total) via CONCURRENTLY outside transactions, falls back inside active tx, preserves live cbp/wctp mod20 & no-ops on repeat', async () => {
     assert.deepEqual(await runPostMigrationDataHygiene(null), { strippedWnpRows: 0, dirtiedFolders: 0, droppedDeadIndexes: [] });
+
+    const allSevenCols = [
+      'has_idx_cgn_seed_mod20', 'has_idx_cgn_candidate_mod20', 'has_idx_cpgs_queued_mod20',
+      'has_idx_ksp_hashtext_mod20', 'has_idx_ctp_active_mod20', 'has_idx_wnp_active_mod20', 'has_idx_ww_pin_active_mod20'
+    ];
+    const allSevenNames = [
+      'public.idx_cgn_seed_mod20', 'public.idx_cgn_candidate_mod20', 'public.idx_cpgs_queued_mod20',
+      'public.idx_ksp_hashtext_mod20', 'public.idx_ctp_active_mod20', 'public.idx_wnp_active_mod20', 'public.idx_ww_pin_active_mod20'
+    ];
+    const makeProbeRow = (presentCols = []) => {
+      const set = new Set(presentCols);
+      const row = { has_wnp: false, has_fss: false };
+      for (const col of allSevenCols) row[col] = set.has(col);
+      return [row];
+    };
 
     // 1. Partial presence on top-level pool -> non-blocking DROP INDEX CONCURRENTLY IF EXISTS (outside tx!)
     const partialSql = createMockSql((q) => (/to_regclass/i.test(q)
-      ? [{ has_wnp: false, has_fss: false, has_idx_cgn_seed_mod20: false, has_idx_cgn_candidate_mod20: false, has_idx_cpgs_queued_mod20: true }]
+      ? makeProbeRow(['has_idx_cpgs_queued_mod20', 'has_idx_ksp_hashtext_mod20'])
       : []));
     const partialOut = await runPostMigrationDataHygiene(partialSql);
-    assert.deepEqual(partialOut, { strippedWnpRows: 0, dirtiedFolders: 0, droppedDeadIndexes: ['public.idx_cpgs_queued_mod20'] });
+    assert.deepEqual(partialOut, { strippedWnpRows: 0, dirtiedFolders: 0, droppedDeadIndexes: ['public.idx_cpgs_queued_mod20', 'public.idx_ksp_hashtext_mod20'] });
     const partialDrops = partialSql.calls.filter((c) => /DROP INDEX CONCURRENTLY IF EXISTS/i.test(c.sql));
-    assert.equal(partialDrops.length, 1);
+    assert.equal(partialDrops.length, 2);
     assert.match(partialDrops[0].sql, /DROP INDEX CONCURRENTLY IF EXISTS public\.idx_cpgs_queued_mod20;/i);
-    assert.equal(partialDrops[0].inTx, false, 'Top-level drop must NOT wrap CONCURRENTLY in BEGIN/COMMIT');
-    assert.equal(partialSql.calls.some((c) => /idx_ctp_active_mod20/i.test(c.sql)), false);
+    assert.match(partialDrops[1].sql, /DROP INDEX CONCURRENTLY IF EXISTS public\.idx_ksp_hashtext_mod20;/i);
+    assert.ok(partialDrops.every((c) => c.inTx === false), 'Top-level drops must NOT wrap CONCURRENTLY in BEGIN/COMMIT');
+    assert.equal(partialSql.calls.some((c) => /idx_cbp_hashtext_mod20|idx_wctp_active_mod20/i.test(c.sql)), false);
 
-    // 2. Reserved connection path (as in scripts/migrate.mjs: has .release & .begin, no .savepoint) executes 3 independent CONCURRENTLY drops (0 BEGIN/COMMIT!)
+    // 2. Reserved connection path (as in scripts/migrate.mjs: has .release & .begin, no .savepoint) executes 7 independent CONCURRENTLY drops (0 BEGIN/COMMIT!)
     const reservedLog = [];
     const reservedConn = async (strings) => {
       const text = Array.isArray(strings) ? strings.join('') : String(strings);
       reservedLog.push(text.trim());
-      if (/to_regclass/i.test(text)) {
-        return [{ has_wnp: false, has_fss: false, has_idx_cgn_seed_mod20: true, has_idx_cgn_candidate_mod20: true, has_idx_cpgs_queued_mod20: true }];
-      }
-      return [];
+      return /to_regclass/i.test(text) ? makeProbeRow(allSevenCols) : [];
     };
     reservedConn.release = () => {};
     reservedConn.begin = async () => { throw new Error('Must NOT open transaction for CONCURRENTLY'); };
     reservedConn.unsafe = async (stmt) => { reservedLog.push(String(stmt).trim()); return []; };
 
     const resOk = await runPostMigrationDataHygiene(reservedConn);
-    assert.deepEqual(resOk.droppedDeadIndexes, ['public.idx_cgn_seed_mod20', 'public.idx_cgn_candidate_mod20', 'public.idx_cpgs_queued_mod20']);
-    assert.equal(reservedLog.filter((s) => /DROP INDEX CONCURRENTLY IF EXISTS/i.test(s)).length, 3);
+    assert.deepEqual(resOk.droppedDeadIndexes, allSevenNames);
+    assert.equal(reservedLog.filter((s) => /DROP INDEX CONCURRENTLY IF EXISTS/i.test(s)).length, 7);
     assert.equal(reservedLog.some((s) => /\b(BEGIN|COMMIT|ROLLBACK)\b/i.test(s)), false);
-    assert.equal(reservedLog.some((s) => /idx_ctp_active_mod20/i.test(s)), false);
+    assert.equal(reservedLog.some((s) => /idx_cbp_hashtext_mod20|idx_wctp_active_mod20/i.test(s)), false);
 
     // 3. Active transaction handle (has .savepoint, no .begin) falls back to non-concurrent DROP INDEX IF EXISTS
     const txLog = [];
     const activeTx = async (strings) => {
       const text = Array.isArray(strings) ? strings.join('') : String(strings);
       txLog.push(text.trim());
-      if (/to_regclass/i.test(text)) {
-        return [{ has_wnp: false, has_fss: false, has_idx_cgn_seed_mod20: true, has_idx_cgn_candidate_mod20: false, has_idx_cpgs_queued_mod20: false }];
-      }
-      return [];
+      return /to_regclass/i.test(text) ? makeProbeRow(['has_idx_cgn_seed_mod20', 'has_idx_ctp_active_mod20']) : [];
     };
     activeTx.savepoint = async () => {};
     const txOut = await runPostMigrationDataHygiene(activeTx);
-    assert.deepEqual(txOut.droppedDeadIndexes, ['public.idx_cgn_seed_mod20']);
+    assert.deepEqual(txOut.droppedDeadIndexes, ['public.idx_cgn_seed_mod20', 'public.idx_ctp_active_mod20']);
     assert.ok(txLog.some((s) => /^DROP INDEX IF EXISTS public\.idx_cgn_seed_mod20;$/i.test(s)));
+    assert.ok(txLog.some((s) => /^DROP INDEX IF EXISTS public\.idx_ctp_active_mod20;$/i.test(s)));
     assert.equal(txLog.some((s) => /CONCURRENTLY/i.test(s)), false);
 
-    // 4. Repeat run with all 3 dropped -> 0 DDL statements
-    const cleanSql = createMockSql((q) => (/to_regclass/i.test(q)
-      ? [{ has_wnp: false, has_fss: false, has_idx_cgn_seed_mod20: false, has_idx_cgn_candidate_mod20: false, has_idx_cpgs_queued_mod20: false }]
-      : []));
+    // 4. Repeat run with all 7 dropped -> 0 DDL statements
+    const cleanSql = createMockSql((q) => (/to_regclass/i.test(q) ? makeProbeRow([]) : []));
     const cleanOut = await runPostMigrationDataHygiene(cleanSql);
     assert.deepEqual(cleanOut, { strippedWnpRows: 0, dirtiedFolders: 0, droppedDeadIndexes: [] });
     assert.equal(cleanSql.calls.length, 1);

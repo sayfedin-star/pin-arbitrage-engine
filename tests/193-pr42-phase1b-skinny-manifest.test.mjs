@@ -179,7 +179,7 @@ describe('193.2 Pass 1 Safe Same-Day UTC Skip Predicate & Guard Parity (--force 
     const defaultPred = phase1bDuePinPredicateSql(sql, { alias: 'ump', bypassSameDaySkip: false, emptyAnnotationRetryEnabled: true, emptyAnnotationRetryDays: 7 }).text;
     assert.match(defaultPred, /AND\s+NOT\s*\(/i);
     assert.match(defaultPred, /ump\.last_scraped_at\s+IS\s+NOT\s+NULL/i);
-    assert.match(defaultPred, /\(ump\.last_scraped_at\s+AT\s+TIME\s+ZONE\s+'UTC'\)::date\s*=\s*\(NOW\(\)\s+AT\s+TIME\s+ZONE\s+'UTC'\)::date/i);
+    assert.match(defaultPred, /\(ump\.last_scraped_at\s+AT\s+TIME\s+ZONE\s+'UTC'\)::date\s*>=\s*\(NOW\(\)\s+AT\s+TIME\s+ZONE\s+'UTC'\)::date/i);
     assert.match(defaultPred, /ump\.is_hydrated\s*=\s*TRUE/i);
     assert.match(defaultPred, /ump\.save_count\s+IS\s+NOT\s+NULL/i);
     assert.match(defaultPred, /ump\.created_at_pinterest\s+IS\s+NOT\s+NULL/i);
@@ -284,18 +284,23 @@ describe('193.3 Priority Tier 1 -> 2 -> 3 Sort & phase1b_work_batches Lazy Seedi
       { pin_id: '910000000004', keyword_id: 11, rank_position: 15, last_known_rank: 15, guest_rank_position: null, last_known_guest_rank: null, is_displaced: false }
     ];
     let seededBatches = [];
+    let seededDone = false;
     const claimQueue = [];
     const modeASql = createMockSql((q, vals) => {
-      if (/SELECT EXISTS \(SELECT 1 FROM public\.phase1b_work_batches/i.test(q)) return [{ seeded: seededBatches.length > 0 }];
-      if (/INSERT INTO public\.phase1b_work_batches/i.test(q)) {
+      if (/FROM public\.phase1b_work_batches WHERE run_key = \$1 AND batch_no = -1/i.test(q) && /lease_expired/i.test(q)) return seededDone ? [{ status: 'seeded', lease_expired: false }] : [];
+      if (/ON CONFLICT \(run_key, batch_no\) DO UPDATE/i.test(q)) return [{ batch_id: 999, lease_token: vals[5] }];
+      if (/batch_no = -1 AND status = 'seeding'[\s\S]*FOR UPDATE/i.test(q)) return [{ batch_id: 999 }];
+      if (/INSERT INTO public\.phase1b_work_batches[\s\S]*jsonb_to_recordset/i.test(q)) {
         seededBatches = unwrapJsonb(vals[4]) || [];
         claimQueue.push(...seededBatches);
         return [];
       }
+      if (/SET status = 'seeded'/i.test(q)) { seededDone = true; return []; }
+      if (/UPDATE public\.phase1b_work_batches\s+SET\s+(?:status = '(?:completed|failed)'|pin_ids =|lease_until =)/i.test(q)) return [{ batch_id: 1 }];
       if (/FOR UPDATE OF wb SKIP LOCKED/i.test(q)) {
         const next = claimQueue.shift();
         if (!next) return [];
-        return [{ batch_id: next.batch_no + 1, run_key: vals[0], batch_no: next.batch_no, priority_tier: next.priority_tier, pin_ids: next.pin_ids, lease_token: vals[4], attempt_count: 1, requeue_count: 0 }];
+        return [{ batch_id: next.batch_no + 1, run_key: vals[0], batch_no: next.batch_no, priority_tier: next.priority_tier, pin_ids: next.pin_ids, lease_token: vals[2], attempt_count: 1, requeue_count: 0 }];
       }
       if (/FROM\s+workspace_settings/i.test(q)) return [{ workspace_id: 2, extraction_targets: { empty_annotation_retry_enabled: true, empty_annotation_retry_days: 14 } }];
       if (/WITH\s+active_velocity_ws_keywords\s+AS\s+MATERIALIZED/i.test(q)) return skinnySerpRows;

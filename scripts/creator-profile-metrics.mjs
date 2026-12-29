@@ -13,39 +13,18 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isFatalPgSqlError } from '../src/db/retry.mjs';
-import {
-  fetchUserResource,
-  randomJitterMs,
-  sleep
-} from '../src/core/pinterest/index.mjs';
-import {
-  markCompetitorRemoved404,
-  pruneDeadZeroOneCreators
-} from '../src/modules/creators/competitors-crud.mjs';
+import { fetchUserResource, globalPinterestCircuitBreaker, randomJitterMs, sleep } from '../src/core/pinterest/index.mjs';
+import { markCompetitorRemoved404, pruneDeadZeroOneCreators } from '../src/modules/creators/competitors-crud.mjs';
 import { Semaphore, sliceItemsForShard } from '../src/utils.mjs';
 import { redactSecrets } from '../src/http/security-and-response.mjs';
 import { redactCreator } from '../src/lib/ci-redaction.mjs';
 import {
-  CREATOR_PROFILE_NEG_DEAD_TTL_SECONDS,
-  CREATOR_PROFILE_NEG_TRANSIENT_TTL_SECONDS,
-  classifyFetchedCreatorProfile,
-  upsertCreatorProfileNegCacheBatch,
-  upsertCreatorNonBusinessCacheBatch,
-  stampCreatorProfileAttemptedBatch
+  CREATOR_PROFILE_NEG_DEAD_TTL_SECONDS, CREATOR_PROFILE_NEG_TRANSIENT_TTL_SECONDS,
+  classifyFetchedCreatorProfile, upsertCreatorProfileNegCacheBatch,
+  upsertCreatorNonBusinessCacheBatch, stampCreatorProfileAttemptedBatch
 } from '../src/modules/workspaces/creator-metrics-due-sql.mjs';
-import {
-  clampInt,
-  parseBoolFlag,
-  parseOptionalPositiveInt,
-  parseOptionalWorkspaceId,
-  toPositiveIntOrNull
-} from './lib/fleet-matrix.mjs';
-import {
-  parseCliFlags,
-  runFleetLifecycle,
-  runSettledFatalSafe,
-  writeGitHubOutput
-} from './lib/fleet-runner.mjs';
+import { clampInt, parseBoolFlag, parseOptionalPositiveInt, parseOptionalWorkspaceId, toPositiveIntOrNull } from './lib/fleet-matrix.mjs';
+import { parseCliFlags, runFleetLifecycle, runSettledFatalSafe, writeGitHubOutput } from './lib/fleet-runner.mjs';
 import { resolveFleetLaneBudget } from '../src/lib/fleet-lane-budget.mjs';
 import { syncStage0OvernightHeartbeatOrCap } from '../src/modules/overnight/overnight-collision-guard.mjs';
 import {
@@ -175,7 +154,7 @@ async function pruneDeadEntriesWatchlistSafe(sql, deadEntries) {
   return { deletedCount, protectedCount, deletedHandles };
 }
 
-async function runWorker(sql, cfg, { fetchUserResourceFn = fetchUserResource, skipJitter = false, signal = null } = {}) {
+async function runWorker(sql, cfg, { fetchUserResourceFn = fetchUserResource, circuitBreaker = globalPinterestCircuitBreaker, skipJitter = false, signal = null } = {}) {
   let targets = null;
   let usedManifest = false;
   if (cfg.manifestKey) {
@@ -218,23 +197,31 @@ async function runWorker(sql, cfg, { fetchUserResourceFn = fetchUserResource, sk
     : CREATOR_METRICS_SOFT_WALL_CLOCK_MS;
   const deadlineMs = wallLimitMs > 0 ? (Date.now() + wallLimitMs) : null;
 
-  let hydrated = 0;
-  let deadNewSkipped = 0;
-  let errors = 0;
-  let ceilingGuardHits = 0;
-  let tombstoned404 = 0;
-  let deadPruned = 0;
-  let watchlistProtected = 0;
-  let personalChurned = 0;
-  let personalUnlinked = 0;
-  let nonBizCached = 0;
-  let negCached = 0;
-  let attemptedStamped = 0;
-  let batchesFlushed = 0;
-  let softWallClockHit = false;
+  let [hydrated, deadNewSkipped, errors, hardErrors, ceilingGuardHits] = [0, 0, 0, 0, 0];
+  let [tombstoned404, deadPruned, watchlistProtected, personalChurned, personalUnlinked] = [0, 0, 0, 0, 0];
+  let [nonBizCached, negCached, attemptedStamped, batchesFlushed, circuitBreakerDeferred] = [0, 0, 0, 0, 0];
+  let [softWallClockHit, circuitOpenStopped, circuitOpenWarned] = [false, false, false];
+  const isCircuitOpen = () => Boolean(circuitBreaker?.isOpen?.());
+  const noteCircuitOpen = (context = '') => {
+    circuitOpenStopped = true;
+    if (!circuitOpenWarned) {
+      circuitOpenWarned = true;
+      const remMs = Number(circuitBreaker?.getRemainingCooldownMs?.() ?? 0);
+      const remSec = Number.isFinite(remMs) && remMs > 0 ? Math.max(1, Math.ceil(remMs / 1000)) : null;
+      console.warn(
+        `[CreatorProfileMetrics] Pinterest www circuit breaker is OPEN${remSec !== null ? ` (${remSec}s cooldown)` : ''}` +
+        `${context ? ` ${context}` : ''} — deferring remaining targets without cooldown stamping.`
+      );
+    }
+  };
 
   for (let offset = 0; offset < targets.length; offset += BATCH_SIZE) {
     if (signal?.aborted) break;
+    if (circuitOpenStopped || isCircuitOpen()) {
+      circuitBreakerDeferred += (targets.length - offset);
+      noteCircuitOpen(`at ${offset}/${targets.length}`);
+      break;
+    }
     if (deadlineMs && Date.now() >= deadlineMs) {
       softWallClockHit = true;
       console.warn(`[CreatorProfileMetrics] Soft wall-clock budget reached after ${offset}/${targets.length} target(s) — exiting cleanly.`);
@@ -253,6 +240,11 @@ async function runWorker(sql, cfg, { fetchUserResourceFn = fetchUserResource, sk
 
     await runSettledFatalSafe(batchTargets.map((acc) => sem.run(async () => {
       if (signal?.aborted) return;
+      if (circuitOpenStopped || isCircuitOpen()) {
+        circuitBreakerDeferred += 1;
+        noteCircuitOpen(`at ${offset}/${targets.length}`);
+        return;
+      }
       try {
         const res = await fetchUserResourceFn(acc.username, '');
         if (!res?.ok) {
@@ -266,8 +258,12 @@ async function runWorker(sql, cfg, { fetchUserResourceFn = fetchUserResource, sk
               batchNonBiz.push({ handle: acc.username, classification: 'not_found', is_personal_account: false, httpStatus });
               recordNeg(acc.username, 'not_found', CREATOR_PROFILE_NEG_DEAD_TTL_SECONDS);
             }
+          } else if (isCircuitOpen() || res?.circuitBreakerOpen === true) {
+            circuitBreakerDeferred += 1;
+            noteCircuitOpen(`after ${redactCreator(acc.username, { id: acc.id })}`);
           } else {
             errors += 1;
+            if (!(rawStatus === 429 || res?.rate_limited === true)) hardErrors += 1;
             if (acc.id) batchTransientIds.push(acc.id);
             else recordNeg(acc.username, 'transient_error', CREATOR_PROFILE_NEG_TRANSIENT_TTL_SECONDS);
           }
@@ -300,7 +296,13 @@ async function runWorker(sql, cfg, { fetchUserResourceFn = fetchUserResource, sk
         batchPositive.push(built.record);
       } catch (err) {
         if (isFatalPgSqlError(err)) throw err;
+        if (err?.code === 'CIRCUIT_BREAKER_OPEN' || err?.name === 'CircuitBreakerOpenError' || isCircuitOpen()) {
+          circuitBreakerDeferred += 1;
+          noteCircuitOpen(`after ${redactCreator(acc.username, { id: acc.id })}`);
+          return;
+        }
         errors += 1;
+        hardErrors += 1;
         if (acc.id) batchTransientIds.push(acc.id);
         else recordNeg(acc.username, 'transient_error', CREATOR_PROFILE_NEG_TRANSIENT_TTL_SECONDS);
         console.warn(
@@ -308,7 +310,7 @@ async function runWorker(sql, cfg, { fetchUserResourceFn = fetchUserResource, sk
           redactSecrets(err?.message || String(err))
         );
       } finally {
-        if (!skipJitter) await sleep(randomJitterMs(100, 220));
+        if (!skipJitter && !signal?.aborted && !circuitOpenStopped && !isCircuitOpen()) await sleep(randomJitterMs(100, 220));
       }
     })));
 
@@ -341,19 +343,12 @@ async function runWorker(sql, cfg, { fetchUserResourceFn = fetchUserResource, sk
     `[CreatorProfileMetrics] Done shard ${cfg.workerIndex + 1}/${cfg.workerTotal}: ` +
     `hydrated=${hydrated}, ceilingGuarded=${ceilingGuardHits}, tombstoned404=${tombstoned404}, deadPruned=${deadPruned}, ` +
     `watchlistProtected=${watchlistProtected}, personalChurned=${personalChurned}, personalUnlinked=${personalUnlinked}, deadNewSkipped=${deadNewSkipped}, ` +
-    `nonBizCached=${nonBizCached}, negCached=${negCached}, attemptedStamped=${attemptedStamped}, errors=${errors}, batches=${batchesFlushed}${softWallClockHit ? ' [soft-wall-clock]' : ''}`
+    `nonBizCached=${nonBizCached}, negCached=${negCached}, attemptedStamped=${attemptedStamped}, circuitDeferred=${circuitBreakerDeferred}, errors=${errors}, batches=${batchesFlushed}` +
+    `${softWallClockHit ? ' [soft-wall-clock]' : ''}${circuitOpenStopped ? ' [circuit-breaker-open]' : ''}`
   );
-  if (
-    errors > 0 &&
-    hydrated === 0 &&
-    tombstoned404 === 0 &&
-    deadPruned === 0 &&
-    watchlistProtected === 0 &&
-    personalChurned === 0 &&
-    deadNewSkipped === 0 &&
-    nonBizCached === 0 &&
-    !signal?.aborted
-  ) {
+  const hasHardFailure = circuitOpenStopped ? (hardErrors > 0) : (errors > 0);
+  const hasProgress = hydrated > 0 || tombstoned404 > 0 || deadPruned > 0 || watchlistProtected > 0 || personalChurned > 0 || deadNewSkipped > 0 || nonBizCached > 0;
+  if (hasHardFailure && !hasProgress && !signal?.aborted) {
     throw new Error(
       `Creator profile metrics shard ${cfg.workerIndex + 1}/${cfg.workerTotal} failed 100% of targets ` +
       `(0 hydrated, errors=${errors}, targets=${targets.length})`
@@ -364,8 +359,8 @@ async function runWorker(sql, cfg, { fetchUserResourceFn = fetchUserResource, sk
     key: cfg.manifestKey, workerTotal: cfg.workerTotal, usedManifest, signal, logTag: 'CreatorProfileMetrics'
   });
   return {
-    hydrated, batchesFlushed, softWallClockHit, negCached, nonBizCached,
-    personalChurned, tombstoned404, deadPruned, watchlistProtected, deadNewSkipped, errors
+    hydrated, batchesFlushed, softWallClockHit, circuitBreakerOpen: circuitOpenStopped, circuitBreakerDeferred,
+    negCached, nonBizCached, personalChurned, tombstoned404, deadPruned, watchlistProtected, deadNewSkipped, errors
   };
 }
 
@@ -392,6 +387,7 @@ if (isDirectRun) {
     },
     {
       sqlOptions: {
+        ...(cliCfg.plan ? { applicationName: 'creator-profile-metrics-plan' } : {}),
         max: clampInt(process.env.PG_POOL_MAX, 1, 1, 4),
         connection: { statement_timeout: 120000 }
       },

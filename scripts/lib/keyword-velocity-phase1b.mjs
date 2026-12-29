@@ -35,11 +35,16 @@ export function shouldFailVelocitySliceExit({
   transientDeferredCount = 0,
   assignedPinCount = 0,
   enrichedCount = 0,
+  terminalSkippedCount = 0,
+  deadCount = 0,
   aborted = false
 } = {}) {
   if (aborted) return false;
   if (phase1aFailed) return true;
   const deferred = Number.isFinite(Number(transientDeferredCount)) ? Number(transientDeferredCount) : 0;
+  const terminal = Number.isFinite(Number(terminalSkippedCount)) ? Math.max(0, Number(terminalSkippedCount)) : 0;
+  const dead = Number.isFinite(Number(deadCount)) ? Math.max(0, Number(deadCount)) : 0;
+  if (enrichedCount === 0 && (terminal > 0 || dead > 0)) return false;
   return !softWallClockHit && deferred === 0 && assignedPinCount > 0 && enrichedCount === 0;
 }
 const DEFAULT_STREAM_FLUSH_BATCH_SIZE = 350;
@@ -108,7 +113,8 @@ export async function inspectAndFlushVelocitySlice({
   logPrefix = '[Velocity]', defaultKeywordId = null, signal = null,
   streamBatchSize = null, softWallClockMs = null, deadlineMs = null,
   manifestKey = null, workerIndex = null, targetUtcDate = null, inspectOptions = null,
-  retryConfig = null, hydrationScope = null
+  retryConfig = null, hydrationScope = null,
+  onBeforeChunkFlush = null, renewLeaseFn = null, leaseRenewIntervalMs = 30_000, alwaysRenewBeforeFlush = false
 }) {
   const effectiveTargetUtcDate = /^\d{4}-\d{2}-\d{2}$/.test(String(targetUtcDate ?? inspectOptions?.targetUtcDate ?? '').trim())
     ? String(targetUtcDate ?? inspectOptions?.targetUtcDate).trim()
@@ -130,24 +136,60 @@ export async function inspectAndFlushVelocitySlice({
     ? Number(deadlineMs)
     : (Number.isFinite(resolvedWallMs) && resolvedWallMs > 0 ? (Date.now() + resolvedWallMs) : null);
 
+  const hasExplicitBeforeFlush = typeof onBeforeChunkFlush === 'function';
+  const leaseRenewHook = hasExplicitBeforeFlush
+    ? onBeforeChunkFlush
+    : (typeof renewLeaseFn === 'function' ? renewLeaseFn : null);
+  const safeRenewIntervalMs = Math.max(0, Math.trunc(Number(leaseRenewIntervalMs) || 0));
+  let lastLeaseRenewAt = Date.now();
+  let leaseLost = false;
+
   const enrichedList = [];
+  const deferredPinIds = [];
+  const deferredPinSet = new Set();
+  const addDeferredId = (rawId) => {
+    const pid = String(rawId ?? '').trim();
+    if (pid && !deferredPinSet.has(pid)) { deferredPinSet.add(pid); deferredPinIds.push(pid); }
+  };
+  const deferUnreachedPins = (fromIdx) => {
+    for (let i = fromIdx; i < pins.length; i++) addDeferredId(pins[i]?.pin_id);
+  };
+
   let unifiedDbSynced = 0;
   let cachedCount = 0;
   let fetchedCount = 0;
   let deadCount = 0;
+  let terminalSkippedCount = 0;
   let skippedSameDayCount = 0;
   let sameDayAttemptSkippedCount = 0;
   let stampedStubCount = 0;
   let transientDeferredCount = 0;
+  let pidgetsTransientSkipCount = 0;
+  let deepTransientSkipCount = 0;
+  let pidgetsRateLimited = false;
+  let pidgetsWafBlocked = false;
+  let pidgetsBreakerOpen = false;
+  let deepRateLimited = false;
+  let wwwBreakerOpen = false;
   let softWallClockHit = false;
   let processedPins = 0;
 
   for (let offset = 0; offset < pins.length; offset += effectiveBatchSize) {
-    if (signal?.aborted) break;
+    if (signal?.aborted) { deferUnreachedPins(offset); break; }
     if (effectiveDeadlineMs && Date.now() >= effectiveDeadlineMs) {
       softWallClockHit = true;
+      deferUnreachedPins(offset);
       console.warn(`${logPrefix} Soft wall-clock budget reached after ${processedPins}/${pins.length} pins — exiting cleanly for bounded resume.`);
       break;
+    }
+    if (leaseRenewHook && offset > 0) {
+      const stillOwned = await leaseRenewHook({ phase: 'before_chunk', offset });
+      if (stillOwned === false) {
+        leaseLost = true;
+        console.warn(`${logPrefix} Phase 1B lease lost before chunk offset=${offset} — aborting stolen batch.`);
+        break;
+      }
+      lastLeaseRenewAt = Date.now();
     }
 
     const rawChunkPins = pins.slice(offset, offset + effectiveBatchSize);
@@ -159,17 +201,17 @@ export async function inspectAndFlushVelocitySlice({
       includeSerpKeywordIds: hydrationScope?.includeSerpKeywordIds ?? Boolean(context?.is_global_fleet || context?.folder_id),
       signal
     });
-    if (signal?.aborted) break;
+    if (signal?.aborted) { deferUnreachedPins(offset); break; }
+    terminalSkippedCount += Math.max(0, rawChunkPins.length - chunkPins.length);
+
     const chunkLabel = pins.length > effectiveBatchSize
       ? `${sliceLabel} [${offset + 1}-${offset + rawChunkPins.length}/${pins.length}]`
       : sliceLabel;
     const chunkStats = {
-      deadlineSkipped: 0,
-      deadlineHit: false,
-      pidgetsTransientSkipCount: 0,
-      deepTransientSkipCount: 0,
-      sameDayAttemptSkippedCount: 0,
-      stampedStubCount: 0
+      deadlineSkipped: 0, deadlineHit: false, pidgetsTransientSkipCount: 0, deepTransientSkipCount: 0,
+      sameDayAttemptSkippedCount: 0, stampedStubCount: 0, terminalSkippedCount: 0,
+      pidgetsRateLimited: false, pidgetsWafBlocked: false, pidgetsBreakerOpen: false,
+      deepRateLimited: false, wwwBreakerOpen: false, deferredPinIds: []
     };
     const chunkEnriched = await inspectPinsConcurrently(chunkPins, context, chunkLabel, {
       ...(inspectOptions && typeof inspectOptions === 'object' ? inspectOptions : {}),
@@ -180,34 +222,26 @@ export async function inspectAndFlushVelocitySlice({
       emptyAnnotationRetryDays,
       statsOut: chunkStats
     });
-    processedPins += Math.max(0, rawChunkPins.length - chunkStats.deadlineSkipped);
-    const chunkTransientDeferredCount =
-      Math.max(0, Math.trunc(Number(chunkStats.pidgetsTransientSkipCount) || 0)) +
-      Math.max(0, Math.trunc(Number(chunkStats.deepTransientSkipCount) || 0));
-    transientDeferredCount += chunkTransientDeferredCount;
 
     const flushableEnriched = [];
     const sameDayPinIds = new Set();
+    let chunkCached = 0, chunkFetched = 0, chunkDead = 0, chunkSkippedSameDay = 0, chunkAttemptSkipped = 0, chunkStamped = 0;
+    const chunkSummaryRows = [];
     for (const rec of chunkEnriched) {
       const isSameDayAttemptSkipped = rec?.same_day_attempt_skipped === true;
       const isStampedStub = !isSameDayAttemptSkipped && Boolean(rec?.scrape_failed === true && rec?.extra_meta?.hydration_attempted_utc);
-      if (isSameDayAttemptSkipped) {
-        sameDayAttemptSkippedCount += 1;
-      } else if (isStampedStub) {
-        stampedStubCount += 1;
-      } else if (rec?.from_hydration_cache) {
-        cachedCount += 1;
-      } else {
-        fetchedCount += 1;
-      }
-      if (rec?.is_deleted) deadCount += 1;
+      if (isSameDayAttemptSkipped) chunkAttemptSkipped += 1;
+      else if (isStampedStub) chunkStamped += 1;
+      else if (rec?.from_hydration_cache) chunkCached += 1;
+      else chunkFetched += 1;
+      if (rec?.is_deleted) chunkDead += 1;
       if (rec?.skip_db_flush === true) {
-        skippedSameDayCount += 1;
+        chunkSkippedSameDay += 1;
         sameDayPinIds.add(String(rec.pin_id));
       } else {
         flushableEnriched.push(rec);
       }
-      enrichedList.push({
+      chunkSummaryRows.push({
         pin_id: rec.pin_id,
         from_hydration_cache: Boolean(rec.from_hydration_cache),
         same_day_attempt_skipped: isSameDayAttemptSkipped,
@@ -219,7 +253,40 @@ export async function inspectAndFlushVelocitySlice({
     const flushableCandidates = sameDayPinIds.size > 0
       ? chunkPins.filter((p) => !sameDayPinIds.has(String(p?.pin_id)))
       : chunkPins;
-    if (flushableCandidates.length > 0 && flushableEnriched.length > 0) {
+    const willFlush = flushableCandidates.length > 0 && flushableEnriched.length > 0;
+    if (leaseRenewHook && (hasExplicitBeforeFlush || alwaysRenewBeforeFlush || (Date.now() - lastLeaseRenewAt) >= safeRenewIntervalMs)) {
+      const stillOwned = await leaseRenewHook({ phase: 'before_flush', offset, willFlush });
+      if (stillOwned === false) {
+        leaseLost = true;
+        console.warn(`${logPrefix} Phase 1B lease lost before flush at offset=${offset} — skipping duplicate DB write & telemetry.`);
+        break;
+      }
+      lastLeaseRenewAt = Date.now();
+    }
+
+    processedPins += Math.max(0, rawChunkPins.length - chunkStats.deadlineSkipped);
+    const chunkPidgetsSkip = Math.max(0, Math.trunc(Number(chunkStats.pidgetsTransientSkipCount) || 0));
+    const chunkDeepSkip = Math.max(0, Math.trunc(Number(chunkStats.deepTransientSkipCount) || 0));
+    pidgetsTransientSkipCount += chunkPidgetsSkip;
+    deepTransientSkipCount += chunkDeepSkip;
+    transientDeferredCount += chunkPidgetsSkip + chunkDeepSkip;
+    terminalSkippedCount += Math.max(0, Math.trunc(Number(chunkStats.terminalSkippedCount) || 0));
+    if (chunkStats.pidgetsRateLimited) pidgetsRateLimited = true;
+    if (chunkStats.pidgetsWafBlocked) pidgetsWafBlocked = true;
+    if (chunkStats.pidgetsBreakerOpen) pidgetsBreakerOpen = true;
+    if (chunkStats.deepRateLimited) deepRateLimited = true;
+    if (chunkStats.wwwBreakerOpen) wwwBreakerOpen = true;
+    for (const defId of (Array.isArray(chunkStats.deferredPinIds) ? chunkStats.deferredPinIds : [])) addDeferredId(defId);
+
+    cachedCount += chunkCached;
+    fetchedCount += chunkFetched;
+    deadCount += chunkDead;
+    skippedSameDayCount += chunkSkippedSameDay;
+    sameDayAttemptSkippedCount += chunkAttemptSkipped;
+    stampedStubCount += chunkStamped;
+    for (const row of chunkSummaryRows) enrichedList.push(row);
+
+    if (willFlush) {
       unifiedDbSynced += await flushToUnifiedPostgres(
         buildUnifiedSyncList(flushableCandidates, flushableEnriched, defaultKeywordId),
         context,
@@ -228,8 +295,10 @@ export async function inspectAndFlushVelocitySlice({
       );
     }
 
+    if (signal?.aborted) { deferUnreachedPins(offset + rawChunkPins.length); break; }
     if (chunkStats.deadlineHit || (effectiveDeadlineMs && Date.now() >= effectiveDeadlineMs && offset + rawChunkPins.length < pins.length)) {
       softWallClockHit = true;
+      deferUnreachedPins(offset + rawChunkPins.length);
       console.warn(`${logPrefix} Soft wall-clock budget reached after streaming flush (${processedPins}/${pins.length} pins) — exiting cleanly.`);
       break;
     }
@@ -244,7 +313,7 @@ export async function inspectAndFlushVelocitySlice({
 
   const remainingCount = Math.max(0, pins.length - processedPins);
   const hasStampedStubTelemetry = stampedStubCount > 0 || sameDayAttemptSkippedCount > 0;
-  if ((softWallClockHit || transientDeferredCount > 0 || hasStampedStubTelemetry) && typeof sql === 'function') {
+  if (!leaseLost && (softWallClockHit || transientDeferredCount > 0 || hasStampedStubTelemetry) && typeof sql === 'function') {
     const effectiveManifestKey = String(manifestKey ?? process.env.MANIFEST_KEY ?? '').trim();
     const resolvedWorkerIdx = workerIndex ?? process.env.WORKER_INDEX ?? null;
     if (effectiveManifestKey) {
@@ -290,10 +359,20 @@ export async function inspectAndFlushVelocitySlice({
     cachedCount,
     fetchedCount,
     deadCount,
+    terminalSkippedCount,
     skippedSameDayCount,
     sameDayAttemptSkippedCount,
     stampedStubCount,
     transientDeferredCount,
+    pidgetsTransientSkipCount,
+    deepTransientSkipCount,
+    pidgetsRateLimited,
+    pidgetsWafBlocked,
+    pidgetsBreakerOpen,
+    deepRateLimited,
+    wwwBreakerOpen,
+    deferredPinIds,
+    leaseLost,
     softWallClockHit,
     remainingCount
   };

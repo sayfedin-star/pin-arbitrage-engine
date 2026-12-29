@@ -174,9 +174,9 @@ export function resolveWorkerPartition(options = {}) {
  * - `workload <= 0` -> `0`
  * - `workload < minFloorThreshold` -> `1`
  * - Otherwise `clamp(Math.ceil(workload / itemsPerShard), minShards, maxShards)`
- * - When `snapToDivisorsOf20 === true` (`% 20`-indexed fleets: Phase 1B Velocity & Related Pins
- *   `plan-enrich`), snaps upward to `[1, 2, 4, 5, 10, 20]` strictly bounded by the largest
- *   divisor of 20 `<= maxShards` (e.g. `6 -> 5`, `12 -> 10`, `16 -> 10`, `4 -> 4`, `20 -> 20`).
+ * - When `snapToDivisorsOf20 === true` (Related Pins `plan-enrich` `% 20`-indexed fleet; Phase 1B
+ *   Velocity uses the dynamic `SKIP LOCKED` work-batch queue), snaps upward to `[1, 2, 4, 5, 10, 20]`
+ *   strictly bounded by the largest divisor of 20 `<= maxShards` (e.g. `6 -> 5`, `12 -> 10`, `16 -> 10`, `4 -> 4`, `20 -> 20`).
  */
 export function resolveOptionAShardCount({
   workload = 0,

@@ -15,7 +15,10 @@ import {
   CircuitBreakerOpenError,
   globalPidgetsCircuitBreaker
 } from '../../core/pinterest/index.mjs';
-import { classifyPidgetsOpenBreaker } from '../../core/pinterest/pin-pidgets-cooldown.mjs';
+import {
+  classifyPidgetsOpenBreaker,
+  resolveOpenBreakerRetryAfterSec
+} from '../../core/pinterest/pin-pidgets-cooldown.mjs';
 import { parseOptionalPidgetsMetric } from '../../core/pinterest/pin-pidgets-parser.mjs';
 import { buildPidgetsPinsInfoUrl } from '../../core/pinterest/urls.mjs';
 import {
@@ -28,6 +31,12 @@ import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { extractDomainOfficialUser } from '../../domain/verified-domain-ownership.mjs';
 import { formatPinterestBoardUrl } from '../../domain/wire-sanitizer.mjs';
 import { extractUsernameFromProfileUrl } from './surface-normalizers-helpers.mjs';
+
+function needsSerialRecoveryProbe(breaker) {
+  if (!breaker || breaker.isOpen?.()) return false;
+  const state = typeof breaker.getState === 'function' ? breaker.getState()?.state : breaker.state;
+  return Boolean(state && state !== 'CLOSED');
+}
 
 /**
  * 50x Batch Pre-Triage via `widgets.pinterest.com/v3/pidgets/pins/info/` (STRICT ZERO-COOKIE,
@@ -71,6 +80,11 @@ export async function pretriageCandidatesWithPidgets(
         : (activePidgetsBreaker.state === 'OPEN' && (activePidgetsBreaker.getRemainingCooldownMs?.() ?? 0) > 0)
     )
   );
+  const resolveRateLimitRetryAfterSec = (rawRetryAfter) => (
+    isBreakerOpenNow()
+      ? (resolveOpenBreakerRetryAfterSec(activePidgetsBreaker) ?? parseRetryAfterSeconds(rawRetryAfter, null))
+      : (parseRetryAfterSeconds(rawRetryAfter, null) ?? resolveOpenBreakerRetryAfterSec(activePidgetsBreaker))
+  );
   const recordOpenBreakerState = (err = null) => {
     const cb = classifyPidgetsOpenBreaker(activePidgetsBreaker, err);
     breakerOpened = true;
@@ -81,8 +95,7 @@ export async function pretriageCandidatesWithPidgets(
     return cb;
   };
 
-  await Promise.all(
-    slices.map((slice) => sem.run(async () => {
+  const processSlice = async (slice) => {
       if (signal?.aborted || breakerOpened) return;
       if (isBreakerOpenNow()) {
         const cb = recordOpenBreakerState();
@@ -123,7 +136,7 @@ export async function pretriageCandidatesWithPidgets(
             if (!status) lastStatus = cb.status;
           }
         }
-        if (rateLimited) recordRetryAfterSec(parseRetryAfterSeconds(rawRetryAfter, null));
+        if (rateLimited) recordRetryAfterSec(resolveRateLimitRetryAfterSec(rawRetryAfter));
         if (typeof onBatchProgress === 'function' && (completedBatches % 5 === 0 || completedBatches === slices.length)) {
           await onBatchProgress({ completedBatches, totalBatches: slices.length, enrichedCount: enrichmentMap.size });
         }
@@ -207,8 +220,14 @@ export async function pretriageCandidatesWithPidgets(
       if (typeof onBatchProgress === 'function' && (completedBatches % 5 === 0 || completedBatches === slices.length)) {
         await onBatchProgress({ completedBatches, totalBatches: slices.length, enrichedCount: enrichmentMap.size });
       }
-    }))
-  );
+  };
+
+  if (slices.length > 1 && needsSerialRecoveryProbe(activePidgetsBreaker)) {
+    await processSlice(slices[0]);
+    await Promise.all(slices.slice(1).map((slice) => sem.run(() => processSlice(slice))));
+  } else {
+    await Promise.all(slices.map((slice) => sem.run(() => processSlice(slice))));
+  }
 
   enrichmentMap.rateLimited = rateLimited;
   enrichmentMap.breakerOpen = breakerOpened;

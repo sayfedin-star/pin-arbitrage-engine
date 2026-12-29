@@ -15,12 +15,17 @@ const OUTAGE_REASON_RE = /\b(?:timeout|timed out|network failure|econnreset|econ
 /** Returns whole-second Retry-After remaining on an OPEN breaker, or `null` if none. */
 export function resolveOpenBreakerRetryAfterSec(breaker) {
   const remMs = Number(breaker?.getRemainingCooldownMs?.() ?? 0);
-  return remMs > 0 ? Math.max(1, Math.ceil(remMs / 1000)) : null;
+  return (Number.isFinite(remMs) && remMs > 0) ? Math.max(1, Math.ceil(remMs / 1000)) : null;
 }
 
 /** Creates a composed caller + wall-clock deadline `AbortSignal` with timer/listener cleanup. */
-export function createPidgetsDeadlineSignal(deadlineMs, callerSignal, nowFn) {
-  if (deadlineMs === null) return { effectiveSignal: callerSignal || undefined, deadlineSignal: null, cleanup() {} };
+export function createPidgetsDeadlineSignal(deadlineMs, callerSignal = null, nowFn = Date.now) {
+  const numericDeadline = (deadlineMs === null || deadlineMs === undefined || typeof deadlineMs === 'boolean' || deadlineMs === '')
+    ? NaN
+    : Number(deadlineMs);
+  if (!Number.isFinite(numericDeadline) || numericDeadline <= 0) {
+    return { effectiveSignal: callerSignal || undefined, deadlineSignal: null, cleanup() {} };
+  }
   const deadlineController = new AbortController();
   const abortForDeadline = () => {
     if (!deadlineController.signal.aborted) {
@@ -28,7 +33,8 @@ export function createPidgetsDeadlineSignal(deadlineMs, callerSignal, nowFn) {
     }
   };
   let timer = null;
-  const initRemMs = deadlineMs - nowFn();
+  const resolveNow = typeof nowFn === 'function' ? nowFn : Date.now;
+  const initRemMs = numericDeadline - resolveNow();
   if (initRemMs <= 0) abortForDeadline();
   else if (initRemMs <= MAX_TIMEOUT_DELAY_MS) {
     timer = setTimeout(abortForDeadline, Math.max(0, Math.floor(initRemMs)));
@@ -77,10 +83,11 @@ export function classifyPidgetsOpenBreaker(breaker, err = null) {
 
   const rateLimitedResult = () => {
     const remSec = resolveOpenBreakerRetryAfterSec(breaker);
-    const retryAfter = parseRetryAfterSeconds(
+    const errRa = parseRetryAfterSeconds(
       err?.retryAfterSeconds ?? err?.remainingSeconds ?? err?.retryAfter ?? err?.retry_after,
       null
-    ) ?? remSec;
+    );
+    const retryAfter = breaker?.isOpen?.() ? (remSec ?? errRa) : (errRa ?? remSec);
     return { isRateLimited: true, status: 429, retryAfter };
   };
 

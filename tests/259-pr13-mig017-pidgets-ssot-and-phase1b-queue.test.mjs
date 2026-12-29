@@ -1,13 +1,13 @@
 /**
- * tests/256-pr13-mig017-pidgets-ssot-and-phase1b-queue.test.mjs
+ * tests/259-pr13-mig017-pidgets-ssot-and-phase1b-queue.test.mjs
  *
  * PR-13 Migration 017 Offline Behavioral Verification Suite (`<= 490 NL`, LF-only, 0 BOM, 0 `node:fs`, 0 public IPv4):
- *  - 256.1: `017_phase1b_work_batches.sql` LF/BOM/validator/parity/double-tx `applyMigration` replay
- *  - 256.2: L8 Single-SSOT AIMD pacing (`C=2`), `0` `allowCooldownProbe`, `600s` fail-fast on bare & `<600s` 429,
+ *  - 259.1: `017_phase1b_work_batches.sql` LF/BOM/validator/parity/double-tx `applyMigration` replay
+ *  - 259.2: L8 Single-SSOT AIMD pacing (`C=2`), `0` `allowCooldownProbe`, `600s` fail-fast on bare & `<600s` 429,
  *           canonical 5-export `pin-pidgets-cooldown.mjs` surface & header sanitization
- *  - 256.3: L9 Lazy seeding, adaptive batch sizing, `SKIP LOCKED` priority claiming, `attempt_count < 3` & `requeue_count < 10`,
+ *  - 259.3: L9 Lazy seeding, adaptive batch sizing, `SKIP LOCKED` priority claiming, `attempt_count < 3` & `requeue_count < 10`,
  *           cross-IP 429 tail requeue + immediate banned-shard exit, unconditional `consolidate` cleanup & Class A 24h retention
- *  - 256.4: L10 `CREATOR_METRICS_PER_SHARD = 200` (`5,757 -> 20/20`, `4,000 -> 20/20`, `fanout -> 6/6`)
+ *  - 259.4: L10 `CREATOR_METRICS_PER_SHARD = 200` (`5,757 -> 20/20`, `4,000 -> 20/20`, `fanout -> 6/6`)
  */
 
 import { describe, it } from 'node:test';
@@ -37,7 +37,7 @@ import {
   resolveAdaptivePhase1BBatchSizeForTest
 } from '../scripts/lib/phase1b-work-batches.mjs';
 import { runKeywordFleetConsolidate } from '../scripts/lib/keyword-fleet-consolidate.mjs';
-import { deleteStalePhase1BWorkBatchesBatch } from '../src/modules/system/retention-pruner-shared-queries.mjs';
+import { deleteStalePhase1BWorkBatchesBatch } from '../src/modules/system/retention-pruner-class-a-ephemeral-queries.mjs';
 import { runTelemetryRetentionPruner } from '../src/modules/system/retention-pruner.mjs';
 import {
   MAX_CREATOR_METRICS_SHARDS,
@@ -66,8 +66,8 @@ const makeCompletePin = (pinId) => ({
   visual_annotations: ['Oak Desk'], last_scraped_at: '2026-12-20T01:00:00.000Z', metadata: {}
 });
 
-describe('256.1 Migration 017 Integrity — LF, 0-BOM, Validator, Parity & Double-Tx Replay', () => {
-  it('validates 017_phase1b_work_batches.sql bytes, directory parity, preserved mod20 indexes, and double-tx applyMigration', async () => {
+describe('259.1 Migration 017 Integrity — LF, 0-BOM, Validator, Parity & Double-Tx Replay', () => {
+  it('validates 017_phase1b_work_batches.sql bytes, directory parity, 5 split indexes, zero transactional DROP INDEX, and double-tx applyMigration', async () => {
     const raw = await loadMigrationBytes('017_phase1b_work_batches.sql');
     assert.equal(raw.filter((b) => b === 13).length, 0, '017_phase1b_work_batches.sql must have 0 CR bytes');
     assert.equal(raw[0] === 0xef && raw[1] === 0xbb && raw[2] === 0xbf, false, '017_phase1b_work_batches.sql must have 0 UTF-8 BOM');
@@ -85,19 +85,25 @@ describe('256.1 Migration 017 Integrity — LF, 0-BOM, Validator, Parity & Doubl
 
     for (const token of [
       'CREATE TABLE IF NOT EXISTS public.phase1b_work_batches',
-      'fillfactor = 70',
+      'fillfactor = 85',
+      'COMPRESSION lz4',
+      'available_at',
+      'batch_no >= -1',
+      'chk_p1b_wb_state_coherence',
+      'fk_p1b_wb_folder_ws',
+      'ON DELETE SET NULL (folder_id)',
       'toast.autovacuum_vacuum_scale_factor = 0.05',
-      'idx_p1b_wb_workspace_id',
-      'idx_p1b_wb_claimable',
-      'idx_p1b_wb_created_at',
-      'DROP INDEX IF EXISTS public.idx_ksp_hashtext_mod20',
-      'DROP INDEX IF EXISTS public.idx_ctp_active_mod20',
-      'DROP INDEX IF EXISTS public.idx_wnp_active_mod20',
-      'DROP INDEX IF EXISTS public.idx_ww_pin_active_mod20'
+      'idx_p1b_wb_workspace_created',
+      'idx_p1b_wb_folder_ws',
+      'idx_p1b_wb_pending',
+      'idx_p1b_wb_claimed_lease',
+      'idx_p1b_wb_created_at'
     ]) {
       assert.ok(text.includes(token), `017 SQL must define ${token}`);
     }
-    assert.equal(/DROP\s+INDEX\s+(?:IF\s+EXISTS\s+)?(?:public\.)?(?:idx_cbp_hashtext_mod20|idx_wctp_active_mod20)/i.test(text), false, '017 must preserve idx_cbp_hashtext_mod20 & idx_wctp_active_mod20');
+    assert.equal(text.includes('idx_p1b_wb_workspace_id'), false, '017 must replace idx_p1b_wb_workspace_id with idx_p1b_wb_workspace_created');
+    assert.equal(text.includes('idx_p1b_wb_claimable'), false, '017 must replace combined idx_p1b_wb_claimable with split pending + claimed_lease indexes');
+    assert.equal(/\bDROP\s+INDEX\b/i.test(text), false, '017 must have 0 transactional DROP INDEX statements (moved to non-blocking CONCURRENTLY hygiene)');
 
     let txEntered = 0;
     const txStmtsPerPass = [];
@@ -114,13 +120,11 @@ describe('256.1 Migration 017 Integrity — LF, 0-BOM, Validator, Parity & Doubl
     const r1 = await applyMigration(mockTxSql, mig017);
     const r2 = await applyMigration(mockTxSql, mig017);
     assert.deepEqual([r1.success, r2.success, txEntered], [true, true, 2]);
-    assert.ok(txStmtsPerPass[0].length >= 9 && txStmtsPerPass[0].length === txStmtsPerPass[1].length);
-    const last4 = txStmtsPerPass[0].slice(-4).join('\n');
-    assert.match(last4, /DROP INDEX IF EXISTS public\.idx_ksp_hashtext_mod20[\s\S]*idx_ww_pin_active_mod20/i, '017 must drop the 4 obsolete mod20 indexes LAST');
+    assert.ok(txStmtsPerPass[0].length >= 8 && txStmtsPerPass[0].length === txStmtsPerPass[1].length);
   });
 });
 
-describe('256.2 L8 Single-SSOT AIMD Pacing & 600s Pidgets Fail-Fast', () => {
+describe('259.2 L8 Single-SSOT AIMD Pacing & 600s Pidgets Fail-Fast', () => {
   it('locks 5 canonical cooldown exports, C=2 default concurrency, 0 allowCooldownProbe, and 600s fail-fast on bare & <600s 429', async () => {
     resetTransport();
     const origWarn = console.warn;
@@ -216,13 +220,13 @@ describe('256.2 L8 Single-SSOT AIMD Pacing & 600s Pidgets Fail-Fast', () => {
   });
 });
 
-describe('256.3 L9 Dynamic Phase-1B Queue, Unconditional Consolidate Cleanup & Class A 24h Retention', () => {
-  it('enforces adaptive batch sizing, advisory-locked lazy seeding, SKIP LOCKED bounds, 429 tail requeue & banned-shard exit', async () => {
+describe('259.3 L9 Dynamic Phase-1B Queue, Unconditional Consolidate Cleanup & Class A 24h Retention', () => {
+  it('enforces adaptive 50..250 batch sizing, non-blocking batch_no=-1 seeding, split-index SKIP LOCKED claiming, 429 tail requeue & banned-shard exit', async () => {
     resetTransport();
     const origWarn = console.warn;
     console.warn = () => {};
     try {
-      // Adaptive batch size bounds
+      // Adaptive 50..250 batch size bounds (smooth cliff-free floor=50 when total >= workers*50, else 1)
       assert.deepEqual(
         [
           resolveAdaptivePhase1BBatchSizeForTest(0, 1),
@@ -230,19 +234,25 @@ describe('256.3 L9 Dynamic Phase-1B Queue, Unconditional Consolidate Cleanup & C
           resolveAdaptivePhase1BBatchSizeForTest(45, 2),
           resolveAdaptivePhase1BBatchSizeForTest(100, 1),
           resolveAdaptivePhase1BBatchSizeForTest(200, 1),
+          resolveAdaptivePhase1BBatchSizeForTest(500, 20),
           resolveAdaptivePhase1BBatchSizeForTest(1000, 20),
           resolveAdaptivePhase1BBatchSizeForTest(6000, 20),
           resolveAdaptivePhase1BBatchSizeForTest(25000, 20),
           resolveAdaptivePhase1BBatchSizeForTest(50000, 1)
         ],
-        [0, 1, 12, 100, 100, 100, 150, 500, 500]
+        [0, 1, 12, 50, 100, 13, 50, 150, 250, 250]
       );
 
-      // Lazy seeding: 1st call locks + discovers + inserts + stamps trends_cache; 2nd call skips with 0 tx
+      // Non-blocking batch_no=-1 seeding: 1st call acquires sentinel + discovers outside tx + commits batches in short tx; 2nd call skips with 0 tx
       let seeded = false;
       let txCount = 0;
-      const seedSql = createMockSql((q) => {
-        if (/AS seeded/i.test(q)) return [{ seeded }];
+      const seedSql = createMockSql((q, vals) => {
+        if (/FROM public\.phase1b_work_batches WHERE run_key = \$1 AND batch_no = -1/i.test(q) && /lease_expired/i.test(q)) {
+          return seeded ? [{ status: 'seeded', lease_expired: false }] : [];
+        }
+        if (/ON CONFLICT \(run_key, batch_no\) DO UPDATE/i.test(q)) return [{ batch_id: 99, lease_token: vals[5] }];
+        if (/batch_no = -1 AND status = 'seeding'[\s\S]*FOR UPDATE/i.test(q)) return [{ batch_id: 99 }];
+        if (/SET status = 'seeded'/i.test(q)) { seeded = true; return []; }
         if (/FROM keyword_serp_positions ksp/i.test(q)) {
           return [
             { pin_id: '953000000002', is_displaced: false, best_rank: 5 },
@@ -250,38 +260,40 @@ describe('256.3 L9 Dynamic Phase-1B Queue, Unconditional Consolidate Cleanup & C
           ];
         }
         if (/FROM campaign_tracked_pins ctp/i.test(q)) return [{ pin_id: '953000000001' }];
-        if (/INSERT INTO public\.phase1b_work_batches/i.test(q)) { seeded = true; return []; }
         return [];
       });
       const origBegin = seedSql.begin.bind(seedSql);
       seedSql.begin = async (...a) => { txCount += 1; return origBegin(...a); };
 
       const s1 = await ensurePhase1BWorkBatchesSeededForTest(seedSql, {
-        runKey: 'daily-pulse:keyword_sweep:all:256:seed', hasManifestKey: true, mode: 'keyword_sweep', workspaceId: 1, workerTotal: 1
+        runKey: 'daily-pulse:keyword_sweep:all:259:seed', hasManifestKey: true, mode: 'keyword_sweep', workspaceId: 1, workerTotal: 1
       });
       const s2 = await ensurePhase1BWorkBatchesSeededForTest(seedSql, {
-        runKey: 'daily-pulse:keyword_sweep:all:256:seed', hasManifestKey: true, mode: 'keyword_sweep', workspaceId: 1, workerTotal: 1
+        runKey: 'daily-pulse:keyword_sweep:all:259:seed', hasManifestKey: true, mode: 'keyword_sweep', workspaceId: 1, workerTotal: 1
       });
       assert.deepEqual([s1.seeded, s1.pinCount, s1.batchCount, s2.seeded, s2.alreadySeeded, txCount], [true, 3, 2, false, true, 1]);
-      assert.ok(seedSql.calls.some((c) => /pg_advisory_xact_lock\(hashtext\('pae:p1b_seed'\)/i.test(c.sql)));
-      const insCall = seedSql.calls.find((c) => /INSERT INTO public\.phase1b_work_batches/i.test(c.sql));
+      assert.equal(seedSql.calls.some((c) => /pg_advisory_xact_lock/i.test(c.sql)), false, 'Non-blocking batch_no=-1 seeding must NEVER use pg_advisory_xact_lock');
+      const serpCall = seedSql.calls.find((c) => /FROM keyword_serp_positions ksp/i.test(c.sql));
+      assert.equal(serpCall.inTx, false, '6-pool discovery must execute OUTSIDE runInTx');
+      const insCall = seedSql.calls.find((c) => /INSERT INTO public\.phase1b_work_batches[\s\S]*jsonb_to_recordset/i.test(c.sql));
       assert.deepEqual(unwrapJson(insCall.values[4]), [
         { batch_no: 0, priority_tier: 1, pin_ids: ['953000000001', '953000000002'] },
         { batch_no: 1, priority_tier: 3, pin_ids: ['953000000003'] }
       ]);
-      assert.ok(seedSql.calls.some((c) => /INSERT INTO trends_cache/i.test(c.sql) && unwrapJson(c.values[2])?.phase1b_seeded === true));
+      const tcCall = seedSql.calls.find((c) => /INSERT INTO trends_cache/i.test(c.sql));
+      assert.ok(tcCall && !('phase1b_seeded' in unwrapJson(tcCall.values[2])) && unwrapJson(tcCall.values[2]).phase1b_pin_count === 3);
 
-      // Claim / complete / requeue / fail SQL contract verification
+      // Split-index claim / complete / requeue / fail SQL contract verification
       const opSql = createMockSql((q) => (/RETURNING/i.test(q) ? [{ batch_id: 9 }] : []));
-      await claimNextPhase1BWorkBatchForTest(opSql, { runKey: 'rk-256', claimedBy: 'w1/2', leaseToken: 'tok-9', leaseSeconds: 300 });
-      assert.match(opSql.calls[0].sql, /wb\.status IN \('pending', 'claimed'\)[\s\S]*wb\.attempt_count < \$2[\s\S]*wb\.requeue_count < \$3[\s\S]*ORDER BY wb\.priority_tier ASC, wb\.batch_no ASC[\s\S]*FOR UPDATE OF wb SKIP LOCKED/i);
-      assert.deepEqual([opSql.calls[0].values[1], opSql.calls[0].values[2]], [3, 10]);
+      await claimNextPhase1BWorkBatchForTest(opSql, { runKey: 'rk-259', claimedBy: 'w1/2', leaseToken: 'tok-9', leaseSeconds: 300 });
+      assert.match(opSql.calls[0].sql, /wb\.status = 'pending' AND wb\.batch_no >= 0 AND wb\.available_at <= NOW\(\)[\s\S]*wb\.attempt_count < 3 AND wb\.requeue_count < 10[\s\S]*ORDER BY wb\.priority_tier ASC, wb\.batch_no ASC[\s\S]*FOR UPDATE OF wb SKIP LOCKED/i);
 
       assert.equal(await completePhase1BWorkBatchForTest(opSql, { batchId: 9, leaseToken: 'tok-9' }), true);
-      assert.equal(await requeuePhase1BWorkBatchForTest(opSql, { batchId: 9, leaseToken: 'tok-9', remainingPinIds: ['953000000002'], lastError: 'pidgets_circuit_open' }), true);
-      assert.match(opSql.calls[2].sql, /requeue_count = requeue_count \+ 1[\s\S]*attempt_count = GREATEST\(0, attempt_count - 1\)/i);
-      assert.equal(await failPhase1BWorkBatchForTest(opSql, { batchId: 9, leaseToken: 'tok-9', lastError: 'max_requeues_exceeded' }), true);
-      assert.match(opSql.calls[3].sql, /SET status = 'failed', requeue_count = requeue_count \+ 1/i);
+      assert.equal(await requeuePhase1BWorkBatchForTest(opSql, { batchId: 9, leaseToken: 'tok-9', remainingPinIds: ['953000000002'], lastError: 'pidgets_circuit_open', backoffMs: 500 }), true);
+      assert.match(opSql.calls[2].sql, /requeue_count = requeue_count \+ 1[\s\S]*attempt_count = GREATEST\(0, attempt_count - 1\)[\s\S]*available_at = NOW\(\) \+/i);
+      assert.equal(await failPhase1BWorkBatchForTest(opSql, { batchId: 9, leaseToken: 'tok-9', remainingPinIds: ['953000000002'], lastError: 'max_requeues_exceeded' }), true);
+      assert.match(opSql.calls[3].sql, /SET pin_ids = \$1::text\[\], status = 'failed', claimed_by = NULL/i);
+      assert.equal(/requeue_count = requeue_count \+ 1/i.test(opSql.calls[3].sql), false, 'Terminal fail must not falsely increment requeue_count');
 
       // End-to-end worker: batch #0 hits 429 -> requeues remaining tail & exits loop immediately without claiming batch #1
       const pinA = makeCompletePin('954000000001');
@@ -289,27 +301,30 @@ describe('256.3 L9 Dynamic Phase-1B Queue, Unconditional Consolidate Cleanup & C
       const pinC = makeCompletePin('954000000003');
       const pinById = new Map([[pinA.pin_id, pinA], [pinB.pin_id, pinB], [pinC.pin_id, pinC]]);
       const queue = [
-        { batch_id: 101, run_key: 'daily-pulse:test:256:q', batch_no: 0, priority_tier: 1, pin_ids: [pinA.pin_id, pinB.pin_id], requeue_count: 0 },
-        { batch_id: 102, run_key: 'daily-pulse:test:256:q', batch_no: 1, priority_tier: 2, pin_ids: [pinC.pin_id], requeue_count: 0 }
+        { batch_id: 101, run_key: 'daily-pulse:test:259:q', batch_no: 0, priority_tier: 1, pin_ids: [pinA.pin_id, pinB.pin_id], requeue_count: 0 },
+        { batch_id: 102, run_key: 'daily-pulse:test:259:q', batch_no: 1, priority_tier: 2, pin_ids: [pinC.pin_id], requeue_count: 0 }
       ];
       const requeued = [];
       const failed = [];
       const workerSql = createMockSql((q, vals) => {
-        if (/AS seeded/i.test(q)) return [{ seeded: true }];
+        if (/FROM public\.phase1b_work_batches WHERE run_key = \$1 AND batch_no = -1/i.test(q) && /lease_expired/i.test(q)) {
+          return [{ status: 'seeded', lease_expired: false }];
+        }
         if (/FOR UPDATE OF wb SKIP LOCKED/i.test(q)) {
           const next = queue.shift();
-          return next ? [{ ...next, lease_token: vals[4], attempt_count: 1 }] : [];
+          return next ? [{ ...next, lease_token: vals[2], attempt_count: 1 }] : [];
         }
         if (/FROM universal_master_pins ump/i.test(q) && /WHERE ump\.pin_id = ANY/i.test(q)) {
           return (vals.find(Array.isArray) || []).map((id) => pinById.get(id)).filter(Boolean);
         }
         if (/SET pin_ids =/i.test(q) && /status = 'pending'/i.test(q)) {
-          requeued.push({ pinIds: vals[0], lastError: vals[1], batchId: vals[2] });
-          return [{ batch_id: vals[2] }];
+          requeued.push({ pinIds: vals[0], backoffMs: vals[1], lastError: vals[2], batchId: vals[3] });
+          return [{ batch_id: vals[3] }];
         }
-        if (/SET status = 'failed'/i.test(q)) {
-          failed.push({ lastError: vals[0], batchId: vals[1] });
-          return [{ batch_id: vals[1] }];
+        if (/status = 'failed'/i.test(q)) {
+          const hasPins = /SET pin_ids =/i.test(q);
+          failed.push({ lastError: hasPins ? vals[1] : vals[0], batchId: hasPins ? vals[2] : vals[1] });
+          return [{ batch_id: hasPins ? vals[2] : vals[1] }];
         }
         return [];
       });
@@ -318,13 +333,13 @@ describe('256.3 L9 Dynamic Phase-1B Queue, Unconditional Consolidate Cleanup & C
         async () => new Response('Too Many Requests', { status: 429, headers: { 'retry-after': '600' } }),
         () => runPhase1BDynamicQueueWorker({
           sql: workerSql, mode: 'keyword_sweep',
-          cfg: { manifestKey: 'daily-pulse:test:256:q', workerIndex: 0, workerTotal: 4 },
+          cfg: { manifestKey: 'daily-pulse:test:259:q', workerIndex: 0, workerTotal: 4 },
           context: { is_global_fleet: true, id: null, workspace_id: 1 },
           workspaceId: 1, retryConfig: { emptyAnnotationRetryEnabled: false, emptyAnnotationRetryDays: 7 }
         })
       );
       assert.deepEqual([workerOut.batchesClaimed, workerOut.transientDeferredCount, queue.length, requeued.length], [1, 2, 1, 1]);
-      assert.deepEqual(requeued[0], { pinIds: [pinA.pin_id, pinB.pin_id], lastError: 'pidgets_circuit_open', batchId: 101 });
+      assert.deepEqual(requeued[0], { pinIds: [pinA.pin_id, pinB.pin_id], backoffMs: 0, lastError: 'pidgets_circuit_open', batchId: 101 });
       assert.equal(workerSql.calls.some((c) => /DELETE FROM public\.phase1b_work_batches/i.test(c.sql)), false, 'Manifest worker must defer cleanup to consolidate');
 
       // requeue_count === 9 (reaches cap 10) transitions to terminal failed instead of requeue, and ad-hoc single worker cleans up in finally
@@ -393,10 +408,10 @@ describe('256.3 L9 Dynamic Phase-1B Queue, Unconditional Consolidate Cleanup & C
       const retSql = createMockSql(() => [{ cnt: 4 }]);
       await deleteStalePhase1BWorkBatchesBatch(retSql, { workspaceId: null, ttlHours: 24, lim: 500, dryRun: true });
       await deleteStalePhase1BWorkBatchesBatch(retSql, { workspaceId: 2, ttlHours: 24, lim: 500, dryRun: false });
-      assert.match(retSql.calls[0].sql, /SELECT COUNT\(\*\)::int AS cnt FROM public\.phase1b_work_batches wb WHERE wb\.created_at < NOW\(\) - \(\$1::int \* INTERVAL '1 hour'\)/i);
+      assert.match(retSql.calls[0].sql, /SELECT COUNT\(\*\)::int AS cnt[\s\S]*FROM public\.phase1b_work_batches wb[\s\S]*WHERE wb\.created_at < NOW\(\) - \(\$1::int \* INTERVAL '1 hour'\)/i);
       assert.equal(retSql.calls[0].values[0], 24);
-      assert.match(retSql.calls[1].sql, /AND wb\.workspace_id = \$2[\s\S]*ORDER BY wb\.created_at ASC LIMIT \$3[\s\S]*DELETE FROM public\.phase1b_work_batches target USING doomed d/i);
-      assert.deepEqual(retSql.calls[1].values, [24, 2, 500]);
+      assert.match(retSql.calls[1].sql, /WHERE wb\.workspace_id = \$1[\s\S]*ORDER BY wb\.created_at ASC[\s\S]*LIMIT \$3[\s\S]*FOR UPDATE OF wb SKIP LOCKED[\s\S]*DELETE FROM public\.phase1b_work_batches target[\s\S]*USING doomed d[\s\S]*AND target\.workspace_id = \$4[\s\S]*AND target\.created_at < NOW\(\) - \(\$5::int \* INTERVAL '1 hour'\)/i);
+      assert.deepEqual(retSql.calls[1].values, [2, 24, 500, 2, 24]);
 
       for (const badWid of [0, -2, 'abc']) {
         assert.throws(() => deleteStalePhase1BWorkBatchesBatch(retSql, { workspaceId: badWid }), (e) => e?.status === 400 && e?.code === 'BAD_REQUEST');
@@ -414,7 +429,7 @@ describe('256.3 L9 Dynamic Phase-1B Queue, Unconditional Consolidate Cleanup & C
   });
 });
 
-describe('256.4 L10 Creator Profile Metrics Shard Sizing (CREATOR_METRICS_PER_SHARD = 200)', () => {
+describe('259.4 L10 Creator Profile Metrics Shard Sizing (CREATOR_METRICS_PER_SHARD = 200)', () => {
   it('saturates all 20/20 shards at >= 4,000 creators (incl. 5,757) while preserving fanout 6/6 cap', () => {
     assert.equal(MAX_CREATOR_METRICS_SHARDS, 20);
     assert.deepEqual(
