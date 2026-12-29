@@ -63,9 +63,10 @@ export async function runPg16SchemaAndCryptoTests(sql) {
       ['014', 'schema_clean_slate_mirror'],
       ['015', 'adaptive_cookie_pool_and_lease_index'],
       ['016', 'pg16_jsonb_compaction_and_safe_indexes'],
-      ['017', 'phase1b_work_batches']
+      ['017', 'phase1b_work_batches'],
+      ['018', 'dead_strikes_hot_indexes_and_schema_hygiene']
     ],
-    'Expected strictly 17 canonical migrations (001..017)'
+    'Expected strictly 18 canonical migrations (001..018)'
   );
   assert.deepEqual(
     inventory.fn_names || [],
@@ -90,7 +91,8 @@ export async function runPg16SchemaAndCryptoTests(sql) {
       to_regclass('public.newborn_rookie_accounts') AS nb_rookie_tbl,
       to_regclass('public.keyword_guided_capsules') AS kw_caps_tbl,
       to_regclass('public.seed_guided_search_capsules') AS seed_caps_tbl,
-      to_regclass('public.pin_visual_search_cache') AS visual_cache_tbl;
+      to_regclass('public.pin_visual_search_cache') AS visual_cache_tbl,
+      to_regclass('public.competitor_seed_pins') AS comp_seed_pins_tbl;
   `;
   assert.equal(dropped.mv_pulse, null, 'mv_pulse_24h_summary must not exist in clean schema');
   assert.equal(dropped.nb_snaps, null, 'newborn_candidate_snapshots must not exist in clean schema');
@@ -103,6 +105,7 @@ export async function runPg16SchemaAndCryptoTests(sql) {
   assert.equal(dropped.kw_caps_tbl, null, 'keyword_guided_capsules must not exist in clean schema');
   assert.equal(dropped.seed_caps_tbl, null, 'seed_guided_search_capsules must not exist in clean schema');
   assert.equal(dropped.visual_cache_tbl, null, 'pin_visual_search_cache must be dropped in 006');
+  assert.equal(dropped.comp_seed_pins_tbl, null, 'competitor_seed_pins must be dropped in 018');
 
   const [created] = await sql`
     SELECT
@@ -300,7 +303,6 @@ export async function runPg16SchemaAndCryptoTests(sql) {
       watchlist_daily_metrics_enabled,
       watchlist_full_sweep_enabled,
       watchlist_sweep_interval_days,
-      watchlist_pins_auto_related_enabled,
       retention_enabled,
       retention_days,
       pin_graph_rules
@@ -317,14 +319,16 @@ export async function runPg16SchemaAndCryptoTests(sql) {
   assert.equal(ws1Settings?.watchlist_daily_metrics_enabled, true);
   assert.equal(ws1Settings?.watchlist_full_sweep_enabled, true);
   assert.equal(Number(ws1Settings?.watchlist_sweep_interval_days), 7);
-  assert.equal(ws1Settings?.watchlist_pins_auto_related_enabled, false);
   assert.equal(ws1Settings?.retention_enabled, false);
   assert.equal(Number(ws1Settings?.retention_days), 95);
-  assert.equal(ws1Settings?.pin_graph_rules?.match_mode, 'all');
-  assert.equal(Number(ws1Settings?.pin_graph_rules?.min_repins), 1500);
-  assert.equal(Number(ws1Settings?.pin_graph_rules?.seed_dedup_days), 14);
+  assert.equal(Number(ws1Settings?.pin_graph_rules?.min_saves), 100);
+  assert.equal(Number(ws1Settings?.pin_graph_rules?.min_repins), 0);
+  assert.equal(Number(ws1Settings?.pin_graph_rules?.max_pin_age_days), 0);
   assert.equal(ws1Settings?.pin_graph_rules?.engine_mode, 'seo_pure');
-  assert.equal('auto_trigger_enabled' in (ws1Settings?.pin_graph_rules || {}), false);
+  assert.equal(ws1Settings?.pin_graph_rules?.linkless_only, false);
+  for (const retiredKey of ['match_mode', 'max_pages', 'seed_dedup_days', 'auto_trigger_enabled']) {
+    assert.equal(retiredKey in (ws1Settings?.pin_graph_rules || {}), false, `ws1 pin_graph_rules must omit retired key ${retiredKey}`);
+  }
 
   // 004 autovacuum_vacuum_scale_factor = 0.02 & analyze = 0.01 on universal_master_pins & pins_daily_metrics
   const avRows = await sql`

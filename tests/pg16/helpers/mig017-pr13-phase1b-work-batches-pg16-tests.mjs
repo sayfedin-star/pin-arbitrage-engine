@@ -61,13 +61,14 @@ async function assertPgErrorInSavepoint(tx, spName, expectedCode, expectedConstr
 }
 
 async function proveMig017ReplayAndCatalog(sql) {
-  assert.equal(CANONICAL_V6_MIGRATIONS.length, 17, 'Expected strictly 17 canonical migrations (001..017)');
+  const totalMigs = CANONICAL_V6_MIGRATIONS.length;
+  assert.ok(totalMigs >= 18, `Expected at least 18 canonical migrations (001..018+), got ${totalMigs}`);
   assert.deepEqual(CANONICAL_V6_MIGRATIONS[16], { version: '017', name: 'phase1b_work_batches' });
 
   const force1 = await runMigrations({ sqlClient: sql, force: true });
   const force2 = await runMigrations({ sqlClient: sql, force: true });
   const passNoop = await runMigrations({ sqlClient: sql });
-  assert.deepEqual([force1.applied, force2.applied, passNoop.applied, passNoop.skipped], [17, 17, 0, 17]);
+  assert.deepEqual([force1.applied, force2.applied, passNoop.applied, passNoop.skipped], [totalMigs, totalMigs, 0, totalMigs]);
 
   const [inv] = await sql`
     SELECT
@@ -99,7 +100,7 @@ async function proveMig017ReplayAndCatalog(sql) {
   `;
   assert.deepEqual(
     [inv.tables, inv.matviews, inv.user_views, inv.funcs, inv.triggers, inv.migrations],
-    [EXPECTED_V6_BASE_TABLE_COUNT, 0, 0, 4, 4, 17]
+    [EXPECTED_V6_BASE_TABLE_COUNT, 0, 0, 4, 4, totalMigs]
   );
   assert.deepEqual([inv.drop_ksp, inv.drop_ctp, inv.drop_wnp, inv.drop_ww, inv.old_idx_ws, inv.old_idx_claimable], [null, null, null, null, null, null]);
   assert.ok(inv.keep_cbp && inv.keep_wctp && inv.tbl_wb && inv.idx_ws_created && inv.idx_folder_ws && inv.idx_pending && inv.idx_claimed_lease && inv.idx_created);
