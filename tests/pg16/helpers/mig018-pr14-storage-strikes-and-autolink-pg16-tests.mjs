@@ -207,13 +207,13 @@ async function proveMig018HotIndexesAndAutolinkExplain(sql) {
     const kwInserted = await sql`INSERT INTO public.tracked_keywords (keyword, canonical_keyword) SELECT ${`mig018 exp kw ${sfx} `} || g, ${`mig018-exp-kw-${sfx}-`} || g FROM generate_series(1, 100) g RETURNING id;`;
     for (const r of kwInserted) kwIds.push(Number(r.id));
 
-    await sql`INSERT INTO public.workspace_keywords (workspace_id, keyword_id, is_active, top_pin_id) SELECT ${wsTarget}, kw, TRUE, p FROM UNNEST(${kwIds}::int[], ${noisePins.slice(0, 100)}::text[]) AS t(kw, p);`;
-    await sql`INSERT INTO public.workspace_keywords (workspace_id, keyword_id, is_active, top_pin_id) SELECT ${wsOther1}, kw, TRUE, CASE WHEN ord = 1 THEN ${pins[0]} ELSE p END FROM UNNEST(${kwIds}::int[], ${noisePins.slice(100, 200)}::text[]) WITH ORDINALITY AS t(kw, p, ord);`;
-    await sql`INSERT INTO public.workspace_keywords (workspace_id, keyword_id, is_active, top_pin_id) SELECT ${wsOther2}, kw, TRUE, p FROM UNNEST(${kwIds}::int[], ${noisePins.slice(200, 300)}::text[]) AS t(kw, p);`;
+    await sql`INSERT INTO public.workspace_keywords (workspace_id, keyword_id, is_active, top_pin_id, top_pin_title, top_pin_image) SELECT ${wsTarget}, kw, TRUE, p, REPEAT('x', 240), 'https://i.pinimg.com/736x/18/' || REPEAT('a', 180) FROM UNNEST(${kwIds}::int[], ${noisePins.slice(0, 100)}::text[]) AS t(kw, p);`;
+    await sql`INSERT INTO public.workspace_keywords (workspace_id, keyword_id, is_active, top_pin_id, top_pin_title, top_pin_image) SELECT ${wsOther1}, kw, TRUE, CASE WHEN ord = 1 THEN ${pins[0]} ELSE p END, REPEAT('x', 240), 'https://i.pinimg.com/736x/18/' || REPEAT('a', 180) FROM UNNEST(${kwIds}::int[], ${noisePins.slice(100, 200)}::text[]) WITH ORDINALITY AS t(kw, p, ord);`;
+    await sql`INSERT INTO public.workspace_keywords (workspace_id, keyword_id, is_active, top_pin_id, top_pin_title, top_pin_image) SELECT ${wsOther2}, kw, TRUE, p, REPEAT('x', 240), 'https://i.pinimg.com/736x/18/' || REPEAT('a', 180) FROM UNNEST(${kwIds}::int[], ${noisePins.slice(200, 300)}::text[]) AS t(kw, p);`;
     await sql`INSERT INTO public.keyword_folder_items (folder_id, workspace_id, keyword_id, is_active) SELECT ${fTarget.id}, ${wsTarget}, UNNEST(${kwIds.slice(0, 5)}::int[]), TRUE;`;
 
     const creatorRows = await sql`INSERT INTO public.competitor_profiles (username, display_name, monthly_reach, profile_views, profile_status, last_synced_at) SELECT u, 'Creator ' || u, 25000, 40000, 'active', NOW() FROM UNNEST(${creators}::text[]) AS u RETURNING id, username;`;
-    const padPayload = { classification: 'dead_shell', pad: 'x'.repeat(240) };
+    const padPayload = { classification: 'dead_shell', pad: 'x'.repeat(350) };
     await sql`
       INSERT INTO public.trends_cache (cache_kind, country, filter_key, payload, expires_at, updated_at)
       SELECT 'pinterest_trends', 'US', ${`mig018e_pt_${sfx}_`} || g, ${jsonbParam(sql, padPayload)}, NOW() + INTERVAL '30 days', NOW() FROM generate_series(1, 450) g
@@ -229,9 +229,9 @@ async function proveMig018HotIndexesAndAutolinkExplain(sql) {
       await sql`INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, guest_rank_position, is_displaced) SELECT ${sibWs}, kw, p, ord::int, ord::int, FALSE FROM UNNEST(${kwIds.slice(0, 15)}::int[]) AS kw CROSS JOIN UNNEST(${noisePins.slice(0, 25)}::text[]) WITH ORDINALITY AS u(p, ord);`;
     }
     for (const [wsIdx, w] of [wsTarget, wsOther1, wsOther2].entries()) {
-      await sql`INSERT INTO public.keyword_serp_daily_history (workspace_id, keyword_id, recorded_date, entity_key, pin_id, auth_rank) SELECT ${w}, kw, CURRENT_DATE, CASE WHEN ${wsIdx} = 1 AND ord = 1 THEN ${pins[0]} ELSE p END, CASE WHEN ${wsIdx} = 1 AND ord = 1 THEN ${pins[0]} ELSE p END, 1 FROM UNNEST(${kwIds}::int[], ${noisePins.slice(wsIdx * 100, wsIdx * 100 + 100)}::text[]) WITH ORDINALITY AS t(kw, p, ord);`;
+      await sql`INSERT INTO public.keyword_serp_daily_history (workspace_id, keyword_id, recorded_date, entity_key, pin_id, auth_rank) SELECT ${w}, kw, (CURRENT_DATE - d)::date, CASE WHEN ${wsIdx} = 1 AND ord = 1 AND d = 0 THEN ${pins[0]} ELSE p END, CASE WHEN ${wsIdx} = 1 AND ord = 1 AND d = 0 THEN ${pins[0]} ELSE p END, 1 FROM UNNEST(${kwIds}::int[], ${noisePins.slice(wsIdx * 100, wsIdx * 100 + 100)}::text[]) WITH ORDINALITY AS t(kw, p, ord) CROSS JOIN generate_series(0, 3) AS d;`;
       const [nr] = await sql`INSERT INTO public.newborn_runs (workspace_id, run_type, status, shards_total, shards_completed) VALUES (${w}, 'discovery', 'completed', 1, 1) RETURNING id;`;
-      await sql`INSERT INTO public.newborn_run_candidates (run_id, workspace_id, pin_id) SELECT ${nr.id}, ${w}, CASE WHEN ${wsIdx} = 1 AND ord = 1 THEN ${pins[0]} ELSE p END FROM UNNEST(${noisePins.slice(wsIdx * 120, wsIdx * 120 + 120)}::text[]) WITH ORDINALITY AS t(p, ord);`;
+      await sql`INSERT INTO public.newborn_run_candidates (run_id, workspace_id, pin_id, seed_query) SELECT ${nr.id}, ${w}, CASE WHEN ${wsIdx} = 1 AND g = 1 THEN ${pins[0]} ELSE '99187' || ${wsIdx}::text || lpad(g::text, 10, '0') END, REPEAT('x', 240) FROM generate_series(1, 600) AS g;`;
     }
 
     await sql`VACUUM ANALYZE public.pins_daily_metrics, public.keyword_serp_positions, public.universal_master_pins, public.keyword_folder_items, public.competitor_profiles, public.trends_cache, public.keyword_serp_daily_history, public.newborn_run_candidates, public.workspace_keywords;`;
