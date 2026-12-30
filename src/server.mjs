@@ -249,6 +249,15 @@ export async function startServer(
   host = undefined,
   customEnv = {}
 ) {
+  if (
+    typeof process !== 'undefined' &&
+    process.env.PAE_VPS_RUNTIME === undefined &&
+    process.env.NODE_ENV !== 'test' &&
+    customEnv?.NODE_ENV !== 'test' &&
+    !process.env.GITHUB_ACTIONS
+  ) {
+    process.env.PAE_VPS_RUNTIME = '1';
+  }
   const effectiveHost = resolveDefaultListenHost(host, customEnv);
   const resolvedDsn = customEnv.DATABASE_URL || (typeof process !== 'undefined' ? process.env?.DATABASE_URL : '') || '';
   const resolvedNodeEnv = customEnv.NODE_ENV || process.env.NODE_ENV || '';

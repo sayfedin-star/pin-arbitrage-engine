@@ -3,7 +3,7 @@
  *
  * Persists overnight orchestrator state in `public.trends_cache` (`cache_kind = 'overnight_state'`,
  * `country = 'US'`) via typed `jsonbParam(sql, payload)` without adding SQL migrations or tables:
- *   - `active_stage`: 10m stage heartbeat (`OVERNIGHT_HEARTBEAT_TTL_MS`, clamped `[60s, 900s]`).
+ *   - `active_stage`: 15m stage heartbeat (`OVERNIGHT_HEARTBEAT_TTL_MS`, clamped `[60s, 900s]`).
  *   - `run_guard:<YYYY-MM-DD>`: atomic same-UTC-day automated run guard (48h TTL).
  *   - `digest:<YYYY-MM-DD>`: persistent Stage 8 daily audit row for automated runs (35-day TTL).
  *   - `digest_manual:<YYYY-MM-DD>:<runIdOrTs>`: isolated manual digest audit row (35-day TTL).
@@ -18,8 +18,8 @@ import {
 } from './overnight-run-guard.mjs';
 
 export { OVERNIGHT_STATE_CACHE_KIND, claimOvernightDailyRunGuard, markOvernightDailyRunCompleted };
-export const OVERNIGHT_HEARTBEAT_TTL_MS = 600_000;
-export const MAX_SCOPED_MANUAL_SHARDS_DURING_OVERNIGHT = 4;
+export const OVERNIGHT_HEARTBEAT_TTL_MS = 900_000;
+export const MAX_SCOPED_MANUAL_SHARDS_DURING_OVERNIGHT = 2;
 
 export const OVERNIGHT_STAGE_WORKFLOWS = Object.freeze({
   daily_pulse: 'keyword-intelligence-velocity.yml',

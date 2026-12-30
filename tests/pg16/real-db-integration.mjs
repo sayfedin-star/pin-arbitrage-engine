@@ -89,6 +89,7 @@ import { runConsolidateModesPg16Tests } from './helpers/consolidate-modes-pg16-t
 import { runL11StrikesAndAutolinkPg16Tests } from './helpers/l11-strikes-autolink-pg16-tests.mjs';
 import { runPr16bStage8DigestAndGuardPg16Tests } from './helpers/pr16b-stage8-digest-and-guard-pg16-tests.mjs';
 import { runPr16aParetoSplitLegAndPhase1bPg16Tests } from './helpers/pr16a-pareto-split-leg-and-phase1b-pg16-tests.mjs';
+import { runPr16cAutolinkPulseAndDomainSsotPg16Tests } from './helpers/pr16c-autolink-pulse-and-domain-ssot-pg16-tests.mjs';
 
 const DATABASE_URL = String(process.env.DATABASE_URL || '').trim();
 const REQUIRE_PG16 = process.env.PAE_REQUIRE_PG16 === '1';
@@ -390,5 +391,9 @@ describe('PG16 Real-Database Integration (001..014 Canonical Schema & Behavioral
 
   it('proves PR-16A single-cookie Pareto pool separation, Split-Leg guest_fallback -> auth_only recovery preservation, Stage 8 0-degraded parity, atomic Phase-1B prior-run cleanup & SARGable EXPLAIN locks on real PG16', async () => {
     await runPr16aParetoSplitLegAndPhase1bPg16Tests(sql);
+  });
+
+  it('proves PR-16C autolink 4-col EXCEPT ALL parity + already-linked 0-UMP short-circuit, 0-SubPlan Pulse winning_creator_attr, 6-day taxonomy ctid preservation, harvest_manifest_sig Contract #5 & Stage 5 domain SSOT parity on real PG16', async () => {
+    await runPr16cAutolinkPulseAndDomainSsotPg16Tests(sql);
   });
 });

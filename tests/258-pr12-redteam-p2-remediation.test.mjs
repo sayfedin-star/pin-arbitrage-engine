@@ -19,7 +19,7 @@ import { OVERNIGHT_STATE_CACHE_KIND, writeOvernightStageHeartbeat } from '../src
 import { encryptSecret, buildWorkspaceCookieAad } from '../src/lib/secret-crypto.mjs';
 import { refreshNewbornLaunchpadFeed } from '../src/modules/newborn/launchpad.mjs';
 import { executeDualSerpPasses } from '../src/modules/keywords/serp-crawler-dual.mjs';
-import { defaultLivePinterestCookieProbe } from '../src/routes/workspaces-cookie-probe.mjs';
+import { defaultLivePinterestCookieProbe } from '../src/modules/workspaces/cookie-probe.mjs';
 import { reconcileCookieAimdSnapshot } from '../src/modules/workspaces/cookie-state-machine.mjs';
 import { NewbornCookieRouter } from '../src/modules/newborn/cookie-router.mjs';
 import { executeNewbornHarvestPipeline } from '../src/modules/newborn/harvester-pipeline.mjs';

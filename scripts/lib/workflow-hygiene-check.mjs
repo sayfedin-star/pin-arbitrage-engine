@@ -1,11 +1,12 @@
 /**
  * scripts/lib/workflow-hygiene-check.mjs
  *
- * Automated CI / Static Hygiene Lock (`<= 418 NL`, split alongside `workflow-hygiene-rules.mjs`):
- *   - Enforces 9 GitHub workflows (incl. 24/7-VPS-native `overnight-orchestrator.yml`), Node 24
- *     `setup-db-bridge`, 26 DB-connected jobs, 0 `secrets: inherit`, static concurrency slugs,
- *     0 worker cron schedules, PG_POOL_MAX tiers (`1` matrix / `2` single / `4` maintenance),
- *     0 hardcoded machine IDs, 0 secret leaks, and multi-line YAML anti-bypass checks.
+ * Automated CI / Static Hygiene Lock (`~350 NL`, split alongside `workflow-hygiene-rules.mjs`
+ * & `workflow-hygiene-contracts.mjs`):
+ *   - Enforces 10 GitHub workflows (incl. 24/7-VPS-native `overnight-orchestrator.yml` & 1-runner
+ *     `cookie-probe.yml`), Node 24 `setup-db-bridge`, 27 DB-connected jobs, 0 `secrets: inherit`,
+ *     static concurrency slugs, 0 worker/probe cron schedules, PG_POOL_MAX tiers, 0 hardcoded
+ *     machine IDs, 0 secret leaks, and multi-line YAML anti-bypass checks.
  */
 
 import fs from 'node:fs';
@@ -14,7 +15,7 @@ import {
   EXPECTED_WORKFLOWS, WORKER_WORKFLOWS, ALLOWED_COOKIE_SECRET_JOBS, STAGE0_TIMEOUT_JOBS, STAGE1_SHARD_JOBS,
   DB_COOLDOWN_30M_JOBS, HARDCODED_MACHINE_ID_RE, COOKIE_SECRET_REF_RE, SSH_PRIVATE_KEY_REF_RE,
   CANONICAL_APP_URL_INLINE_RE, CANONICAL_APP_URL_EXPR_RE, API_SECRET_EXPR_RE, DB_URL_EXPR_RE,
-  SHARD_INDEX_EXPR_RE, SETUP_BRIDGE_ACTION_RE, SETUP_PAE_NODE_ACTION_RE, NOTIFY_FANOUT_ACTION_RE,
+  SHARD_INDEX_EXPR_RE, SETUP_BRIDGE_ACTION_RE, NOTIFY_FANOUT_ACTION_RE,
   LEGACY_SETUP_ACTION_RE, BUN_LOCK_REF_RE, MANUAL_PID_CLEANUP_RE, INLINE_CLOUDFLARED_INSTALL_RE,
   SECRETS_INHERIT_RE, GITHUB_WORKFLOW_EXPR_RE, isReusableCallerJob, splitWorkflowJobs, splitJobSteps,
   normalizeStepLines, scanYamlSectionEntries, hasYamlKeyInSection, collectMultilineKeyEntries,
@@ -22,15 +23,18 @@ import {
   checkSetupPaeNodeActionHygiene, checkNotifyFanoutActionHygiene
 } from './workflow-hygiene-rules.mjs';
 import { checkCiWorkflow, checkCiSecurityGates, checkOvernightOrchestratorWorkflow } from './workflow-hygiene-ci.mjs';
-import { checkActionManifestSecurity, checkWorkflowSecurityHardening, checkInstaboxHardcodedMachineId } from './workflow-hygiene-security.mjs';
+import {
+  checkActionManifestSecurity, checkMaskInputsActionHygiene,
+  checkWorkflowSecurityHardening, checkInstaboxHardcodedMachineId
+} from './workflow-hygiene-security.mjs';
 import { checkStageFailClosedGatesAndFanoutSplit } from './workflow-hygiene-gates.mjs';
+import { checkPerWorkflowContracts } from './workflow-hygiene-contracts.mjs';
 
 const MULTILINE_POLICY_KEYS = new Set(['DB_HOSTNAME', 'APP_PUBLIC_URL', 'app-public-url']);
 const IF_KEY_SET = new Set(['if']);
 const CACHE_PATH_KEY_SET = new Set(['path']);
 const SECRETS_KEY_SET = new Set(['secrets']);
 const WORKER_WORKFLOW_SET = new Set(WORKER_WORKFLOWS);
-const SLIM_NOTIFY_CACHE_SCOPES = Object.freeze({ 'domain-intelligence.yml': ['domains', 'pins', 'folders', 'pulse'] });
 
 function checkSetupBridgeSteps(fileName, jobId, steps, hasParentDbUrl, errors, stats, { requireShardIndex = false } = {}) {
   let setupCount = 0;
@@ -214,89 +218,7 @@ function checkSingleWorkflow(fileName, yamlText, errors, stats, { strictHardenin
   if (WORKER_WORKFLOW_SET.has(fileName) && hasScheduleTrigger(text)) {
     errors.push(`${fileName}: worker workflow must have 0 schedule triggers (scheduled exclusively via overnight-orchestrator.yml).`);
   }
-  if (fileName === 'keyword-intelligence-velocity.yml') {
-    const consJob = (jobs.get('consolidate') || []).join('\n');
-    const p1aJob = (jobs.get('phase1a-serp') || []).join('\n');
-    const p1bJob = (jobs.get('phase1b-velocity') || []).join('\n');
-    if (consJob.includes('/api/newborn/scheduled-rehunt/trigger')) errors.push('keyword-intelligence-velocity.yml [job:consolidate]: retired Step 8 Newborn trigger must be removed (handled by overnight-orchestrator Stage 7).');
-    if (!/needs\.dispatch\.outputs\.task_count != '0' \|\| inputs\.intake_batch_id != ''/.test(consJob)) {
-      errors.push('keyword-intelligence-velocity.yml [job:consolidate]: must run Step 6 fan-out when inputs.intake_batch_id != "" even if task_count == 0.');
-    }
-    if (strictHardening) {
-      const p1aTm = Number(p1aJob.match(/^\s*timeout-minutes:\s*(\d+)\s*(?:#.*)?$/m)?.[1] || 0);
-      const p1bTm = Number(p1bJob.match(/^\s*timeout-minutes:\s*(\d+)\s*(?:#.*)?$/m)?.[1] || 0);
-      if (p1aTm < 60) errors.push(`keyword-intelligence-velocity.yml [job:phase1a-serp]: timeout-minutes must be >= 60 (got ${p1aTm || 'unset'}).`);
-      if (p1bTm < 135) errors.push(`keyword-intelligence-velocity.yml [job:phase1b-velocity]: timeout-minutes must be >= 135 (got ${p1bTm || 'unset'}).`);
-      if (!/^\s*SOFT_WALL_CLOCK_MS:\s*['"]?6600000['"]?\s*(?:#.*)?$/m.test(p1bJob)) {
-        errors.push("keyword-intelligence-velocity.yml [job:phase1b-velocity]: must set SOFT_WALL_CLOCK_MS: '6600000' (110m inside 120m clamp).");
-      }
-      if (!/^\s*needs:\s*\[[^\]]*\bphase1a-serp\b[^\]]*\]/m.test(p1bJob)) {
-        errors.push('keyword-intelligence-velocity.yml [job:phase1b-velocity]: must declare needs including phase1a-serp.');
-      }
-      if (!/\bneeds_resume:[\s\S]*?\bvalue:\s*\$\{\{\s*jobs\.consolidate\.outputs\.needs_resume\s*\}\}/.test(wfHeaderLines.join('\n')) || !/\bneeds_resume:\s*\$\{\{\s*steps\.consolidate\.outputs\.needs_resume\s*\}\}/.test(consJob)) {
-        errors.push('keyword-intelligence-velocity.yml: workflow_call and consolidate job must expose needs_resume output for overnight phase1b-pass2.');
-      }
-    }
-  }
-  if (fileName === 'taxonomy-harvester.yml') {
-    if (/\b(?:MANIFEST_GZ_B64|manifest_gz_b64|manifest-gz-b64)\b/.test(text)) {
-      errors.push('taxonomy-harvester.yml: forbidden MANIFEST_GZ_B64/manifest_gz_b64 env/output (Linux E2BIG risk — use DB MANIFEST_KEY SSOT).');
-    }
-    if (strictHardening) {
-      const finJob = (jobs.get('finalize-and-notify') || []).join('\n');
-      if (finJob.includes('taxonomy_auto_resume') && !finJob.includes("inputs.trigger_source != 'overnight'")) {
-        errors.push("taxonomy-harvester.yml [job:finalize-and-notify]: out-of-band taxonomy_auto_resume must be disabled when inputs.trigger_source == 'overnight'.");
-      }
-      if (!/\bneeds_resume:[\s\S]*?\bvalue:\s*\$\{\{\s*jobs\.finalize-and-notify\.outputs\.needs_resume\s*\}\}/.test(wfHeaderLines.join('\n')) || !/\bneeds_resume:\s*\$\{\{\s*steps\.finalize\.outputs\.needs_resume\s*\}\}/.test(finJob)) {
-        errors.push('taxonomy-harvester.yml: workflow_call and finalize-and-notify job must expose needs_resume output for overnight taxonomy-harvester-pass2.');
-      }
-    }
-  }
-  if (strictHardening && fileName === 'domain-intelligence.yml') {
-    if (!/\brollup_ran:[\s\S]*?\bvalue:\s*\$\{\{\s*jobs\.plan-domains\.outputs\.rollup_ran\s*\}\}/.test(wfHeaderLines.join('\n'))) {
-      errors.push('domain-intelligence.yml: workflow_call must expose rollup_ran output from jobs.plan-domains.outputs.rollup_ran for Stage 6 fallback.');
-    }
-  }
-  if (strictHardening && fileName === 'crawler-pipeline.yml') {
-    const fleetJob = (jobs.get('crawl-fleet') || []).join('\n');
-    if (!/^\s*COMPACT_MATRIX:\s*\$\{\{\s*matrix\.compact_matrix\b/m.test(fleetJob)) {
-      errors.push('crawler-pipeline.yml [job:crawl-fleet]: missing COMPACT_MATRIX env wiring (P0-3).');
-    }
-    if (/^concurrency:[\s\S]*?github\.run_id/m.test(text.slice(0, Math.max(0, text.indexOf('\njobs:'))))) {
-      errors.push('crawler-pipeline.yml: concurrency.group must not embed github.run_id.');
-    }
-  }
-  if (strictHardening && fileName === 'related-pins-crawler.yml') {
-    const crawlJob = (jobs.get('crawl-seeds') || []).join('\n');
-    if (/^\s*MAX_PAGES:\s*\$\{\{\s*inputs\.max_pages\s*\|\|\s*['"]60['"]\s*\}\}/m.test(crawlJob)) {
-      errors.push("related-pins-crawler.yml [job:crawl-seeds]: MAX_PAGES must not hardcode '60' fallback (P1-S5).");
-    }
-    if (/\b(?:Chain-Drain|chain_scope_all|watchlist_pins)\b/i.test(text)) {
-      errors.push('related-pins-crawler.yml: retired Chain-Drain step, chain_scope_all input, and watchlist_pins mode are forbidden.');
-    }
-  }
-  if (fileName === 'newborn-hunter.yml') {
-    const consJob = (jobs.get('consolidate') || []).join('\n');
-    if (!/needs\.dispatch\.outputs\.task_count != '0' \|\| needs\.dispatch\.outputs\.folder_id != '' \|\| inputs\.run_id != ''/.test(consJob)) {
-      errors.push('newborn-hunter.yml [job:consolidate]: must run Step 5 fan-out for chained/db_run invocations even if task_count == 0.');
-    }
-    for (const scope of ['newborn', 'pulse', 'folders', 'domains', 'creators', 'keywords', 'search', 'pins']) {
-      if (!new RegExp(`scopes:\\s*['"]?\\[[^\\]]*"${scope}"`).test(text)) errors.push(`newborn-hunter.yml: post-hunt cache invalidation missing scope "${scope}".`);
-    }
-  }
-  if (SLIM_NOTIFY_CACHE_SCOPES[fileName]) {
-    const notifyJob = (jobs.get('notify-cache') || []).join('\n');
-    if (!/^\s*runs-on:\s*ubuntu-slim\s*(?:#.*)?$/m.test(notifyJob)) errors.push(`${fileName} [job:notify-cache]: must use runs-on: ubuntu-slim.`);
-    if (SETUP_PAE_NODE_ACTION_RE.test(notifyJob)) errors.push(`${fileName} [job:notify-cache]: ubuntu-slim notify job must not invoke setup-pae-node.`);
-    if (SETUP_BRIDGE_ACTION_RE.test(notifyJob)) errors.push(`${fileName} [job:notify-cache]: zero-DB notify job must not invoke setup-db-bridge.`);
-    if (/body\.workspace_id|^\s*workspace-id:/m.test(notifyJob)) errors.push(`${fileName} [job:notify-cache]: cache invalidation must be global (omit workspace_id).`);
-    for (const scope of SLIM_NOTIFY_CACHE_SCOPES[fileName]) if (!new RegExp(`\\b${scope}\\b`).test(notifyJob)) errors.push(`${fileName}: cache invalidation missing scope "${scope}".`);
-  }
-  if (fileName === 'creator-profile-metrics.yml') {
-    const finJob = (jobs.get('finalize-and-notify') || []).join('\n');
-    if (/body\.workspace_id|^\s*workspace-id:/m.test(finJob)) errors.push('creator-profile-metrics.yml [job:finalize-and-notify]: cache invalidation must be global (omit workspace_id).');
-    for (const scope of ['creators', 'watchlist', 'pins', 'folders', 'pulse']) if (!new RegExp(`\\b${scope}\\b`).test(finJob)) errors.push(`creator-profile-metrics.yml: cache invalidation missing scope "${scope}".`);
-  }
+  checkPerWorkflowContracts(fileName, text, jobs, wfHeaderLines, errors, { strictHardening });
 }
 
 function validateWorkflowHygieneSpecs({
@@ -405,6 +327,7 @@ export function verifyWorkflowVaultAndDualModeHygiene(rootDir = process.cwd()) {
   });
   const fleetResult = validateFleetParallelismSpecs({ workflows, actionYml });
   const errors = [...baseResult.errors, ...fleetResult.errors];
+  checkMaskInputsActionHygiene(rootDir, errors);
   checkInstaboxHardcodedMachineId(rootDir, errors);
   if (!hasMainMjs) errors.push('.github/actions/setup-db-bridge/main.mjs: missing Node 24 action main entrypoint.');
   if (!hasPostMjs) errors.push('.github/actions/setup-db-bridge/post.mjs: missing Node 24 action post entrypoint.');

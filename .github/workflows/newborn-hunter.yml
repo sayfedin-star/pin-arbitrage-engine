@@ -129,20 +129,8 @@ jobs:
           NEWBORN_FORCE: ${{ github.event_name == 'workflow_dispatch' && (inputs.force == false && 'false' || 'true') || 'false' }}
           TRIGGER_SOURCE: ${{ (inputs.trigger_source != '' && inputs.trigger_source != 'manual') && inputs.trigger_source || (inputs.concurrency_scope == 'scheduled_rehunt' && 'scheduled_rehunt' || 'manual') }}
         run: |
-          _mask() { local _m; _m="$(printf '%s' "$1" | tr -d '\r\n')"; if [ -n "$_m" ]; then printf '::add-mask::%s\n' "$_m"; fi; }
-          NEWBORN_QUERY="$(jq -r '.inputs.query // ""' "$GITHUB_EVENT_PATH" 2>/dev/null | tr -d '\r\n' || true)"
-          if [ -n "$NEWBORN_QUERY" ]; then
-            _mask "$NEWBORN_QUERY"
-            IFS=',' read -ra _NB_PARTS <<< "$NEWBORN_QUERY"
-            for _nb in "${_NB_PARTS[@]}"; do
-              _nb_trim="${_nb#"${_nb%%[![:space:]]*}"}"
-              _nb_trim="${_nb_trim%"${_nb_trim##*[![:space:]]}"}"
-              if [ -n "$_nb_trim" ]; then
-                _mask "$_nb_trim"
-              fi
-            done
-          fi
-          export NEWBORN_QUERY
+          source ./.github/actions/mask-inputs/mask.sh
+          pae_read_and_mask_event_input query NEWBORN_QUERY csv
           node scripts/newborn-fleet.mjs --mode=dispatch
 
   # ============================================================================
@@ -208,47 +196,19 @@ jobs:
           WORKER_INDEX: ${{ matrix.worker_index }}
           WORKER_TOTAL: ${{ matrix.worker_total }}
         run: |
-          _mask() { local _m; _m="$(printf '%s' "$1" | tr -d '\r\n')"; if [ -n "$_m" ]; then printf '::add-mask::%s\n' "$_m"; fi; }
+          source ./.github/actions/mask-inputs/mask.sh
           NEWBORN_QUERY=""
           if [ "${NEWBORN_SLICE_INPUTS}" = "true" ]; then
-            NEWBORN_QUERY="$(jq -r '.inputs.query // ""' "$GITHUB_EVENT_PATH" 2>/dev/null | tr -d '\r\n' || true)"
+            pae_read_and_mask_event_input query NEWBORN_QUERY csv
           elif [ -n "${MATRIX_QUERY}" ]; then
-            NEWBORN_QUERY="$(printf '%s' "${MATRIX_QUERY}" | tr -d '\r\n')"
+            NEWBORN_QUERY="${MATRIX_QUERY}"
+            pae_mask_csv_var NEWBORN_QUERY csv
           elif [ "${NEWBORN_MODE}" != "db_run" ] && [ -z "${NEWBORN_BOARDS}" ] && [ -z "${NEWBORN_PIN_IDS}" ]; then
-            NEWBORN_QUERY="$(jq -r '.inputs.query // ""' "$GITHUB_EVENT_PATH" 2>/dev/null | tr -d '\r\n' || true)"
+            pae_read_and_mask_event_input query NEWBORN_QUERY csv
           fi
-          if [ -n "$NEWBORN_QUERY" ]; then
-            _mask "$NEWBORN_QUERY"
-            IFS=',' read -ra _NB_PARTS <<< "$NEWBORN_QUERY"
-            for _nb in "${_NB_PARTS[@]}"; do
-              _nb_trim="${_nb#"${_nb%%[![:space:]]*}"}"
-              _nb_trim="${_nb_trim%"${_nb_trim##*[![:space:]]}"}"
-              if [ -n "$_nb_trim" ]; then
-                _mask "$_nb_trim"
-              fi
-            done
-          fi
-          if [ -n "${NEWBORN_BOARDS}" ]; then
-            _mask "${NEWBORN_BOARDS}"
-            IFS=',' read -ra _NBB_PARTS <<< "${NEWBORN_BOARDS}"
-            for _nbb in "${_NBB_PARTS[@]}"; do
-              _nbb_trim="${_nbb#"${_nbb%%[![:space:]]*}"}"
-              _nbb_trim="${_nbb_trim%"${_nbb_trim##*[![:space:]]}"}"
-              if [ -n "$_nbb_trim" ]; then _mask "$_nbb_trim"; fi
-            done
-          fi
-          if [ -n "${NEWBORN_PIN_IDS}" ]; then
-            _mask "${NEWBORN_PIN_IDS}"
-            IFS=',' read -ra _NBP_PARTS <<< "${NEWBORN_PIN_IDS}"
-            for _nbp in "${_NBP_PARTS[@]}"; do
-              _nbp_trim="${_nbp#"${_nbp%%[![:space:]]*}"}"
-              _nbp_trim="${_nbp_trim%"${_nbp_trim##*[![:space:]]}"}"
-              if [ -n "$_nbp_trim" ]; then _mask "$_nbp_trim"; fi
-            done
-          fi
-          export NEWBORN_QUERY
-          export NEWBORN_BOARDS
-          export NEWBORN_PIN_IDS
+          pae_mask_csv_var NEWBORN_BOARDS json_or_csv
+          pae_mask_csv_var NEWBORN_PIN_IDS csv
+          export NEWBORN_QUERY NEWBORN_BOARDS NEWBORN_PIN_IDS
           node scripts/newborn-fleet.mjs
 
   # ============================================================================
@@ -330,3 +290,22 @@ jobs:
           timeout-seconds: '25'
           max-attempts: '3'
           label: 'VPS post-crawl fan-out'
+
+  # ============================================================================
+  # STAGE 3: Fail-Closed Terminal Gate
+  # ============================================================================
+  finalize-gate:
+    name: Stage 3 - Fail-Closed Terminal Gate
+    needs: [dispatch, hunter-fleet, consolidate]
+    if: always() && !cancelled() && ((needs.dispatch.result != 'success' && needs.dispatch.result != 'skipped') || (needs.hunter-fleet.result != 'success' && needs.hunter-fleet.result != 'skipped') || (needs.consolidate.result != 'success' && needs.consolidate.result != 'skipped'))
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    steps:
+      - name: 1. Fail workflow if any upstream stage failed
+        env:
+          DISPATCH_RESULT: ${{ needs.dispatch.result }}
+          HUNTER_FLEET_RESULT: ${{ needs.hunter-fleet.result }}
+          CONSOLIDATE_RESULT: ${{ needs.consolidate.result }}
+        run: |
+          echo "Newborn Hunt finalize-gate failed: dispatch=${DISPATCH_RESULT}, hunter-fleet=${HUNTER_FLEET_RESULT}, consolidate=${CONSOLIDATE_RESULT}"
+          exit 1

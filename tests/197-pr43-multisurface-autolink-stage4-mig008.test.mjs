@@ -36,7 +36,7 @@ import {
   loadCreatorHistoryBaselinesBatch,
   upsertCreatorProfileMetricsBatch
 } from '../scripts/lib/creator-profile-metrics-queries.mjs';
-import { buildCreatorProfileMetricRecord } from '../scripts/lib/creator-profile-metrics-record.mjs';
+import { buildCreatorProfileMetricRecord } from '../src/modules/creators/creator-profile-metric-builder.mjs';
 import {
   inspectFolderFiveSurfaceHandlesForTest,
   cleanupGhostAutoLinkedCreatorsSqlForTest,

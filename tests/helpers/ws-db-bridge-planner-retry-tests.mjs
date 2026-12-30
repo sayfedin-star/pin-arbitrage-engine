@@ -92,7 +92,7 @@ export async function runTaxonomyPlannerAndRetryAfterTests() {
   assert.deepEqual(computeDynamicShardPlan(0), { strategy: 'noop', shardCount: 0, shards: [] });
   for (const [opts, cap] of [
     [{ triggerSource: 'fanout' }, 6],
-    [{ triggerSource: 'cron' }, 20],
+    [{ triggerSource: 'cron' }, 16],
     [{ triggerSource: 'manual' }, 20],
     [{ env: { TRIGGER_SOURCE: 'fanout' } }, 6],
     [{}, 20]

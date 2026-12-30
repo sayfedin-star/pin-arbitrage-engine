@@ -173,7 +173,7 @@ describe('253.1 [P0-1] End-to-End Stage-0 -> GHA Env -> keyword-velocity-crawler
 });
 
 describe('253.2 [P0-2] Related Pins Multi-WS Anti-IP-Churn Affinity & Personalized vs guest_only_discovery', () => {
-  it('ignores Discovery-only guest_only_discovery on personalized, uncaps seo_pure ZERO_COOKIE, and bounds WS1 to <=2/20 crawl shards', async () => {
+  it('ignores Discovery-only guest_only_discovery on personalized, uncaps seo_pure ZERO_COOKIE, and bounds WS1 to <=2/16 crawl shards', async () => {
     const encWs1 = encryptSecret(RAW_CK_1, { aad: buildWorkspaceCookieAad(1), env: { COOKIE_ENCRYPTION_KEY: KEY_HEX } });
     const encWs2 = encryptSecret(RAW_CK_2, { aad: buildWorkspaceCookieAad(2), env: { COOKIE_ENCRYPTION_KEY: KEY_HEX } });
     const makeRelatedSql = ({ ws1Engine = 'personalized', ws1GuestOnlyDisc = true, manifestStore = new Map() } = {}) => createMockSql((q, vals) => {
@@ -221,7 +221,7 @@ describe('253.2 [P0-2] Related Pins Multi-WS Anti-IP-Churn Affinity & Personaliz
       assert.equal(persCap, 2, 'personalized with guest_only_discovery=true must stay capped at 2 for K=1');
     });
 
-    // 2. Multi-WS plan-crawl (20 shards) + 20 --job=crawl shards with MANIFEST_KEY: 84/84 unique seeds, strictly <=2 shards touch WS1
+    // 2. Multi-WS plan-crawl (16 shards under overnight_tail OVERNIGHT_CAP=16) + 16 --job=crawl shards with MANIFEST_KEY: 84/84 unique seeds, strictly <=2 shards touch WS1
     const manifestStore = new Map();
     const multiSeeds = [
       ...Array.from({ length: 24 }, (_, i) => ({ pin_id: String(720000000000 + i), workspace_id: 1, campaign_links: [{ workspace_id: 1, folder_id: 11, pin_id: String(720000000000 + i) }] })),
@@ -242,7 +242,7 @@ describe('253.2 [P0-2] Related Pins Multi-WS Anti-IP-Churn Affinity & Personaliz
           buildTargetPinSeeds: (ids) => ids.map((id) => ({ ...seedById.get(id) })),
           enrichCandidatesWithPinMetrics: async () => {}
         });
-        assert.deepEqual([plan.seedCount, plan.maxShards, plan.shardCount], [84, 20, 20]);
+        assert.deepEqual([plan.seedCount, plan.maxShards, plan.shardCount], [84, 16, 16]);
         manifestKey = plan.manifestKey;
       });
       assert.ok(manifestKey.length > 0);
@@ -250,10 +250,10 @@ describe('253.2 [P0-2] Related Pins Multi-WS Anti-IP-Churn Affinity & Personaliz
       const crawledPins = [];
       const ws1CrawlShards = new Set();
       const ws2CrawlShards = new Set();
-      for (let shardNum = 1; shardNum <= 20; shardNum++) {
+      for (let shardNum = 1; shardNum <= 16; shardNum++) {
         await withPatchedEnv({
           WORKSPACE_ID: 'all', FOLDER_ID: '', TARGET_PIN_ID: '', MANIFEST_KEY: manifestKey,
-          SHARD_NUMBER: String(shardNum), SHARD_TOTAL: '20', FORCE_RECRAWL: 'true',
+          SHARD_NUMBER: String(shardNum), SHARD_TOTAL: '16', FORCE_RECRAWL: 'true',
           GITHUB_OUTPUT: '', TRIGGER_SOURCE: 'overnight_tail', COOKIE_ENCRYPTION_KEY: KEY_HEX
         }, async () => {
           const sql = makeRelatedSql({ manifestStore });
@@ -273,7 +273,7 @@ describe('253.2 [P0-2] Related Pins Multi-WS Anti-IP-Churn Affinity & Personaliz
       assert.equal(crawledPins.length, 84, 'Every seed across WS1+WS2 must be crawled once (0 dropped, 0 duplicated)');
       assert.equal(new Set(crawledPins).size, 84);
       assert.equal(ws1CrawlShards.size, 2, `Strictly 2 shards may crawl WS1 (1 cookie), got ${ws1CrawlShards.size}`);
-      assert.equal(ws2CrawlShards.size, 20, 'All 20 shards may crawl WS2 (5 cookies)');
+      assert.equal(ws2CrawlShards.size, 16, 'All 16 shards may crawl WS2 (5 cookies)');
     } finally {
       process.argv = savedArgv;
     }

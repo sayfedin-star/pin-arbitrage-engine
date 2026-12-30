@@ -22,7 +22,7 @@
 import assert from 'node:assert/strict';
 
 import { jsonbParam, runInSavepoint } from '../../../src/db/client.mjs';
-import { buildCreatorProfileMetricRecord } from '../../../scripts/lib/creator-profile-metrics-record.mjs';
+import { buildCreatorProfileMetricRecord } from '../../../src/modules/creators/creator-profile-metric-builder.mjs';
 import { upsertCreatorProfileMetricsBatch } from '../../../scripts/lib/creator-profile-metrics-queries.mjs';
 import { flushCreatorProfilesChunk } from '../../../scripts/lib/creator-velocity-context.mjs';
 import { upsertMasterCatalogNonDestructiveTx } from '../../../src/modules/pins/catalog-hydration.mjs';

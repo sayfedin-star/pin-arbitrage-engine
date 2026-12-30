@@ -124,7 +124,7 @@ describe('224.1 [RT-1A] Non-Leader Staggered Conditional Heartbeat Failover', ()
     assert.equal(phaseAChecked, true);
     assert.ok(sql._state.conditionalUpdates >= 1, 'Follower must take over via conditional update at <= 4m remaining');
     const renewed = await readOvernightStageHeartbeat(sql, { nowMs: clockMs + 1000 });
-    assert.deepEqual([renewed?.stage, renewed?.github_run_id, renewed?.expires_at], ['daily_pulse', 'ov-s1', new Date(clockMs + 600_000).toISOString()]);
+    assert.deepEqual([renewed?.stage, renewed?.github_run_id, renewed?.expires_at], ['daily_pulse', 'ov-s1', new Date(clockMs + 900_000).toISOString()]);
 
     const [updatesAtExit, skipsAtExit] = [sql._state.conditionalUpdates, sql._state.conditionalSkips];
     await sleepMs(55);

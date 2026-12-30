@@ -150,6 +150,7 @@ jobs:
       matrix_tasks: ${{ steps.dispatcher.outputs.matrix_tasks }}
       mode: ${{ steps.dispatcher.outputs.mode }}
       task_count: ${{ steps.dispatcher.outputs.task_count }}
+      ran_inline: ${{ steps.dispatcher.outputs.ran_inline }}
     steps:
       - name: 1. Checkout repository
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -181,6 +182,7 @@ jobs:
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           DYNAMIC_SHARD_SIZING: 'true'
+          CREATOR_INLINE_FASTPATH: 'true'
           WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
           FOLDER_ID: ${{ inputs.folder_id || '' }}
           CRAWL_MODE: ${{ inputs.crawl_mode || 'refresh' }}
@@ -189,39 +191,39 @@ jobs:
           FORCE_REFRESH: ${{ format('{0}', inputs.force_refresh) == 'true' && 'true' || 'false' }}
           TRIGGER_SOURCE: ${{ inputs.trigger_source || 'manual' }}
         run: |
-          _mask() { local _m; _m="$(printf '%s' "$1" | tr -d '\r\n')"; if [ -n "$_m" ]; then printf '::add-mask::%s\n' "$_m"; fi; }
-          TARGET_ACCOUNT="$(jq -r '.inputs.target_account // ""' "$GITHUB_EVENT_PATH" 2>/dev/null | tr -d '\r\n' || true)"
-          TARGET_BOARDS="$(jq -r '.inputs.target_boards // ""' "$GITHUB_EVENT_PATH" 2>/dev/null | tr -d '\r\n' || true)"
-          if [ -n "$TARGET_ACCOUNT" ]; then
-            _mask "$TARGET_ACCOUNT"
-            IFS=',' read -ra _TA_PARTS <<< "$TARGET_ACCOUNT"
-            for _ta in "${_TA_PARTS[@]}"; do
-              _ta_trim="${_ta#"${_ta%%[![:space:]]*}"}"
-              _ta_trim="${_ta_trim%"${_ta_trim##*[![:space:]]}"}"
-              if [ -n "$_ta_trim" ]; then
-                _mask "$_ta_trim"
-                _ta_bare="${_ta_trim#@}"
-                if [ -n "$_ta_bare" ] && [ "$_ta_bare" != "$_ta_trim" ]; then _mask "$_ta_bare"; fi
-              fi
-            done
-          fi
-          if [ -n "$TARGET_BOARDS" ]; then
-            _mask "$TARGET_BOARDS"
-            if [[ "$TARGET_BOARDS" == \[* ]]; then
-              while IFS= read -r _tb; do
-                if [ -n "$_tb" ]; then _mask "$_tb"; fi
-              done < <(printf '%s' "$TARGET_BOARDS" | jq -r 'try (fromjson | if type=="array" then .[] | tostring else empty end) catch empty')
-            else
-              IFS=',' read -ra _TB_PARTS <<< "$TARGET_BOARDS"
-              for _tb in "${_TB_PARTS[@]}"; do
-                _tb_trim="${_tb#"${_tb%%[![:space:]]*}"}"
-                _tb_trim="${_tb_trim%"${_tb_trim##*[![:space:]]}"}"
-                if [ -n "$_tb_trim" ]; then _mask "$_tb_trim"; fi
-              done
-            fi
-          fi
-          export TARGET_ACCOUNT TARGET_BOARDS
+          source ./.github/actions/mask-inputs/mask.sh
+          pae_read_and_mask_event_input target_account TARGET_ACCOUNT handles
+          pae_read_and_mask_event_input target_boards TARGET_BOARDS json_or_csv
           node scripts/creator-fleet.mjs --stage=dispatch
+
+      - name: 5a. Notify VPS Server Post-Crawl Fan-Out (Inline Fast-Path Daytime)
+        if: success() && steps.dispatcher.outputs.ran_inline == 'true' && inputs.trigger_source != 'overnight'
+        uses: ./.github/actions/notify-fanout
+        with:
+          app-public-url: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
+          api-secret-key: ${{ secrets.API_SECRET_KEY }}
+          endpoint: '/api/cache/post-crawl-fanout'
+          source: 'crawler_pipeline'
+          workspace-id: ${{ inputs.workspace_id || 'all' }}
+          folder-id: ${{ inputs.folder_id || '' }}
+          timeout-seconds: '25'
+          max-attempts: '3'
+          label: 'VPS post-crawl fan-out (inline fast-path)'
+
+      - name: 5b. Invalidate VPS Cache (Inline Fast-Path Overnight / Fallback)
+        if: always() && !cancelled() && steps.dispatcher.outputs.ran_inline == 'true' && !(inputs.trigger_source != 'overnight' && steps.dispatcher.outcome == 'success')
+        uses: ./.github/actions/notify-fanout
+        with:
+          app-public-url: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
+          api-secret-key: ${{ secrets.API_SECRET_KEY }}
+          endpoint: '/api/cache/invalidate'
+          event: ${{ inputs.trigger_source == 'overnight' && 'crawler_pipeline_schedule' || 'crawler_pipeline_cache_refresh' }}
+          source: 'crawler_pipeline'
+          workspace-id: ${{ inputs.workspace_id || 'all' }}
+          folder-id: ${{ inputs.folder_id || '' }}
+          timeout-seconds: '25'
+          max-attempts: '3'
+          label: 'VPS cache invalidation fallback (inline fast-path)'
 
   # ============================================================================
   # STAGE 1: Concurrent Distributed Fleet Matrix (1..20 Dynamic Workers)
@@ -293,38 +295,9 @@ jobs:
           TRIGGER_SOURCE: ${{ inputs.trigger_source || 'manual' }}
           SOFT_WALL_CLOCK_MS: '4500000'
         run: |
-          _mask() { local _m; _m="$(printf '%s' "$1" | tr -d '\r\n')"; if [ -n "$_m" ]; then printf '::add-mask::%s\n' "$_m"; fi; }
-          TARGET_ACCOUNT="$(jq -r '.inputs.target_account // ""' "$GITHUB_EVENT_PATH" 2>/dev/null | tr -d '\r\n' || true)"
-          TARGET_BOARDS="$(jq -r '.inputs.target_boards // ""' "$GITHUB_EVENT_PATH" 2>/dev/null | tr -d '\r\n' || true)"
-          if [ -n "$TARGET_ACCOUNT" ]; then
-            _mask "$TARGET_ACCOUNT"
-            IFS=',' read -ra _TA_PARTS <<< "$TARGET_ACCOUNT"
-            for _ta in "${_TA_PARTS[@]}"; do
-              _ta_trim="${_ta#"${_ta%%[![:space:]]*}"}"
-              _ta_trim="${_ta_trim%"${_ta_trim##*[![:space:]]}"}"
-              if [ -n "$_ta_trim" ]; then
-                _mask "$_ta_trim"
-                _ta_bare="${_ta_trim#@}"
-                if [ -n "$_ta_bare" ] && [ "$_ta_bare" != "$_ta_trim" ]; then _mask "$_ta_bare"; fi
-              fi
-            done
-          fi
-          if [ -n "$TARGET_BOARDS" ]; then
-            _mask "$TARGET_BOARDS"
-            if [[ "$TARGET_BOARDS" == \[* ]]; then
-              while IFS= read -r _tb; do
-                if [ -n "$_tb" ]; then _mask "$_tb"; fi
-              done < <(printf '%s' "$TARGET_BOARDS" | jq -r 'try (fromjson | if type=="array" then .[] | tostring else empty end) catch empty')
-            else
-              IFS=',' read -ra _TB_PARTS <<< "$TARGET_BOARDS"
-              for _tb in "${_TB_PARTS[@]}"; do
-                _tb_trim="${_tb#"${_tb%%[![:space:]]*}"}"
-                _tb_trim="${_tb_trim%"${_tb_trim##*[![:space:]]}"}"
-                if [ -n "$_tb_trim" ]; then _mask "$_tb_trim"; fi
-              done
-            fi
-          fi
-          export TARGET_ACCOUNT TARGET_BOARDS
+          source ./.github/actions/mask-inputs/mask.sh
+          pae_read_and_mask_event_input target_account TARGET_ACCOUNT handles
+          pae_read_and_mask_event_input target_boards TARGET_BOARDS json_or_csv
           node scripts/creator-velocity-crawler.mjs
 
   # ============================================================================
@@ -371,22 +344,8 @@ jobs:
           TRIGGER_SOURCE: ${{ inputs.trigger_source || 'manual' }}
           STAGE1_RESULT: ${{ needs.crawl-fleet.result }}
         run: |
-          _mask() { local _m; _m="$(printf '%s' "$1" | tr -d '\r\n')"; if [ -n "$_m" ]; then printf '::add-mask::%s\n' "$_m"; fi; }
-          TARGET_ACCOUNT="$(jq -r '.inputs.target_account // ""' "$GITHUB_EVENT_PATH" 2>/dev/null | tr -d '\r\n' || true)"
-          if [ -n "$TARGET_ACCOUNT" ]; then
-            _mask "$TARGET_ACCOUNT"
-            IFS=',' read -ra _TA_PARTS <<< "$TARGET_ACCOUNT"
-            for _ta in "${_TA_PARTS[@]}"; do
-              _ta_trim="${_ta#"${_ta%%[![:space:]]*}"}"
-              _ta_trim="${_ta_trim%"${_ta_trim##*[![:space:]]}"}"
-              if [ -n "$_ta_trim" ]; then
-                _mask "$_ta_trim"
-                _ta_bare="${_ta_trim#@}"
-                if [ -n "$_ta_bare" ] && [ "$_ta_bare" != "$_ta_trim" ]; then _mask "$_ta_bare"; fi
-              fi
-            done
-          fi
-          export TARGET_ACCOUNT
+          source ./.github/actions/mask-inputs/mask.sh
+          pae_read_and_mask_event_input target_account TARGET_ACCOUNT handles
           node scripts/creator-fleet.mjs --stage=consolidate
 
       - name: 5a. Notify VPS Server Post-Crawl Fan-Out (Healthy Daytime Completion)

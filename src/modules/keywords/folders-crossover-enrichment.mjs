@@ -8,6 +8,7 @@
 
 import { sanitizeStoredCeilingDelta } from '../../core/pinterest/pin-metrics.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
+import { creatorPositiveTelemetrySql } from '../../lib/sql-guards.mjs';
 import {
   creatorAttributionFlagsSql,
   creatorIsPersonalSql,
@@ -59,6 +60,7 @@ export async function fetchCreatorEnrichment(sql, {
       ? (() => {
           const isPersonalSql = creatorIsPersonalSql(sql, { cpAlias: 'cp' });
           const notRemoved404Sql = creatorNotRemoved404StatusSql(sql, 'cp');
+          const positiveTelemetrySql = creatorPositiveTelemetrySql(sql, 'cp', { allowUnsynced: true });
           return sql`
             SELECT
               cp.id,
@@ -79,7 +81,7 @@ export async function fetchCreatorEnrichment(sql, {
              AND fci.is_active = TRUE
             WHERE NOT COALESCE(${isPersonalSql}, FALSE)
               AND ${notRemoved404Sql}
-              AND (cp.last_synced_at IS NULL OR ((COALESCE(cp.monthly_reach, 0) > 0 OR COALESCE(cp.profile_views, 0) > 0) AND NOT (COALESCE(cp.monthly_reach, 0) = 1 AND COALESCE(cp.profile_views, 0) = 1)))
+              AND ${positiveTelemetrySql}
           `.catch((err) => {
             if (isFatalPgSqlError(err)) throw err;
             degraded = true;

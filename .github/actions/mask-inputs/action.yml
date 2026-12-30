@@ -1,0 +1,37 @@
+name: 'Mask Workflow Inputs'
+description: 'Sanitizes CR/LF and emits ::add-mask:: for raw, CSV, JSON-array, @-handle, and event-payload workflow inputs strictly in-memory'
+
+inputs:
+  event-inputs:
+    description: 'Comma-separated list of workflow_dispatch input keys (optionally key:mode where mode is csv|csv_compact|handles|json_or_csv|raw) to read from $GITHUB_EVENT_PATH and mask'
+    required: false
+    default: ''
+  csv-values:
+    description: 'Optional CSV string value to mask (raw + each comma-separated token)'
+    required: false
+    default: ''
+  handle-values:
+    description: 'Optional CSV string of @-handles to mask (raw + trimmed + bare handle)'
+    required: false
+    default: ''
+  json-or-csv-values:
+    description: 'Optional JSON array or CSV string value to mask'
+    required: false
+    default: ''
+  raw-values:
+    description: 'Optional newline-separated scalar values to mask verbatim (after CR/LF stripping)'
+    required: false
+    default: ''
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Mask sensitive workflow inputs
+      shell: bash
+      env:
+        PAE_MASK_EVENT_INPUTS: ${{ inputs.event-inputs }}
+        PAE_MASK_CSV_VALUES: ${{ inputs.csv-values }}
+        PAE_MASK_HANDLE_VALUES: ${{ inputs.handle-values }}
+        PAE_MASK_JSON_OR_CSV_VALUES: ${{ inputs.json-or-csv-values }}
+        PAE_MASK_RAW_VALUES: ${{ inputs.raw-values }}
+      run: bash "${GITHUB_ACTION_PATH}/mask.sh"

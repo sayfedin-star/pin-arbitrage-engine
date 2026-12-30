@@ -79,11 +79,11 @@ describe('142.1 [Lock #4] Cookie-Aware Shard Cap on Daily Pulse & Related Pins +
     const resCapped = await runKeywordFleetDispatch({ sql: makePulseSql({ healthyCookies: 2, maxPerCookie: 4, guestOnly: false }), env: envPulse });
     assert.deepEqual([resCapped.phase1aMatrixTasks.length, resCapped.matrixTasks.length], [8, 12]);
 
-    // Daily Pulse SERP ignores Discovery-only guest_only_discovery (caps to K*M=2), K=0 stays 20, legacy M=0 normalizes to Pareto default (K=1 -> 2)
+    // Daily Pulse SERP ignores Discovery-only guest_only_discovery (caps to K*M=2), K=0 stays OVERNIGHT_CAP=16, legacy M=0 normalizes to Pareto default (K=1 -> 2)
     const resDiscGuest = await runKeywordFleetDispatch({ sql: makePulseSql({ healthyCookies: 1, maxPerCookie: 2, guestOnly: true }), env: envPulse });
     const resZeroK = await runKeywordFleetDispatch({ sql: makePulseSql({ healthyCookies: 0, maxPerCookie: 4, guestOnly: false }), env: envPulse });
     const resLegacyZeroM = await runKeywordFleetDispatch({ sql: makePulseSql({ healthyCookies: 1, maxPerCookie: 0, guestOnly: false }), env: envPulse });
-    assert.deepEqual([resDiscGuest.phase1aMatrixTasks.length, resZeroK.phase1aMatrixTasks.length, resLegacyZeroM.phase1aMatrixTasks.length], [2, 20, 2]);
+    assert.deepEqual([resDiscGuest.phase1aMatrixTasks.length, resZeroK.phase1aMatrixTasks.length, resLegacyZeroM.phase1aMatrixTasks.length], [2, 16, 2]);
     assert.deepEqual([
       applyCookieAwareShardCap({ plannedShards: 20, healthyPoolCount: 1, authMaxConcurrentShardsPerCookie: 2, guestOnly: true }),
       applyCookieAwareShardCap({ plannedShards: 20, healthyPoolCount: 1, authMaxConcurrentShardsPerCookie: 0 }),
@@ -126,7 +126,7 @@ describe('142.1 [Lock #4] Cookie-Aware Shard Cap on Daily Pulse & Related Pins +
       const crawlSeoPure = await runClusterPlan('plan-crawl', { healthyCookies: 2, maxPerCookie: 3, engineMode: 'seo_pure' });
       const crawlZeroK = await runClusterPlan('plan-crawl', { healthyCookies: 0, maxPerCookie: 3, engineMode: 'personalized' });
       const enrichFull = await runClusterPlan('plan-enrich', { healthyCookies: 2, maxPerCookie: 3, engineMode: 'personalized' });
-      assert.deepEqual([crawlCapped.shardCount, crawlSeoPure.shardCount, crawlZeroK.shardCount, enrichFull.enrichShardCount], [6, 20, 20, 20]);
+      assert.deepEqual([crawlCapped.shardCount, crawlSeoPure.shardCount, crawlZeroK.shardCount, enrichFull.enrichShardCount], [6, 16, 16, 10]);
     } finally {
       process.argv = savedArgv;
       for (const k of envKeys) { if (savedEnv[k] === undefined) delete process.env[k]; else process.env[k] = savedEnv[k]; }
@@ -208,10 +208,10 @@ describe('142.1 [Lock #4] Cookie-Aware Shard Cap on Daily Pulse & Related Pins +
 });
 
 describe('142.2 [Lock #5A] overnight-orchestrator.yml Static Hygiene Locks & 2-Regime Fleet Lane Budget', () => {
-  it('passes real repo 9-workflow hygiene, rejects overnight anti-patterns synthetically, and locks 2-regime lane budget', async () => {
+  it('passes real repo 10-workflow hygiene, rejects overnight anti-patterns synthetically, and locks 2-regime lane budget', async () => {
     const live = verifyWorkflowVaultAndDualModeHygiene(process.cwd());
     assert.equal(live.ok, true, `Live workflow hygiene failed: ${live.errors.join(' | ')}`);
-    assert.deepEqual([live.workflowCount, live.dbJobCount, live.setupActionCount], [9, 26, 26]);
+    assert.deepEqual([live.workflowCount, live.dbJobCount, live.setupActionCount], [10, 27, 27]);
 
     const realOv = await loadWorkflowText('overnight-orchestrator.yml');
     assert.match(realOv, /cron:\s*['"]17 3 \* \* \*['"]/);
@@ -223,7 +223,7 @@ describe('142.2 [Lock #5A] overnight-orchestrator.yml Static Hygiene Locks & 2-R
 
     // Negative synthetic checks against real workflow files via withTempSyntheticRepo (0 node:fs)
     const wfNames = [
-      'ci.yml', 'overnight-orchestrator.yml', 'keyword-intelligence-velocity.yml', 'crawler-pipeline.yml',
+      'ci.yml', 'cookie-probe.yml', 'overnight-orchestrator.yml', 'keyword-intelligence-velocity.yml', 'crawler-pipeline.yml',
       'taxonomy-harvester.yml', 'creator-profile-metrics.yml', 'domain-intelligence.yml',
       'newborn-hunter.yml', 'related-pins-crawler.yml'
     ];
@@ -262,9 +262,9 @@ describe('142.2 [Lock #5A] overnight-orchestrator.yml Static Hygiene Locks & 2-R
       });
     }
 
-    // 2-regime fleet-lane-budget SSOT
+    // 2-regime fleet-lane-budget SSOT (OVERNIGHT_CAP = 16, INTERACTIVE_BASE_CAP = 20, FANOUT = 6)
     for (const trig of ['overnight', 'overnight_tail', 'cron', 'schedule', 'scheduled_rehunt']) {
-      assert.equal(resolveFleetLaneBudget({ workflow: 'daily_pulse', triggerSource: trig }).maxShards, 20, `${trig} must get 20 shards`);
+      assert.equal(resolveFleetLaneBudget({ workflow: 'daily_pulse', triggerSource: trig }).maxShards, 16, `${trig} must get 16 shards`);
     }
     assert.equal(resolveFleetLaneBudget({ workflow: 'daily_pulse', triggerSource: 'interactive', keywordCount: 50 }).maxShards, 20);
     assert.equal(resolveFleetLaneBudget({ workflow: 'newborn', triggerSource: 'manual', keywordCount: 250 }).maxShards, 20);
@@ -276,7 +276,7 @@ describe('142.2 [Lock #5A] overnight-orchestrator.yml Static Hygiene Locks & 2-R
       resolveFleetLaneBudget({ workflow: 'daily_pulse', triggerSource: 'overnight', zone: 'zone_a', healthyCookieCount: 0, maxShardsPerCookie: 4 }).maxShards,
       resolveFleetLaneBudget({ workflow: 'daily_pulse', triggerSource: 'overnight', zone: 'zone_a', healthyCookieCount: 1, maxShardsPerCookie: 2, guestOnly: true }).maxShards,
       resolveFleetLaneBudget({ workflow: 'daily_pulse', triggerSource: 'interactive', phase1bOnly: true }).maxShards
-    ], [2, 7, 6, 20, 20, 20]);
+    ], [2, 7, 6, 16, 16, 20]);
   });
 });
 

@@ -174,7 +174,7 @@ export async function runCommit8AuditClosureTests() {
       method: 'POST',
       url: '/api/workspaces/cookies/test',
       headers: { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' },
-      payload: {}
+      payload: { execution_mode: 'direct' }
     });
     assert.equal(probeRes.statusCode, 200);
     const body = probeRes.json();

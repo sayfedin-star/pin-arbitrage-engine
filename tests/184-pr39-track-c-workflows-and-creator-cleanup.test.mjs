@@ -122,9 +122,9 @@ function findSetupBridgeStep(jobLines) {
 }
 
 describe('184.1 Live Workflow Hygiene, skip_wakeup Wiring & Target #6 Matrix Dedup', () => {
-  it('passes live 9-workflow hygiene and enforces PG_POOL_MAX, workflow_call-only skip_wakeup, overnight skip_wakeup & Target #6', async () => {
+  it('passes live 10-workflow hygiene and enforces PG_POOL_MAX, workflow_call-only skip_wakeup, overnight skip_wakeup & Target #6', async () => {
     const live = verifyWorkflowVaultAndDualModeHygiene(process.cwd());
-    assert.deepEqual([live.ok, live.workflowCount, live.dbJobCount, live.setupActionCount, live.errors.length], [true, 9, 26, 26, 0]);
+    assert.deepEqual([live.ok, live.workflowCount, live.dbJobCount, live.setupActionCount, live.errors.length], [true, 10, 27, 27, 0]);
 
     const kwi = await loadWorkflowText('keyword-intelligence-velocity.yml');
     const cr = await loadWorkflowText('crawler-pipeline.yml');

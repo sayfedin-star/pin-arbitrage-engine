@@ -137,7 +137,7 @@ function buildTaxonomyHotUpsertConflictSql(sql) {
       OR pinterest_interest_taxonomy.related_interests IS DISTINCT FROM EXCLUDED.related_interests
       OR pinterest_interest_taxonomy.ideas_pivots IS DISTINCT FROM EXCLUDED.ideas_pivots
       OR pinterest_interest_taxonomy.updated_at IS NULL
-      OR pinterest_interest_taxonomy.updated_at <= NOW() - INTERVAL '15 minutes'
+      OR pinterest_interest_taxonomy.updated_at <= NOW() - INTERVAL '6 days'
       OR (EXCLUDED.mapped = TRUE AND (pinterest_interest_taxonomy.mapped = FALSE OR pinterest_interest_taxonomy.expires_at <= NOW() + INTERVAL '50 years'))
       OR (EXCLUDED.mapped = FALSE AND pinterest_interest_taxonomy.expires_at <= NOW() + INTERVAL '15 days')
   `;
@@ -199,7 +199,7 @@ export async function setTrendsCacheEntry(sql, {
         expires_at = EXCLUDED.expires_at, updated_at = NOW()
       WHERE trends_cache.payload IS DISTINCT FROM EXCLUDED.payload
         OR trends_cache.expires_at <= NOW() + MAKE_INTERVAL(secs => ${Math.floor(safeTtl * 0.5)}::double precision)
-        OR trends_cache.updated_at IS NULL OR trends_cache.updated_at <= NOW() - INTERVAL '15 minutes';
+        OR trends_cache.updated_at IS NULL;
     `;
     trendsDbMemoryCache.delete(getTrendsSqlKey(sql, kind, cc, fk));
     return true;

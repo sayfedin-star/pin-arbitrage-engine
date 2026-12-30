@@ -68,13 +68,13 @@ describe('101A. Track 5 — Full 1..20 Dynamic Shard Parallelism (Domains, Creat
     assert.deepEqual(subCappedPlan.shards[0], { worker_index: 0, worker_total: 1, shard_slot: 1 });
   });
 
-  it('scales Taxonomy Harvester dynamically under lane budgets across fanout (6), manual (20) & overnight/cron (20)', () => {
+  it('scales Taxonomy Harvester dynamically under lane budgets across fanout (6), manual (20) & overnight/cron (16)', () => {
     assert.equal(MAX_TAXONOMY_SHARDS, 20);
     for (const [opts, expMax] of [
       [{ triggerSource: 'fanout' }, 6],
       [{ triggerSource: 'manual' }, 20],
-      [{ triggerSource: 'cron' }, 20],
-      [{ triggerSource: 'overnight' }, 20],
+      [{ triggerSource: 'cron' }, 16],
+      [{ triggerSource: 'overnight' }, 16],
       [{ env: { TRIGGER_SOURCE: 'fanout' } }, 6],
       [{}, 20]
     ]) {
@@ -90,9 +90,9 @@ describe('101A. Track 5 — Full 1..20 Dynamic Shard Parallelism (Domains, Creat
     assert.equal(computeDynamicShardPlan(2000, { triggerSource: 'fanout', maxShards: 99 }).shardCount, 6);
   });
 
-  it('enforces 26-job workflow matrices, PG_POOL_MAX tiers & Node 24 bridge runtime hygiene', async () => {
+  it('enforces 27-job workflow matrices, PG_POOL_MAX tiers & Node 24 bridge runtime hygiene', async () => {
     const vault = verifyWorkflowVaultAndDualModeHygiene(process.cwd());
-    assert.deepEqual([vault.ok, vault.workflowCount, vault.dbJobCount, vault.setupActionCount, vault.errors.length], [true, 9, 26, 26, 0]);
+    assert.deepEqual([vault.ok, vault.workflowCount, vault.dbJobCount, vault.setupActionCount, vault.errors.length], [true, 10, 27, 27, 0]);
 
     assert.equal(MAX_CREATOR_METRICS_SHARDS, 20);
     assert.deepEqual(

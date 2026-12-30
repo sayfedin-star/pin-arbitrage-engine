@@ -350,12 +350,14 @@ describe('174.4 Manual watchlist_all Scope (<= 50 Cap), Strict 1..50 Explicit Ca
 describe('174.5 related-pins-crawler.yml & github-workflow.mjs Contract Locks', () => {
   it('wires 8 manual inputs + masked dispatch_lease_token cleanly, rejects retired chain_scope_all/overnight_tail, and passes repo workflow hygiene', async () => {
     const live = verifyWorkflowVaultAndDualModeHygiene(process.cwd());
-    assert.deepEqual([live.ok, live.errors.length], [true, 0], `Workflow hygiene failed: ${live.errors.join(' | ')}`);
+    assert.deepEqual([live.ok, live.workflowCount, live.dbJobCount, live.setupActionCount, live.errors.length], [true, 10, 27, 27, 0], `Workflow hygiene failed: ${live.errors.join(' | ')}`);
 
     const wf = await loadWorkflowText('related-pins-crawler.yml');
     assert.match(wf, /^\s{6}dispatch_lease_token:/m);
     assert.equal(/^\s{6}chain_scope_all:/m.test(wf), false, 'Retired chain_scope_all input must be absent');
-    assert.ok(!/^\s*DISPATCH_LEASE_TOKEN:/m.test(wf) && wf.includes('DISPATCH_LEASE_TOKEN="$(jq -r \'.inputs.dispatch_lease_token // ""\' "$GITHUB_EVENT_PATH"') && wf.includes('_mask "$DISPATCH_LEASE_TOKEN"'));
+    assert.equal(/^\s*DISPATCH_LEASE_TOKEN:/m.test(wf), false, 'DISPATCH_LEASE_TOKEN must never appear in YAML env:');
+    assert.equal((wf.match(/source \.\/\.github\/actions\/mask-inputs\/mask\.sh/g) || []).length, 5);
+    assert.equal((wf.match(/pae_read_and_mask_event_input dispatch_lease_token DISPATCH_LEASE_TOKEN raw/g) || []).length, 3);
 
     const validTok = crypto.randomUUID();
     let fetches = 0;

@@ -14,7 +14,7 @@ import { pruneDeadZeroOneCreators } from '../src/modules/creators/competitors-se
 import { trackCompetitor, syncCompetitorProfile } from '../src/modules/creators/competitors-profile-sync.mjs';
 import { upsertTrackedCompetitorProfileSql, upsertSyncedCompetitorProfileSql } from '../src/modules/creators/competitors-profile-upsert-sql.mjs';
 import { runWorkerForTest } from '../scripts/creator-profile-metrics.mjs';
-import { buildCreatorProfileMetricRecord } from '../scripts/lib/creator-profile-metrics-record.mjs';
+import { buildCreatorProfileMetricRecord } from '../src/modules/creators/creator-profile-metric-builder.mjs';
 import { upsertCreatorProfileMetricsBatch } from '../scripts/lib/creator-profile-metrics-queries.mjs';
 import { runPhase1ABatchPulse } from '../scripts/lib/creator-velocity-phase1a.mjs';
 import { runPhase1BWatchlistFullSweep } from '../scripts/lib/creator-velocity-phase1b.mjs';

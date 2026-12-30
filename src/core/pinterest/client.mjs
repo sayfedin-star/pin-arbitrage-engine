@@ -20,7 +20,7 @@ import {
   buildBaseXhrHeaders, extractRetryAfterHeader, isPinterestRateLimitedHeader,
   stripAllCookiesFromHeaders, resolveUrlCookieZone, randomJitterMs, sleep,
   parseRetryAfterSeconds, resolveEffectiveZoneForUrl, normalizeHeadersToPlainObject,
-  mergeHeadersCaseInsensitive, enforceCookieZoneHeaders
+  mergeHeadersCaseInsensitive, enforceCookieZoneHeaders, assertVpsZeroAuthCookieEgress
 } from './client-transport.mjs';
 import { sanitizeOutgoingHeaders } from './header-encoding.mjs';
 
@@ -156,7 +156,7 @@ export async function pinterestFetch(url, options = {}) {
     dispatcher = undefined, fetchImpl = undefined, skipCircuitBreaker = false,
     zone = 'ZERO_COOKIE', cookie = '', headers: incomingHeaders = {},
     aimdController = globalPinterestAimdController, authHooks = null, authState = null,
-    deferAuthSuccess = false, ...restInit
+    deferAuthSuccess = false, env: runtimeEnv = undefined, ...restInit
   } = options;
 
   const effectiveZone = resolveEffectiveZoneForUrl(url, zone);
@@ -165,6 +165,7 @@ export async function pinterestFetch(url, options = {}) {
   if (callerSignal?.aborted) throw callerSignal.reason || new DOMException('The operation was aborted.', 'AbortError');
 
   const outgoingHeaders = sanitizeOutgoingHeaders(enforceCookieZoneHeaders(mergeHeadersCaseInsensitive({}, normalizeHeadersToPlainObject(incomingHeaders)), { zone: effectiveZone, cookie, url, method: restInit.method }));
+  assertVpsZeroAuthCookieEgress({ zone: effectiveZone, headers: outgoingHeaders, url, method: restInit.method, ...(runtimeEnv !== undefined ? { env: runtimeEnv } : {}) });
   const hasAuthCookieHeader = Boolean(effectiveZone === 'AUTH_COOKIE' && Object.keys(outgoingHeaders).some((k) => k.toLowerCase() === 'cookie' && String(outgoingHeaders[k] || '').trim().length > 0));
   const defaultBreaker = resolvePinterestCircuitBreaker(url, { isAuth: hasAuthCookieHeader });
   const hookBreaker = (circuitBreaker === undefined && hasAuthCookieHeader && typeof authHooks?.getCircuitBreaker === 'function') ? authHooks.getCircuitBreaker() : null;

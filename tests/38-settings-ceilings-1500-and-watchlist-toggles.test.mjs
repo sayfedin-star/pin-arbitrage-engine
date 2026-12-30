@@ -19,6 +19,7 @@ import { DEFAULT_NEWBORN_SETTINGS, normalizeNewbornSettings } from '../src/modul
 import { applyWorkspaceExtractionTargetsToSettings } from '../src/modules/newborn/harvester-db.mjs';
 import { buildHuntOverridesFromBody } from '../src/routes/newborn-helpers.mjs';
 import { buildWorkspaceExternalDomainsCteSql } from '../src/modules/domains/enrichment-scope-sql.mjs';
+import { execComposedSql } from '../src/lib/sql-fragments.mjs';
 import { getDatabaseEnrichmentStats } from '../src/modules/domains/whois-age-service.mjs';
 import { getDatabaseMonetizationStats } from '../src/modules/domains/ad-network-service.mjs';
 import { isWatchlistFullSweepDue, loadWatchlistCreatorContext, stampWatchlistCreatorSweep, runPhase1BWatchlistFullSweep } from '../scripts/creator-velocity-crawler.mjs';
@@ -449,6 +450,10 @@ describe('38. Empirical Ceilings, 1500 Defaults & Dual Independent Watchlist Tog
     const globalEnrichSql = restrictedAdsSql.calls[1].sql;
     assert.ok(globalEnrichSql.includes('COALESCE(ws.watchlist_daily_metrics_enabled, TRUE) = TRUE'));
     assert.ok(globalEnrichSql.includes('COALESCE(ws_dm.watchlist_daily_metrics_enabled, TRUE) = FALSE'));
-    assert.ok(buildWorkspaceExternalDomainsCteSql(1).strings.join('').includes('ws_pin_universe'));
+    const wsCteSql = createMockSql(() => []);
+    await execComposedSql(wsCteSql, ['', ' SELECT domain FROM scoped_external_domains;'], buildWorkspaceExternalDomainsCteSql(1));
+    const wsDomainsCteText = wsCteSql.calls[0].sql;
+    assert.ok(wsDomainsCteText.includes('ws_pin_universe') && wsDomainsCteText.includes('scoped_external_domains'));
+    assert.ok(wsDomainsCteText.includes('COALESCE(ws.watchlist_daily_metrics_enabled, TRUE) = TRUE'));
   });
 });

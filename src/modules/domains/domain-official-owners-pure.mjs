@@ -13,6 +13,7 @@ import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { parseJsonObject, parseJsonArray } from '../../utils.mjs';
 import { normalizePinterestUsername } from '../../domain/normalizers.mjs';
 import { parseStrictPositiveInt } from '../../lib/validators.mjs';
+import { creatorPositiveTelemetrySql } from '../../lib/sql-guards.mjs';
 import { normalizeExternalDomain } from '../../domain/pin-intelligence-domain.mjs';
 import {
   normalizeDomainOfficialUser,
@@ -253,6 +254,7 @@ export async function loadWorkspaceCreatorStatuses(sql, workspaceId, usernames =
   }
 
   let rows = [];
+  const positiveTelemetrySql = creatorPositiveTelemetrySql(sql, 'cp', { allowUnsynced: true });
   try {
     rows = await sql`
       WITH target_handles AS (
@@ -272,13 +274,7 @@ export async function loadWorkspaceCreatorStatuses(sql, workspaceId, usernames =
           cp.id IS NOT NULL
           AND COALESCE(cp.profile_status, 'active') NOT IN ('personal', 'removed_404')
           AND cp.deleted_at IS NULL
-          AND (
-            cp.last_synced_at IS NULL
-            OR (
-              (COALESCE(cp.monthly_reach, 0) > 0 OR COALESCE(cp.profile_views, 0) > 0)
-              AND NOT (COALESCE(cp.monthly_reach, 0) = 1 AND COALESCE(cp.profile_views, 0) = 1)
-            )
-          )
+          AND ${positiveTelemetrySql}
           AND (
             EXISTS (
               SELECT 1

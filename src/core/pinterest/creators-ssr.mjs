@@ -10,12 +10,16 @@ import {
   getDefaultDispatcher,
   pinterestFetch
 } from './client.mjs';
-import { decodeHtmlEntities, normalizePinterestUsername, normalizeUtcTimestampIso } from '../../domain/normalizers.mjs';
-import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
-import { parseCleanMetric } from './pin-metrics.mjs';
-import { normalizeBoardVase } from './creators-pidgets.mjs';
+import { normalizePinterestUsername } from '../../domain/normalizers.mjs';
+import {
+  normalizePinterestCreatorProfilePayload,
+  normalizeSsrBoardRecord,
+  parseSsrIsoTimestamp
+} from './creators-profile-parser.mjs';
 import { extractScriptBlocks } from './html-scan-helpers.mjs';
 import { cancelResponseBody, readBoundedResponseText } from '../../lib/bounded-response.mjs';
+
+export { parseSsrIsoTimestamp };
 
 const MAX_CREATOR_SSR_HTML_BYTES = 5 * 1024 * 1024;
 const SSR_ACCOUNTS_HOST_RE = /^accounts\.pinterest\.[a-z]{2,}(?:\.[a-z]{2,})?$/i;
@@ -54,12 +58,6 @@ function inspectSsrFinalUrl(rawUrl, cleanUser = '') {
   } catch (_) {
     return { isSoftBlock: false, isShowErrorRoot: false };
   }
-}
-
-export function parseSsrIsoTimestamp(rawVal) {
-  if (!rawVal) return null;
-  const d = new Date(rawVal);
-  return Number.isFinite(d.getTime()) ? d.toISOString() : null;
 }
 
 /**
@@ -173,33 +171,7 @@ export async function fetchUserProfileUnauth(username, options = {}) {
           if (state.boards && typeof state.boards === 'object') {
             for (const b of Object.values(state.boards)) {
               if (b && b.id && !String(b.id).startsWith('-')) {
-                const coverImg = sanitizeHttpUrl(
-                  b.image_cover_hd_url || b.image_cover_url || b.images?.['736x']?.url || b.images?.['236x']?.url || b.image_thumbnail_url || ''
-                ) || null;
-                const boardVase = normalizeBoardVase(b.board_vase || [], { decodeText });
-                const desc = decodeText ? decodeHtmlEntities(b.description || '') : String(b.description || '');
-                const boardCreatedAt = parseSsrIsoTimestamp(b.created_at);
-                const sectionCount = parseCleanMetric(b.section_count || 0);
-
-                initialBoards.push({
-                  board_id: String(b.id),
-                  name: decodeText ? decodeHtmlEntities(b.name || 'Untitled Board') : String(b.name || 'Untitled Board'),
-                  url: sanitizeHttpUrl(b.url || '', { pinterestBase: true }),
-                  pin_count: parseCleanMetric(b.pin_count || 0, 0, { preserveCeiling: true, cap: 0 }),
-                  follower_count: parseCleanMetric(b.follower_count || 0, 0, { preserveCeiling: true, cap: 0 }),
-                  board_created_at: boardCreatedAt,
-                  created_at: boardCreatedAt,
-                  section_count: sectionCount,
-                  image_cover_url: coverImg,
-                  board_vase: boardVase,
-                  description: desc,
-                  metadata: {
-                    image_cover_url: coverImg,
-                    board_vase: boardVase,
-                    description: desc,
-                    section_count: sectionCount
-                  }
-                });
+                initialBoards.push(normalizeSsrBoardRecord(b, { decodeText }));
               }
             }
           }
@@ -233,48 +205,8 @@ export async function fetchUserProfileUnauth(username, options = {}) {
       };
     }
 
-    const monthlyViews = parseCleanMetric(userData.profile_views ?? userData.monthly_views ?? 0, 0, { preserveCeiling: true, cap: 0 });
-    const monthlyReach = parseCleanMetric(userData.profile_reach ?? userData.monthly_reach ?? userData.reach ?? 0, 0, { preserveCeiling: true, cap: 0 });
-    const followerCount = parseCleanMetric(userData.follower_count ?? 0, 0, { preserveCeiling: true, cap: 0 });
-    const followingCount = parseCleanMetric(userData.following_count ?? 0, 0, { preserveCeiling: true, cap: 0 });
-    const pinCount = parseCleanMetric(userData.pin_count ?? userData.total_pins ?? 0, 0, { preserveCeiling: true, cap: 0 });
-    const boardCount = parseCleanMetric(userData.board_count ?? userData.total_boards ?? initialBoards.length, 0, { preserveCeiling: true, cap: 0 });
-    const lastPinSaveIso = normalizeUtcTimestampIso(userData.last_pin_save_time);
-    const isPartner = userData.is_partner !== undefined ? Boolean(userData.is_partner) : undefined;
-    const rawAccountType = typeof userData.account_type === 'string' && userData.account_type.trim() ? userData.account_type.trim().toLowerCase() : null;
-    const accountType = rawAccountType || (isPartner === true ? 'business' : (isPartner === false ? 'personal' : undefined));
-    const hasBusinessReach = Boolean(monthlyReach > 0 || monthlyViews > 0);
-
     return {
-      ok: true,
-      httpStatus: 200,
-      username: cleanUser,
-      display_name: decodeHtmlEntities(userData.full_name || cleanUser),
-      avatar_url: sanitizeHttpUrl(userData.image_xlarge_url || userData.image_large_url || userData.image_medium_url || '') || null,
-      bio: decodeHtmlEntities(userData.about || ''),
-      website_url: sanitizeDestinationUrl(userData.website_url || userData.domain_url || '') || null,
-      monthly_views: monthlyViews,
-      profile_views: monthlyViews,
-      total_audience: monthlyReach,
-      monthly_reach: monthlyReach,
-      follower_count: followerCount,
-      following_count: followingCount,
-      pin_count: pinCount,
-      total_pins: pinCount,
-      board_count: boardCount,
-      total_boards: boardCount,
-      account_created_at: userData.created_at || null,
-      last_pin_save_time: lastPinSaveIso,
-      pinterest_id: userData.id ? String(userData.id) : null,
-      group_board_count: userData.group_board_count !== undefined ? parseCleanMetric(userData.group_board_count, 0) : undefined,
-      domain_verified: userData.domain_verified !== undefined ? Boolean(userData.domain_verified) : undefined,
-      is_verified_merchant: userData.is_verified_merchant !== undefined ? Boolean(userData.is_verified_merchant) : undefined,
-      is_partner: isPartner,
-      account_type: accountType,
-      has_business_reach_metrics: hasBusinessReach,
-      has_catalog: userData.has_catalog !== undefined ? Boolean(userData.has_catalog) : undefined,
-      video_pin_count: userData.video_pin_count !== undefined ? parseCleanMetric(userData.video_pin_count, 0) : undefined,
-      story_pin_count: userData.story_pin_count !== undefined ? parseCleanMetric(userData.story_pin_count, 0) : undefined,
+      ...normalizePinterestCreatorProfilePayload(userData, cleanUser, { fallbackBoardCount: initialBoards.length }),
       initial_boards: initialBoards
     };
   } catch (err) {
@@ -376,34 +308,9 @@ export async function fetchBoardDetailUnauth(username, boardSlugOrName, options 
       return { ok: false, status: 404, error: 'board_not_found_in_ssr' };
     }
 
-    const coverImg = sanitizeHttpUrl(
-      targetBoard.image_cover_hd_url || targetBoard.image_cover_url || targetBoard.images?.['736x']?.url || targetBoard.images?.['236x']?.url || targetBoard.image_thumbnail_url || ''
-    ) || null;
-    const boardVase = normalizeBoardVase(targetBoard.board_vase || [], { decodeText });
-    const desc = decodeText ? decodeHtmlEntities(targetBoard.description || '') : String(targetBoard.description || '');
-    const boardCreatedAt = parseSsrIsoTimestamp(targetBoard.created_at);
-    const sectionCount = parseCleanMetric(targetBoard.section_count || 0);
-
     return {
       ok: true,
-      board_id: String(targetBoard.id || ''),
-      name: decodeText ? decodeHtmlEntities(targetBoard.name || 'Untitled Board') : String(targetBoard.name || 'Untitled Board'),
-      slug: cleanSlug,
-      url: sanitizeHttpUrl(targetBoard.url || '', { pinterestBase: true }) || `https://www.pinterest.com/${encodeURIComponent(cleanUser)}/${encodeURIComponent(cleanSlug)}/`,
-      pin_count: parseCleanMetric(targetBoard.pin_count || 0, 0, { preserveCeiling: true, cap: 0 }),
-      follower_count: parseCleanMetric(targetBoard.follower_count || 0, 0, { preserveCeiling: true, cap: 0 }),
-      board_created_at: boardCreatedAt,
-      created_at: boardCreatedAt,
-      section_count: sectionCount,
-      image_cover_url: coverImg,
-      board_vase: boardVase,
-      description: desc,
-      metadata: {
-        image_cover_url: coverImg,
-        board_vase: boardVase,
-        description: desc,
-        section_count: sectionCount
-      }
+      ...normalizeSsrBoardRecord(targetBoard, { cleanUser, cleanSlug, decodeText, includeSlug: true })
     };
   } catch (err) {
     return { ok: false, error: err.message };

@@ -35,7 +35,9 @@ const STAGE_GATE_EXPECTED = Object.freeze([
   ['crawler-pipeline.yml', ['dispatch', 'crawl-fleet', 'consolidate']],
   ['taxonomy-harvester.yml', ['plan-fleet', 'harvest-shard', 'finalize-and-notify']],
   ['creator-profile-metrics.yml', ['plan-metrics', 'sync-metrics', 'finalize-and-notify']],
-  ['domain-intelligence.yml', ['plan-domains', 'enrich-domains', 'notify-cache']]
+  ['domain-intelligence.yml', ['plan-domains', 'enrich-domains', 'notify-cache']],
+  ['newborn-hunter.yml', ['dispatch', 'hunter-fleet', 'consolidate']],
+  ['related-pins-crawler.yml', ['check-seeds', 'crawl-seeds', 'plan-enrich', 'enrich-candidates', 'consolidate']]
 ]);
 
 async function buildLiveBaselineRepoMap() {
@@ -146,10 +148,10 @@ function extractStepIfByEndpoint(wfText, jobName, endpointSubstr) {
   return collectMultilineKeyEntries(normalizeStepLines(matched), new Set(['if']))[0]?.value || '';
 }
 
-describe('187.1 Live 9-Workflow Hygiene, 26-Job DB Parity & Pillar 2 Contracts', () => {
-  it('passes live 9-workflow hygiene [ok, 9, 26, 26, 0] and locks Stages 1-5 finalize-gate & Stages 1-2 fanout split', async () => {
+describe('187.1 Live 10-Workflow Hygiene, 27-Job DB Parity & Pillar 2 Contracts', () => {
+  it('passes live 10-workflow hygiene [ok, 10, 27, 27, 0] and locks all 7 workflow finalize-gate jobs & Stages 1-2 fanout split', async () => {
     const live = verifyWorkflowVaultAndDualModeHygiene(process.cwd());
-    assert.deepEqual([live.ok, live.workflowCount, live.dbJobCount, live.setupActionCount, live.errors.length], [true, 9, 26, 26, 0]);
+    assert.deepEqual([live.ok, live.workflowCount, live.dbJobCount, live.setupActionCount, live.errors.length], [true, 10, 27, 27, 0]);
     assert.equal(live.dbJobs.some((j) => j.endsWith(':finalize-gate')), false, 'finalize-gate must NEVER register as a DB job');
 
     const closure = inspectStaticImportClosure('scripts/lib/workflow-hygiene-gates.mjs', process.cwd());
@@ -194,7 +196,7 @@ describe('187.1 Live 9-Workflow Hygiene, 26-Job DB Parity & Pillar 2 Contracts',
 });
 
 describe('187.2 Behavioral Expression Truth Tables for Live finalize-gate & Cache-vs-Fan-Out Split', () => {
-  it('evaluates all 5 live finalize-gate if: expressions fail-closed on failure/cancelled while allowing success/skipped', async () => {
+  it('evaluates all 7 live finalize-gate if: expressions fail-closed on failure/cancelled while allowing success/skipped', async () => {
     for (const [wfName, deps] of STAGE_GATE_EXPECTED) {
       const wfText = await loadWorkflowText(wfName);
       const { headerLines } = splitJobSteps(splitWorkflowJobs(wfText).get('finalize-gate'));
@@ -277,23 +279,27 @@ describe('187.3 Negative Synthetic Regression Locks (withTempSyntheticRepo, 0 no
     const base = await buildLiveBaselineRepoMap();
     await withTempSyntheticRepo('pae-187-base-', base, (rootDir) => {
       const res = verifyWorkflowVaultAndDualModeHygiene(rootDir);
-      assert.deepEqual([res.ok, res.workflowCount, res.dbJobCount, res.setupActionCount, res.errors.length], [true, 9, 26, 26, 0]);
+      assert.deepEqual([res.ok, res.workflowCount, res.dbJobCount, res.setupActionCount, res.errors.length], [true, 10, 27, 27, 0]);
     });
 
-    const stripFinalizeGate = (yaml) => yaml.replace(/\n  # =+\n  # STAGE 3: Fail-Closed Terminal Gate[\s\S]*$/, '\n');
+    const stripFinalizeGate = (yaml) => yaml.replace(/\n  # =+\n  # STAGE \d+: Fail-Closed Terminal Gate[\s\S]*$/, '\n');
     const kwi = base['.github/workflows/keyword-intelligence-velocity.yml'];
     const cr = base['.github/workflows/crawler-pipeline.yml'];
     const tax = base['.github/workflows/taxonomy-harvester.yml'];
     const cpm = base['.github/workflows/creator-profile-metrics.yml'];
     const dom = base['.github/workflows/domain-intelligence.yml'];
+    const nb = base['.github/workflows/newborn-hunter.yml'];
+    const rp = base['.github/workflows/related-pins-crawler.yml'];
 
     const cases = [
-      // Missing finalize-gate on every single Stage 1..5
+      // Missing finalize-gate on every single Stage 1..5 + Newborn + Related Pins
       ['missing finalize-gate Stage 1', '.github/workflows/keyword-intelligence-velocity.yml', stripFinalizeGate(kwi), /missing fail-closed terminal job "finalize-gate"/],
       ['missing finalize-gate Stage 2', '.github/workflows/crawler-pipeline.yml', stripFinalizeGate(cr), /missing fail-closed terminal job "finalize-gate"/],
       ['missing finalize-gate Stage 3', '.github/workflows/taxonomy-harvester.yml', stripFinalizeGate(tax), /missing fail-closed terminal job "finalize-gate"/],
       ['missing finalize-gate Stage 4', '.github/workflows/creator-profile-metrics.yml', stripFinalizeGate(cpm), /missing fail-closed terminal job "finalize-gate"/],
       ['missing finalize-gate Stage 5', '.github/workflows/domain-intelligence.yml', stripFinalizeGate(dom), /missing fail-closed terminal job "finalize-gate"/],
+      ['missing finalize-gate Newborn', '.github/workflows/newborn-hunter.yml', stripFinalizeGate(nb), /missing fail-closed terminal job "finalize-gate"/],
+      ['missing finalize-gate Related Pins', '.github/workflows/related-pins-crawler.yml', stripFinalizeGate(rp), /missing fail-closed terminal job "finalize-gate"/],
       // finalize-gate hardening violations
       ['finalize-gate ubuntu-latest', '.github/workflows/domain-intelligence.yml', dom.replace(/(finalize-gate:[\s\S]*?)runs-on: ubuntu-slim/, '$1runs-on: ubuntu-latest'), /\[job:finalize-gate\]: must use runs-on: ubuntu-slim/],
       ['finalize-gate timeout > 5', '.github/workflows/domain-intelligence.yml', dom.replace(/(finalize-gate:[\s\S]*?)timeout-minutes: 5/, '$1timeout-minutes: 10'), /\[job:finalize-gate\]: timeout-minutes must be 1\.\.5/],

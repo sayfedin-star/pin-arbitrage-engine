@@ -190,7 +190,7 @@ describe('75. Phase 2 Pillar 2D — Performance, DB JIT & Cache Hygiene', () => 
 
       // POST /api/workspaces/cookies/test
       const s1PreProbe = counts.settingsWs1;
-      const probeRes = await app.inject({ method: 'POST', url: '/api/workspaces/cookies/test', headers: hWs1 });
+      const probeRes = await app.inject({ method: 'POST', url: '/api/workspaces/cookies/test', headers: hWs1, payload: { execution_mode: 'direct' } });
       assert.equal(probeRes.statusCode, 200);
       assert.match(String(probeRes.headers['cache-control'] || ''), /no-store/i);
       const disc1AfterProbe = await app.inject({ method: 'GET', url: '/discover', headers: hWs1 });

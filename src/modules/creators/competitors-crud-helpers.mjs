@@ -17,7 +17,12 @@ import {
   normalizeCreatorRoleFilter,
   normalizeCreatorSurfaceFilter
 } from '../../lib/validators.mjs';
-import { makeRawSqlFragment as makeRawFrag } from '../../lib/sql-guards.mjs';
+import {
+  assertSafeTableAlias,
+  creatorPositiveTelemetrySql,
+  makeRawSqlFragment as makeRawFrag
+} from '../../lib/sql-guards.mjs';
+import { buildSqlOrFrag } from '../../lib/sql-fragments.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { buildCampaignPinMembershipUnionSql } from '../workspaces/campaign-scope-sql.mjs';
 import { buildPinCreatorHandlesLateralSql } from '../workspaces/campaign-creators-surface-sql.mjs';
@@ -35,16 +40,14 @@ export const CREATORS_CSV_CHUNK_SIZE = 200;
 export const CREATORS_CSV_MAX_ROWS = 10_000;
 
 export function buildAliveCreatorPredSql(sql, alias = 'cp') {
-  const p = alias ? `${alias}.` : '';
-  return makeRawFrag(sql, `(
-    COALESCE(${p}profile_status, 'active') <> 'personal'
+  const safeAlias = alias ? assertSafeTableAlias(alias) : 'competitor_profiles';
+  const p = alias ? `${safeAlias}.` : '';
+  const posOrUnsyncedSql = creatorPositiveTelemetrySql(sql, safeAlias, { coalesce: true, allowUnsynced: true });
+  return buildSqlOrFrag(sql, (t, raw) => t`(
+    COALESCE(${raw(`${p}profile_status`)}, 'active') <> 'personal'
     AND (
-      ${p}last_synced_at IS NULL
-      OR COALESCE(${p}profile_status, '') = 'removed_404'
-      OR (
-        (COALESCE(${p}monthly_reach, 0) > 0 OR COALESCE(${p}profile_views, 0) > 0)
-        AND NOT (COALESCE(${p}monthly_reach, 0) = 1 AND COALESCE(${p}profile_views, 0) = 1)
-      )
+      COALESCE(${raw(`${p}profile_status`)}, '') = 'removed_404'
+      OR ${posOrUnsyncedSql}
     )
   )`);
 }

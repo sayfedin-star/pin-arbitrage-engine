@@ -372,10 +372,10 @@ describe('181.4 Stage 2/3/4/5/Related Sizing, Target #2 (0 ANALYZE), Target #6 (
     await runCreatorFleetConsolidate({ sql: consSql, env: { MODE: 'creator_sweep' }, pruneDeadZeroOneCreatorsFn: async () => ({ deleted_count: 0 }) });
     assert.equal(consSql.calls.some((c) => /\bANALYZE\b/i.test(c.sql)), false);
 
-    // Stage 3 (100), Stage 4 (200), Stage 5 (75)
-    assert.deepEqual([computeDynamicShardPlan(100).shardCount, computeDynamicShardPlan(101).shardCount, computeDynamicShardPlan(2000, { triggerSource: 'overnight' }).shardCount], [1, 2, 20]);
-    assert.deepEqual([computeCreatorMetricsShardCount(200), computeCreatorMetricsShardCount(201), computeCreatorMetricsShardCount(4000, { triggerSource: 'overnight' })], [1, 2, 20]);
-    assert.deepEqual([computeDomainShardCount(75), computeDomainShardCount(76), computeDomainShardCount(1500, { triggerSource: 'overnight' })], [1, 2, 20]);
+    // Stage 3 (100), Stage 4 (200), Stage 5 (75) — overnight regime capped at OVERNIGHT_CAP = 16
+    assert.deepEqual([computeDynamicShardPlan(100).shardCount, computeDynamicShardPlan(101).shardCount, computeDynamicShardPlan(2000, { triggerSource: 'overnight' }).shardCount], [1, 2, 16]);
+    assert.deepEqual([computeCreatorMetricsShardCount(200), computeCreatorMetricsShardCount(201), computeCreatorMetricsShardCount(4000, { triggerSource: 'overnight' })], [1, 2, 16]);
+    assert.deepEqual([computeDomainShardCount(75), computeDomainShardCount(76), computeDomainShardCount(1500, { triggerSource: 'overnight' })], [1, 2, 16]);
   });
 
   it('removes legacy duplicate matrix fields/env vars (Target #6) and enforces Related Pins plan-enrich snapping & 400/80 ceiling (Target #7)', async () => {
@@ -397,7 +397,7 @@ describe('181.4 Stage 2/3/4/5/Related Sizing, Target #2 (0 ANALYZE), Target #6 (
       assert.deepEqual([cfgCanonical.hasExplicitKeywordIdsEnv, cfgCanonical.hasExplicitAllKeywordIdsEnv], [true, true]);
     });
 
-    // Related Pins plan-enrich divisor-of-20 snapping across fanout (6->5), interactive (20->20), overnight_tail (20->20)
+    // Related Pins plan-enrich divisor-of-20 snapping across fanout (6->5), interactive (20->20), overnight_tail (16->10)
     const runPlanEnrich = (candCount, triggerSource) => withPatchedEnv({
       WORKSPACE_ID: '1', FOLDER_ID: '', GITHUB_OUTPUT: '', TRIGGER_SOURCE: triggerSource,
       TARGET_PIN_ID: '100000000001,100000000002'
@@ -416,7 +416,7 @@ describe('181.4 Stage 2/3/4/5/Related Sizing, Target #2 (0 ANALYZE), Target #6 (
       (await runPlanEnrich(15000, 'fanout')).enrichShardCount,
       (await runPlanEnrich(15000, 'interactive')).enrichShardCount,
       (await runPlanEnrich(15000, 'overnight_tail')).enrichShardCount
-    ], [1, 4, 5, 20, 20]);
+    ], [1, 4, 5, 20, 10]);
 
     // Target #7: per-seed default 80 and shared shard-level { remaining: 400 } ceiling across 6 seeds
     const makeCandidates = (prefix, count) => Array.from({ length: count }, (_, i) => ({

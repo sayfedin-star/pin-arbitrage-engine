@@ -3,23 +3,31 @@
  *
  * Provider-neutral Stage-0 taxonomy harvest manifest store (`trends_cache` `harvest_manifest`
  * snapshot SSOT — zero `MANIFEST_GZ_B64` env vars, zero Linux `E2BIG` risk, zero racy live
- * re-queries), atomic shard interruption telemetry, dynamic 1..20 shard planner, and modulo slicer.
+ * re-queries), lock-free per-shard signal rows (`harvest_manifest_sig` `:s0..:s19`, bounded 2h TTL),
+ * dynamic 1..20 shard planner, and modulo slicer.
  * Imports ONLY built-in Node core modules + `../../src/lib/fleet-lane-budget.mjs` +
- * `./trends-cache-manifest-ssot.mjs` + L0/L1 pure helpers (0 third-party deps, `<= 255 NL`).
+ * `./trends-cache-manifest-ssot.mjs` + L0/L1 pure helpers (0 third-party deps, `<= 220 NL`).
  */
 
-import crypto from 'node:crypto';
 import { resolveOptionAShardCount } from './fleet-matrix.mjs';
 import { resolveFleetLaneBudget } from '../../src/lib/fleet-lane-budget.mjs';
-import { deleteTrendsCacheManifestSnapshot } from './trends-cache-manifest-ssot.mjs';
+import {
+  TRANSIENT_MANIFEST_TTL_SECONDS,
+  buildTrendsCacheManifestKey,
+  saveTrendsCacheManifestSnapshot,
+  loadTrendsCacheManifestSnapshot,
+  deleteTrendsCacheManifestSnapshot
+} from './trends-cache-manifest-ssot.mjs';
 import { clampPgVarchar, stripPgNulAndLoneSurrogates } from '../../src/domain/pg-payload-guards.mjs';
 import { normalizeCountryCode as normalizeCountry } from '../../src/domain/normalizers.mjs';
-import { jsonbParam } from '../../src/utils.mjs';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 
 export const MAX_TAXONOMY_SHARDS = 20;
 const TAXONOMY_TERMS_PER_SHARD = 100;
 const MANIFEST_CACHE_KIND = 'harvest_manifest';
+const MANIFEST_SIGNAL_CACHE_KIND = 'harvest_manifest_sig';
+const MAX_SHARD_SIGNAL_DELTA = 100_000_000;
+const MAX_AGGREGATED_SIGNAL = 999_999_999;
 
 function normalizeManifestPairs(dueTerms = []) {
   if (!Array.isArray(dueTerms) || dueTerms.length === 0) return [];
@@ -49,19 +57,36 @@ function pairsToManifestItems(pairs = []) {
   return items;
 }
 
+function clampShardIndex(workerIndex) {
+  const n = Math.trunc(Number(workerIndex));
+  if (!Number.isFinite(n) || n < 0) return 0;
+  return Math.min(MAX_TAXONOMY_SHARDS - 1, n);
+}
+
+function buildHarvestSignalKey(cleanKey, shardIdx) {
+  return `${cleanKey.slice(0, 245)}:s${shardIdx}`;
+}
+
+function buildAllHarvestSignalKeys(cleanKey) {
+  const prefix = cleanKey.slice(0, 245);
+  return Array.from({ length: MAX_TAXONOMY_SHARDS }, (_, i) => `${prefix}:s${i}`);
+}
+
 /**
  * Builds a unique deterministic `trends_cache.filter_key` for a Stage-0 manifest snapshot.
  */
 export function buildHarvestManifestSnapshotKey({
   mode = 'scheduled_due', workspaceId = null, folderId = null, keywordId = null, clusterId = null, country = 'US'
 } = {}) {
-  const cleanMode = String(mode || 'scheduled_due').trim().toLowerCase().replace(/[^a-z0-9_]/g, '') || 'scheduled_due';
   const scopeTag = clusterId ? `c${clusterId}`
     : (folderId ? `f${folderId}`
       : (keywordId ? `k${keywordId}` : (workspaceId ? `w${workspaceId}` : 'all')));
-  const cc = normalizeCountry(country);
-  const nonce = crypto.randomBytes(6).toString('hex');
-  return `manifest:${cleanMode}:${scopeTag}:${cc}:${Date.now()}:${nonce}`.slice(0, 255);
+  return buildTrendsCacheManifestKey({
+    prefix: 'manifest',
+    mode: mode || 'scheduled_due',
+    scopeTag,
+    country: normalizeCountry(country)
+  });
 }
 
 /**
@@ -75,7 +100,6 @@ export async function saveHarvestManifestSnapshot(sql, {
   const pairs = normalizeManifestPairs(items);
   if (typeof sql !== 'function' || !cleanKey || pairs.length === 0) return { saved: false, key: cleanKey, count: 0 };
   const cc = normalizeCountry(country);
-  const safeTtl = Math.max(300, Math.min(86400, Math.trunc(Number(ttlSeconds) || 21600)));
   const payload = {
     version: 1,
     mode: stripPgNulAndLoneSurrogates(mode || 'scheduled_due').trim().toLowerCase(),
@@ -85,63 +109,81 @@ export async function saveHarvestManifestSnapshot(sql, {
     count: pairs.length,
     items: pairs
   };
-  const jsonVal = jsonbParam(sql, payload);
-  try {
-    await sql`
-      INSERT INTO trends_cache (cache_kind, country, filter_key, payload, expires_at, updated_at)
-      VALUES (${MANIFEST_CACHE_KIND}, ${cc}, ${cleanKey}, ${jsonVal}, NOW() + make_interval(secs => ${safeTtl}::double precision), NOW())
-      ON CONFLICT (cache_kind, country, filter_key) DO UPDATE SET
-        payload = EXCLUDED.payload, expires_at = EXCLUDED.expires_at, updated_at = NOW();
-    `;
-    return { saved: true, key: cleanKey, count: pairs.length };
-  } catch (err) {
-    if (isFatalPgSqlError(err)) throw err;
-    throw err;
-  }
+  const saved = await saveTrendsCacheManifestSnapshot(sql, {
+    cacheKind: MANIFEST_CACHE_KIND,
+    country: cc,
+    key: cleanKey,
+    payload,
+    ttlSeconds
+  });
+  return { saved, key: cleanKey, count: saved ? pairs.length : 0 };
 }
 
-const MAX_SHARD_SIGNAL_DELTA = 100_000_000;
-
 /**
- * Atomically records Stage-1 shard interruption telemetry (`soft_wall_clock_hit`, `rate_limited`,
- * `aborted`, `transient_errors`, `remaining_unprocessed`) on the `harvest_manifest` snapshot row
- * without clobbering concurrent sibling shards (explicit PG16 casts prevent `42P18` / `22P02` / `22003`).
+ * Records Stage-1 shard interruption telemetry (`soft_wall_clock_hit`, `rate_limited`,
+ * `aborted`, `transient_errors`, `remaining_unprocessed`) in a dedicated per-shard row
+ * (`cache_kind = 'harvest_manifest_sig'`, `filter_key = "${cleanKey.slice(0, 245)}:s${safeShardIdx}"`,
+ * `ttlSeconds = 7200`) — eliminating concurrent TOAST-rewriting `UPDATE` storms on `harvest_manifest`.
  */
 export async function recordHarvestManifestShardSignal(sql, {
-  key = '', country = 'US', softWallClockHit = false, rateLimited = false, aborted = false,
+  key = '', country = 'US', workerIndex = 0, softWallClockHit = false, rateLimited = false, aborted = false,
   transientErrors = 0, remainingUnprocessed = 0, nowMs = Date.now()
 } = {}) {
   const cleanKey = clampPgVarchar(key, 255, { trim: true });
   if (typeof sql !== 'function' || !cleanKey) return false;
   const cc = normalizeCountry(country);
+  const safeShardIdx = clampShardIndex(workerIndex);
+  const sigKey = buildHarvestSignalKey(cleanKey, safeShardIdx);
   const safeTransient = Math.min(MAX_SHARD_SIGNAL_DELTA, Math.max(0, Math.trunc(Number(transientErrors) || 0)));
   const safeRemaining = Math.min(MAX_SHARD_SIGNAL_DELTA, Math.max(0, Math.trunc(Number(remainingUnprocessed) || 0)));
   const safeNowMs = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
-  const nowIso = new Date(safeNowMs).toISOString();
-  try {
-    await sql`
-      UPDATE trends_cache
-      SET payload = (CASE WHEN jsonb_typeof(payload) = 'object' THEN payload ELSE '{}'::jsonb END)
-        || jsonb_build_object(
-          'soft_wall_clock_hit', (CASE WHEN jsonb_typeof(payload->'soft_wall_clock_hit') = 'boolean' THEN (payload->>'soft_wall_clock_hit')::boolean ELSE FALSE END) OR ${Boolean(softWallClockHit)}::boolean,
-          'rate_limited', (CASE WHEN jsonb_typeof(payload->'rate_limited') = 'boolean' THEN (payload->>'rate_limited')::boolean ELSE FALSE END) OR ${Boolean(rateLimited)}::boolean,
-          'aborted', (CASE WHEN jsonb_typeof(payload->'aborted') = 'boolean' THEN (payload->>'aborted')::boolean ELSE FALSE END) OR ${Boolean(aborted)}::boolean,
-          'transient_errors', LEAST(999999999::bigint, (CASE WHEN (payload->>'transient_errors') ~ '^[0-9]{1,9}$' THEN (payload->>'transient_errors')::bigint ELSE 0::bigint END) + ${safeTransient}::bigint)::int,
-          'remaining_unprocessed', LEAST(999999999::bigint, (CASE WHEN (payload->>'remaining_unprocessed') ~ '^[0-9]{1,9}$' THEN (payload->>'remaining_unprocessed')::bigint ELSE 0::bigint END) + ${safeRemaining}::bigint)::int,
-          'last_signal_at', ${nowIso}::text
-        ),
-        updated_at = NOW()
-      WHERE cache_kind = ${MANIFEST_CACHE_KIND} AND country = ${cc} AND filter_key = ${cleanKey} AND expires_at > NOW();
-    `;
-    return true;
-  } catch (err) {
-    if (isFatalPgSqlError(err)) throw err;
-    throw err;
+  const payload = {
+    worker_index: safeShardIdx,
+    soft_wall_clock_hit: Boolean(softWallClockHit),
+    rate_limited: Boolean(rateLimited),
+    aborted: Boolean(aborted),
+    transient_errors: safeTransient,
+    remaining_unprocessed: safeRemaining,
+    last_signal_at: new Date(safeNowMs).toISOString()
+  };
+  return saveTrendsCacheManifestSnapshot(sql, {
+    cacheKind: MANIFEST_SIGNAL_CACHE_KIND,
+    country: cc,
+    key: sigKey,
+    payload,
+    ttlSeconds: TRANSIENT_MANIFEST_TTL_SECONDS
+  });
+}
+
+function aggregateShardSignals(signalPayloads, fallbackPayload = null) {
+  if (signalPayloads.length > 0) {
+    let softWallClockHit = false;
+    let rateLimited = false;
+    let aborted = false;
+    let transientErrors = 0;
+    let remainingUnprocessed = 0;
+    for (const p of signalPayloads) {
+      if (p.soft_wall_clock_hit === true) softWallClockHit = true;
+      if (p.rate_limited === true) rateLimited = true;
+      if (p.aborted === true) aborted = true;
+      transientErrors = Math.min(MAX_AGGREGATED_SIGNAL, transientErrors + Math.max(0, Math.trunc(Number(p.transient_errors || 0))));
+      remainingUnprocessed = Math.min(MAX_AGGREGATED_SIGNAL, remainingUnprocessed + Math.max(0, Math.trunc(Number(p.remaining_unprocessed || 0))));
+    }
+    return { softWallClockHit, rateLimited, aborted, transientErrors, remainingUnprocessed };
   }
+  return {
+    softWallClockHit: Boolean(fallbackPayload?.soft_wall_clock_hit === true),
+    rateLimited: Boolean(fallbackPayload?.rate_limited === true),
+    aborted: Boolean(fallbackPayload?.aborted === true),
+    transientErrors: Math.min(MAX_AGGREGATED_SIGNAL, Math.max(0, Math.trunc(Number(fallbackPayload?.transient_errors || 0)))),
+    remainingUnprocessed: Math.min(MAX_AGGREGATED_SIGNAL, Math.max(0, Math.trunc(Number(fallbackPayload?.remaining_unprocessed || 0))))
+  };
 }
 
 /**
  * Loads a Stage-0 manifest snapshot from `public.trends_cache` (`cache_kind = 'harvest_manifest'`).
+ * When `includeMeta: true`, aggregates per-shard signal rows (`harvest_manifest_sig`, `:s0..:s19`)
+ * via exact `trends_cache_pkey` `filter_key = ANY(...)` lookup.
  * When `required: true`, fails closed with an Error if the key is missing, expired, or resolves to 0 items.
  */
 export async function loadHarvestManifestSnapshot(sql, { key = '', country = 'US', required = false, includeMeta = false } = {}) {
@@ -157,25 +199,28 @@ export async function loadHarvestManifestSnapshot(sql, { key = '', country = 'US
     return includeMeta ? { items: [], signals: emptySignals } : [];
   }
   try {
-    const rows = await sql`
-      SELECT payload FROM trends_cache
-      WHERE cache_kind = ${MANIFEST_CACHE_KIND} AND country = ${cc} AND filter_key = ${cleanKey} AND expires_at > NOW()
-      LIMIT 1;
-    `;
-    const payload = Array.isArray(rows) ? rows[0]?.payload : null;
+    const payload = await loadTrendsCacheManifestSnapshot(sql, {
+      cacheKind: MANIFEST_CACHE_KIND,
+      country: cc,
+      key: cleanKey
+    });
     const items = payload && typeof payload === 'object' ? pairsToManifestItems(payload.items) : [];
     if (required && items.length === 0) {
       throw new Error(`Taxonomy harvest manifest snapshot "${cleanKey}" (${cc}) is missing, expired, or empty in trends_cache.`);
     }
     if (!includeMeta) return items;
-    const signals = {
-      softWallClockHit: Boolean(payload?.soft_wall_clock_hit === true),
-      rateLimited: Boolean(payload?.rate_limited === true),
-      aborted: Boolean(payload?.aborted === true),
-      transientErrors: Math.max(0, Math.trunc(Number(payload?.transient_errors || 0))),
-      remainingUnprocessed: Math.max(0, Math.trunc(Number(payload?.remaining_unprocessed || 0)))
-    };
-    return { items, signals };
+    const sigKeys = buildAllHarvestSignalKeys(cleanKey);
+    const sigRows = await sql`
+      SELECT payload FROM trends_cache
+      WHERE cache_kind = ${MANIFEST_SIGNAL_CACHE_KIND}
+        AND country = ${cc}
+        AND filter_key = ANY(${sigKeys}::text[])
+        AND expires_at > NOW();
+    `;
+    const sigPayloads = (Array.isArray(sigRows) ? sigRows : [])
+      .map((r) => r?.payload)
+      .filter((p) => p && typeof p === 'object' && !Array.isArray(p.items));
+    return { items, signals: aggregateShardSignals(sigPayloads, payload) };
   } catch (err) {
     if (isFatalPgSqlError(err)) throw err;
     throw err;
@@ -183,13 +228,18 @@ export async function loadHarvestManifestSnapshot(sql, { key = '', country = 'US
 }
 
 /**
- * Deletes a transient Stage-0 `harvest_manifest` row from `public.trends_cache` upon Stage-2 finalization.
+ * Deletes a transient Stage-0 `harvest_manifest` row plus all `:s0..:s19` `harvest_manifest_sig`
+ * rows from `public.trends_cache` upon Stage-2 finalization.
  */
 export async function deleteHarvestManifestSnapshot(sql, { key = '', country = 'US' } = {}) {
+  const cleanKey = clampPgVarchar(key, 255, { trim: true });
+  if (typeof sql !== 'function' || !cleanKey) return 0;
   return deleteTrendsCacheManifestSnapshot(sql, {
     cacheKind: MANIFEST_CACHE_KIND,
     country: normalizeCountry(country),
-    key
+    key: cleanKey,
+    extraCacheKind: MANIFEST_SIGNAL_CACHE_KIND,
+    extraKeys: buildAllHarvestSignalKeys(cleanKey)
   });
 }
 

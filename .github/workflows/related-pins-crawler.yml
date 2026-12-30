@@ -109,15 +109,9 @@ jobs:
           TRIGGER_SOURCE: ${{ inputs.trigger_source || 'manual' }}
           DYNAMIC_SHARD_SIZING: 'true'
         run: |
-          _mask() { local _m; _m="$(printf '%s' "$1" | tr -d '\r\n')"; if [ -n "$_m" ]; then printf '::add-mask::%s\n' "$_m"; fi; }
-          TARGET_PIN_ID="$(jq -r '.inputs.seed_pin_id // ""' "$GITHUB_EVENT_PATH" 2>/dev/null | tr -d '\r\n' || true)"
-          if [ -n "$TARGET_PIN_ID" ]; then _mask "$TARGET_PIN_ID"; fi
-          IFS=',' read -ra _RP_IDS <<< "${TARGET_PIN_ID}"
-          for _pid in "${_RP_IDS[@]}"; do _p="${_pid//[[:space:]]/}"; if [ -n "$_p" ]; then _mask "$_p"; fi; done
-          export TARGET_PIN_ID
-          DISPATCH_LEASE_TOKEN="$(jq -r '.inputs.dispatch_lease_token // ""' "$GITHUB_EVENT_PATH" 2>/dev/null | tr -d '\r\n' || true)"
-          if [ -n "$DISPATCH_LEASE_TOKEN" ]; then _mask "$DISPATCH_LEASE_TOKEN"; fi
-          export DISPATCH_LEASE_TOKEN
+          source ./.github/actions/mask-inputs/mask.sh
+          pae_read_and_mask_event_input seed_pin_id TARGET_PIN_ID csv_compact
+          pae_read_and_mask_event_input dispatch_lease_token DISPATCH_LEASE_TOKEN raw
           node scripts/cluster-intelligence.mjs --job=plan-crawl
 
   # ============================================================================
@@ -175,15 +169,9 @@ jobs:
           MANIFEST_KEY: ${{ needs.check-seeds.outputs.manifest_key }}
           TRIGGER_SOURCE: ${{ inputs.trigger_source || 'manual' }}
         run: |
-          _mask() { local _m; _m="$(printf '%s' "$1" | tr -d '\r\n')"; if [ -n "$_m" ]; then printf '::add-mask::%s\n' "$_m"; fi; }
-          TARGET_PIN_ID="$(jq -r '.inputs.seed_pin_id // ""' "$GITHUB_EVENT_PATH" 2>/dev/null | tr -d '\r\n' || true)"
-          if [ -n "$TARGET_PIN_ID" ]; then _mask "$TARGET_PIN_ID"; fi
-          IFS=',' read -ra _RP_IDS <<< "${TARGET_PIN_ID}"
-          for _pid in "${_RP_IDS[@]}"; do _p="${_pid//[[:space:]]/}"; if [ -n "$_p" ]; then _mask "$_p"; fi; done
-          export TARGET_PIN_ID
-          DISPATCH_LEASE_TOKEN="$(jq -r '.inputs.dispatch_lease_token // ""' "$GITHUB_EVENT_PATH" 2>/dev/null | tr -d '\r\n' || true)"
-          if [ -n "$DISPATCH_LEASE_TOKEN" ]; then _mask "$DISPATCH_LEASE_TOKEN"; fi
-          export DISPATCH_LEASE_TOKEN
+          source ./.github/actions/mask-inputs/mask.sh
+          pae_read_and_mask_event_input seed_pin_id TARGET_PIN_ID csv_compact
+          pae_read_and_mask_event_input dispatch_lease_token DISPATCH_LEASE_TOKEN raw
           node scripts/cluster-intelligence.mjs --job=crawl
 
   # ============================================================================
@@ -234,12 +222,8 @@ jobs:
           TRIGGER_SOURCE: ${{ inputs.trigger_source || 'manual' }}
           DYNAMIC_SHARD_SIZING: 'true'
         run: |
-          _mask() { local _m; _m="$(printf '%s' "$1" | tr -d '\r\n')"; if [ -n "$_m" ]; then printf '::add-mask::%s\n' "$_m"; fi; }
-          TARGET_PIN_ID="$(jq -r '.inputs.seed_pin_id // ""' "$GITHUB_EVENT_PATH" 2>/dev/null | tr -d '\r\n' || true)"
-          if [ -n "$TARGET_PIN_ID" ]; then _mask "$TARGET_PIN_ID"; fi
-          IFS=',' read -ra _RP_IDS <<< "${TARGET_PIN_ID}"
-          for _pid in "${_RP_IDS[@]}"; do _p="${_pid//[[:space:]]/}"; if [ -n "$_p" ]; then _mask "$_p"; fi; done
-          export TARGET_PIN_ID
+          source ./.github/actions/mask-inputs/mask.sh
+          pae_read_and_mask_event_input seed_pin_id TARGET_PIN_ID csv_compact
           node scripts/cluster-intelligence.mjs --job=plan-enrich
 
   # ============================================================================
@@ -294,12 +278,8 @@ jobs:
           MANIFEST_KEY: ${{ needs.check-seeds.outputs.manifest_key }}
           TRIGGER_SOURCE: ${{ inputs.trigger_source || 'manual' }}
         run: |
-          _mask() { local _m; _m="$(printf '%s' "$1" | tr -d '\r\n')"; if [ -n "$_m" ]; then printf '::add-mask::%s\n' "$_m"; fi; }
-          TARGET_PIN_ID="$(jq -r '.inputs.seed_pin_id // ""' "$GITHUB_EVENT_PATH" 2>/dev/null | tr -d '\r\n' || true)"
-          if [ -n "$TARGET_PIN_ID" ]; then _mask "$TARGET_PIN_ID"; fi
-          IFS=',' read -ra _RP_IDS <<< "${TARGET_PIN_ID}"
-          for _pid in "${_RP_IDS[@]}"; do _p="${_pid//[[:space:]]/}"; if [ -n "$_p" ]; then _mask "$_p"; fi; done
-          export TARGET_PIN_ID
+          source ./.github/actions/mask-inputs/mask.sh
+          pae_read_and_mask_event_input seed_pin_id TARGET_PIN_ID csv_compact
           node scripts/cluster-intelligence.mjs --job=enrich
 
   # ============================================================================
@@ -345,15 +325,9 @@ jobs:
           CHECK_SEEDS_RESULT: ${{ needs.check-seeds.result }}
           TRIGGER_SOURCE: ${{ inputs.trigger_source || 'manual' }}
         run: |
-          _mask() { local _m; _m="$(printf '%s' "$1" | tr -d '\r\n')"; if [ -n "$_m" ]; then printf '::add-mask::%s\n' "$_m"; fi; }
-          TARGET_PIN_ID="$(jq -r '.inputs.seed_pin_id // ""' "$GITHUB_EVENT_PATH" 2>/dev/null | tr -d '\r\n' || true)"
-          if [ -n "$TARGET_PIN_ID" ]; then _mask "$TARGET_PIN_ID"; fi
-          IFS=',' read -ra _RP_IDS <<< "${TARGET_PIN_ID}"
-          for _pid in "${_RP_IDS[@]}"; do _p="${_pid//[[:space:]]/}"; if [ -n "$_p" ]; then _mask "$_p"; fi; done
-          export TARGET_PIN_ID
-          DISPATCH_LEASE_TOKEN="$(jq -r '.inputs.dispatch_lease_token // ""' "$GITHUB_EVENT_PATH" 2>/dev/null | tr -d '\r\n' || true)"
-          if [ -n "$DISPATCH_LEASE_TOKEN" ]; then _mask "$DISPATCH_LEASE_TOKEN"; fi
-          export DISPATCH_LEASE_TOKEN
+          source ./.github/actions/mask-inputs/mask.sh
+          pae_read_and_mask_event_input seed_pin_id TARGET_PIN_ID csv_compact
+          pae_read_and_mask_event_input dispatch_lease_token DISPATCH_LEASE_TOKEN raw
           node scripts/cluster-intelligence.mjs --job=finalize
       - name: Notify VPS Server Post-Crawl Fan-Out
         if: success() && !cancelled() && needs.check-seeds.result == 'success' && needs.check-seeds.outputs.has_seeds == 'true'
@@ -368,3 +342,24 @@ jobs:
           timeout-seconds: '25'
           max-attempts: '3'
           label: 'VPS post-crawl fan-out'
+
+  # ============================================================================
+  # STAGE 3: Fail-Closed Terminal Gate
+  # ============================================================================
+  finalize-gate:
+    name: Stage 3 - Fail-Closed Terminal Gate
+    needs: [check-seeds, crawl-seeds, plan-enrich, enrich-candidates, consolidate]
+    if: always() && !cancelled() && ((needs.check-seeds.result != 'success' && needs.check-seeds.result != 'skipped') || (needs.crawl-seeds.result != 'success' && needs.crawl-seeds.result != 'skipped') || (needs.plan-enrich.result != 'success' && needs.plan-enrich.result != 'skipped') || (needs.enrich-candidates.result != 'success' && needs.enrich-candidates.result != 'skipped') || (needs.consolidate.result != 'success' && needs.consolidate.result != 'skipped'))
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    steps:
+      - name: 1. Fail workflow if any upstream stage failed
+        env:
+          CHECK_SEEDS_RESULT: ${{ needs.check-seeds.result }}
+          CRAWL_SEEDS_RESULT: ${{ needs.crawl-seeds.result }}
+          PLAN_ENRICH_RESULT: ${{ needs.plan-enrich.result }}
+          ENRICH_CANDIDATES_RESULT: ${{ needs.enrich-candidates.result }}
+          CONSOLIDATE_RESULT: ${{ needs.consolidate.result }}
+        run: |
+          echo "Related Pins finalize-gate failed: check-seeds=${CHECK_SEEDS_RESULT}, crawl-seeds=${CRAWL_SEEDS_RESULT}, plan-enrich=${PLAN_ENRICH_RESULT}, enrich-candidates=${ENRICH_CANDIDATES_RESULT}, consolidate=${CONSOLIDATE_RESULT}"
+          exit 1

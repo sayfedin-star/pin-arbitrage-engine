@@ -193,6 +193,10 @@ export async function runWave2aFoundationsPg16Tests(sql) {
 
     assert.equal((await probeTaxonomyDue(tx, { workspaceId: ws.id, folderId: folder.id })).has_due, false);
     await tx`UPDATE public.trends_cache SET updated_at = NOW() - INTERVAL '20 minutes' WHERE filter_key = 'w2a-food';`;
+    await setTrendsCacheEntry(tx, { cacheKind: 'growing_trends', country: 'US', filterKey: 'w2a-food', payload: { items: ['loaf'] }, ttlSeconds: 21600 });
+    const [tcWithinTtl] = await tx`SELECT (updated_at = NOW()) AS u_now FROM public.trends_cache WHERE filter_key = 'w2a-food';`;
+    assert.equal(tcWithinTtl?.u_now, false, 'PR-16C 50%-TTL guard: identical trends_cache write at 20m within 6h TTL must preserve updated_at');
+    await tx`UPDATE public.trends_cache SET expires_at = NOW() + INTERVAL '2 hours' WHERE filter_key = 'w2a-food';`;
     await tx`UPDATE public.pinterest_interest_taxonomy SET updated_at = NOW() - INTERVAL '10 days' WHERE slug = 'wave2a-sourdough';`;
     await tx`UPDATE public.pinterest_interest_taxonomy SET updated_at = NOW() - INTERVAL '70 days' WHERE slug = 'wave2a-herb-butter';`;
     assert.equal((await probeTaxonomyDue(tx, { workspaceId: ws.id, folderId: folder.id })).has_due, true);

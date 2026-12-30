@@ -5,7 +5,7 @@
  * Resolves deterministic Stage-0 matrix shard caps strictly from `trigger_source` and
  * `cookie-runtime-policy.mjs` Auto Adaptive (`null`) / manual `[1..20]` per-cookie caps:
  *   - Overnight sequential train (`overnight` / `overnight_tail`):
- *       Zone-B = 20, Zone-A = min(20, K * perCookie) (20 if Pure Guest or `K = 0`)
+ *       Zone-B = 16, Zone-A = min(16, K * perCookie) (16 if Pure Guest or `K = 0`); leaves 4-runner headroom (16 + 2 + 2 <= 20)
  *   - Daytime interactive user bursts (`interactive` / `manual`):
  *       Zone-B = 20, Zone-A = min(20, K * perCookie)
  *   - Daytime 3-prong post-crawl fan-out (`fanout`):
@@ -23,7 +23,7 @@ import {
 } from './cookie-runtime-policy.mjs';
 
 const REPO_RUNNER_CAP = MANUAL_SHARDS_PER_COOKIE_MAX;
-const OVERNIGHT_CAP = MANUAL_SHARDS_PER_COOKIE_MAX;
+const OVERNIGHT_CAP = 16;
 const INTERACTIVE_BASE_CAP = MANUAL_SHARDS_PER_COOKIE_MAX;
 const FANOUT_PRONG_CAP = 6;
 

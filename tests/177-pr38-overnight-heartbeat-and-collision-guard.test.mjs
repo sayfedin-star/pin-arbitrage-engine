@@ -7,7 +7,7 @@
  * - 177.3 Persistent Stage 8 digest write/read prior-day delta lookup & typed `jsonbParam`
  * - 177.4 Post-crawl fan-out HTTP 202 defer (sync cache flush, 0 runners, Retry-After) + rollup self-heal
  * - 177.5 Fastify manual dispatch HTTP 409 OVERNIGHT_STAGE_ACTIVE, `force: true` override, scoped allow
- * - 177.6 Stage 0 heartbeat refresh & `<= 4` shard cap across Stages 1, 2, 4, 5 & Stage 6 heartbeat
+ * - 177.6 Stage 0 heartbeat refresh & `<= 2` shard cap across Stages 1, 2, 4, 5 & Stage 6 heartbeat
  * - 177.7 `isFatalPgSqlError` propagation vs non-fatal graceful degradation
  */
 
@@ -121,7 +121,7 @@ describe('177.1 Overnight Heartbeat Store (Write, Read, TTL Clamp/Expiry & Run-I
     const sql = createOvernightStateSql();
     assert.deepEqual(
       [OVERNIGHT_STATE_CACHE_KIND, OVERNIGHT_HEARTBEAT_TTL_MS, MAX_SCOPED_MANUAL_SHARDS_DURING_OVERNIGHT, OVERNIGHT_STAGE_WORKFLOWS.daily_pulse],
-      ['overnight_state', 600_000, 4, 'keyword-intelligence-velocity.yml']
+      ['overnight_state', 900_000, 2, 'keyword-intelligence-velocity.yml']
     );
 
     const wLow = await writeOvernightStageHeartbeat(sql, { stage: 'daily_pulse', githubRunId: 'run-100', ttlMs: 5_000, nowMs: T0 });
@@ -266,7 +266,7 @@ describe('177.5 Fastify Manual Dispatch Collision Guard (409 Block, force Overri
     await writeOvernightStageHeartbeat(sql, { stage: 'daily_pulse', workspaceScope: 'all', githubRunId: 'ov-dp-1', ttlMs: 600_000, nowMs });
 
     const diffStage = await evaluateOvernightCollision(sql, { workflowFile: 'crawler-pipeline.yml', workspaceId: 1, isScoped: false, nowMs: nowMs + 1000 });
-    assert.deepEqual([diffStage.action, diffStage.shard_cap], ['allow', 4]);
+    assert.deepEqual([diffStage.action, diffStage.shard_cap], ['allow', 2]);
 
     let fetches = 0;
     const app = makeTestApp({ sql, env: { ...GH_ENV, PAE_FLEET_DISPATCH_COOLDOWN_MS: '60000' } });
@@ -283,11 +283,11 @@ describe('177.5 Fastify Manual Dispatch Collision Guard (409 Block, force Overri
 
         const forced = await app.inject({ method: 'POST', url: '/api/keywords/dispatch-workflow', headers: makeWsHeaders(1), payload: { force: true } });
         assert.equal(forced.statusCode, 200, forced.body);
-        assert.deepEqual([forced.json().overnight_override, forced.json().shard_cap, fetches], [true, 4, 1]);
+        assert.deepEqual([forced.json().overnight_override, forced.json().shard_cap, fetches], [true, 2, 1]);
 
         const scoped = await app.inject({ method: 'POST', url: '/api/keywords/dispatch-workflow', headers: makeWsHeaders(1), payload: { target_keyword: 'autumn rug' } });
         assert.equal(scoped.statusCode, 200, scoped.body);
-        assert.deepEqual([scoped.json().overnight_active, scoped.json().shard_cap, fetches], [true, 4, 2]);
+        assert.deepEqual([scoped.json().overnight_active, scoped.json().shard_cap, fetches], [true, 2, 2]);
 
         const retiredTail = await app.inject({
           method: 'POST', url: '/api/watchlist/pins/scheduled-related/trigger',
@@ -310,8 +310,8 @@ describe('177.5 Fastify Manual Dispatch Collision Guard (409 Block, force Overri
   });
 });
 
-describe('177.6 Stage 0 Heartbeat Refresh & Manual <= 4 Shard Cap (Stages 1, 2, 4, 5 & Stage 6)', () => {
-  it('refreshes heartbeat on triggerSource=overnight and caps manual Stage 0 shards to <= 4 across planners', async () => {
+describe('177.6 Stage 0 Heartbeat Refresh & Manual <= 2 Shard Cap (Stages 1, 2, 4, 5 & Stage 6)', () => {
+  it('refreshes heartbeat on triggerSource=overnight and caps manual Stage 0 shards to <= 2 across planners', async () => {
     const nowMs = Date.now();
     const manyKeywords = Array.from({ length: 40 }, (_, i) => ({ id: i + 1, keyword: `kw-${i + 1}`, target_pin_count: 25, effective_serp_top_n: 25 }));
     const manyCreators = Array.from({ length: 1400 }, (_, i) => ({ id: i + 1, username: `creator_${i + 1}`, total_pins: 500 }));
@@ -335,10 +335,10 @@ describe('177.6 Stage 0 Heartbeat Refresh & Manual <= 4 Shard Cap (Stages 1, 2, 
     const sManual = await syncStage0OvernightHeartbeatOrCap(sql, {
       stage: 'taxonomy_harvester', triggerSource: 'manual', workspaceScope: '1', baseMaxShards: 12, nowMs: nowMs + 1000
     });
-    assert.deepEqual([sManual.maxShards, sManual.capped, sManual.overnightActive], [4, true, true]);
+    assert.deepEqual([sManual.maxShards, sManual.capped, sManual.overnightActive], [2, true, true]);
 
     const kwManual = await runKeywordFleetDispatch({ sql, env: { WORKSPACE_ID: '1', TRIGGER_SOURCE: 'manual', ENABLE_SERP_HARVEST: 'true' } });
-    assert.ok(kwManual.laneBudget.maxShards <= 4 && kwManual.phase1aTaskCount <= 4 && kwManual.phase1bTaskCount <= 4);
+    assert.ok(kwManual.laneBudget.maxShards <= 2 && kwManual.phase1aTaskCount <= 2 && kwManual.phase1bTaskCount <= 2);
 
     await runKeywordFleetDispatch({ sql, env: { WORKSPACE_ID: 'all', TRIGGER_SOURCE: 'overnight', GITHUB_RUN_ID: 'ov-s1', ENABLE_SERP_HARVEST: 'true' } });
     assert.equal((await readOvernightStageHeartbeat(sql))?.stage, 'daily_pulse');
@@ -347,13 +347,13 @@ describe('177.6 Stage 0 Heartbeat Refresh & Manual <= 4 Shard Cap (Stages 1, 2, 
       sql, env: { WORKSPACE_ID: '1', TRIGGER_SOURCE: 'manual', TARGET_ACCOUNT: 'all' },
       pruneDeadZeroOneCreatorsFn: async () => ({ deleted_count: 0 })
     });
-    assert.equal(crManual.taskCount, 4, `Expected creator shards capped to 4, got ${crManual.taskCount}`);
+    assert.equal(crManual.taskCount, 2, `Expected creator shards capped to 2, got ${crManual.taskCount}`);
 
     const cmManual = await runCreatorMetricsPlan(sql, { mode: 'due_only', workspaceId: 1, folderId: null, forceRefresh: false, triggerSource: 'manual', env: {} });
-    assert.deepEqual([cmManual.maxShards, cmManual.shardCount], [4, 4]);
+    assert.deepEqual([cmManual.maxShards, cmManual.shardCount], [2, 2]);
 
     const dmManual = await runDomainEnrichPlan(sql, parseDomainEnrichArgs(['--plan', '--mode=full', '--workspace-id=1', '--trigger-source=manual'], {}));
-    assert.deepEqual([dmManual.maxShards, dmManual.shardCount], [4, 4]);
+    assert.deepEqual([dmManual.maxShards, dmManual.shardCount], [2, 2]);
 
     const callsBeforeS6 = sql.calls.length;
     await runMaintenanceRetention({ sql, argv: ['--dry-run', '--skip-analyze'], env: { TRIGGER_SOURCE: 'overnight', GITHUB_RUN_ID: 'ov-s6' } });

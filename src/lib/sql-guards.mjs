@@ -131,6 +131,21 @@ export function activeVelocityCampaignFilterSql(sql, alias = 'kf') {
 }
 
 /**
+ * Canonical L0 Positive Creator Telemetry SQL Guard (SSOT):
+ * Accepts creators with positive `monthly_reach` or `profile_views` while strictly
+ * rejecting `(0, 0)` dead shells and `(1, 1)` placeholder pairs.
+ * Explicitly permits `'EXCLUDED'` via `assertSafeTableAlias`.
+ */
+export function creatorPositiveTelemetrySql(sql, alias = 'cp', { coalesce = true, allowUnsynced = false } = {}) {
+  const a = assertSafeTableAlias(alias);
+  const base = coalesce
+    ? `((COALESCE(${a}.monthly_reach, 0) > 0 OR COALESCE(${a}.profile_views, 0) > 0) AND NOT (COALESCE(${a}.monthly_reach, 0) = 1 AND COALESCE(${a}.profile_views, 0) = 1))`
+    : `((${a}.monthly_reach > 0 OR ${a}.profile_views > 0) AND NOT (${a}.monthly_reach = 1 AND ${a}.profile_views = 1))`;
+  const expr = allowUnsynced ? `(${a}.last_synced_at IS NULL OR ${base})` : base;
+  return makeRawSqlFragment(sql, expr);
+}
+
+/**
  * Canonical SERP Top-N inheritance SQL fragment SSOT (`kfi.serp_top_n -> kf.serp_top_n -> ws.default_serp_top_n -> fallback`).
  */
 export function effectiveSerpTopNSql(sql, {

@@ -1,13 +1,15 @@
 /**
  * src/modules/keywords/campaign-creators-autolink-sql.mjs
  *
- * Layer-3 Acyclic Set-Based Forward 5-Surface x 4-Column Campaign Creator Auto-Linkers (`< 360 NL`, 0 SCCs).
+ * Layer-3 Acyclic Set-Based Forward 5-Surface x 4-Column Campaign Creator Auto-Linkers (`<= 418 NL`, 0 SCCs).
  * - Consumes `campaign-creators-surface-sql.mjs` to link alive, non-personal, non-404, non-dismissed
  *   creators across all 5 promoted campaign surfaces x all 4 pin creator attributions (`creator_username`,
- *   `origin_creator_username`, `pinner_username`, `metadata->'domain_official_user'`) into eligible
+ *   `origin_creator_username`, `pinner_username`, `domain_official_username`) into eligible
  *   `auto_track_serp_creators` folders using relational `workspace_dismissed_creators` anti-joins.
  * - Zero `universal_master_pins` sequential scans, zero `candidate_graph_nodes` scans,
  *   and full `WS1 === WSN` symmetry.
+ * - PR-16D (`Migration 019`) handoff: `idx_ump_all4_creator_handles_gin` partial 4-column functional GIN
+ *   index will enable inverted handle-first lookup on `universal_master_pins` while preserving 4-col parity.
  */
 
 import { jsonbParam, runInTx } from '../../db/client.mjs';
@@ -304,7 +306,6 @@ export async function linkSpecificCreatorsToEligibleFoldersSql(sql, activeRows =
     const eligibleFoldersSql = buildEligibleFoldersCteSql(tx, { workspaceId, folderId });
     const surfacePinsSql = buildCampaignFiveSurfacePinsSql(tx, { foldersCteAlias: 'eligible_folders' });
     const livePinSql = liveMasterPinPredicateSql(tx, 'ump');
-    const pinHandlesSql = buildPinCreatorRawHandlesLateralSql(tx, { umpAlias: 'ump', lateralAlias: 'h' });
     const notDismissedSql = buildFolderNotDismissedCreatorSql(tx, {
       workspaceIdExpr: 'sfp.workspace_id',
       folderIdExpr: 'sfp.folder_id',
@@ -313,6 +314,9 @@ export async function linkSpecificCreatorsToEligibleFoldersSql(sql, activeRows =
     });
     const wsLockGuardSql = (cleanWid === null && lockedWids.length > 0)
       ? tx`AND sfp.workspace_id = ANY(${lockedWids}::int[])`
+      : tx``;
+    const rawFolderWsGuardSql = (cleanWid === null && lockedWids.length > 0)
+      ? tx`AND ef.workspace_id = ANY(${lockedWids}::int[])`
       : tx``;
 
     return await tx`
@@ -337,21 +341,43 @@ export async function linkSpecificCreatorsToEligibleFoldersSql(sql, activeRows =
         LEFT JOIN non_biz_handles nbh ON nbh.username = cp.username
         WHERE nbh.username IS NULL
       ),
-      eligible_folders AS MATERIALIZED (${eligibleFoldersSql}),
+      raw_eligible_folders AS MATERIALIZED (${eligibleFoldersSql}),
+      unlinked_targets AS MATERIALIZED (
+        SELECT ef.folder_id, ef.workspace_id, ef.folder_name, inc.competitor_id, inc.username
+        FROM raw_eligible_folders ef
+        CROSS JOIN eligible_incoming inc
+        LEFT JOIN folder_competitor_items fci_ex
+          ON fci_ex.folder_id = ef.folder_id AND fci_ex.competitor_id = inc.competitor_id
+        WHERE fci_ex.id IS NULL ${rawFolderWsGuardSql}
+      ),
+      eligible_folders AS MATERIALIZED (
+        SELECT DISTINCT folder_id, workspace_id, folder_name FROM unlinked_targets
+      ),
       surface_folder_pins AS MATERIALIZED (
         SELECT DISTINCT raw_sp.folder_id, raw_sp.workspace_id, raw_sp.pin_id
         FROM (${surfacePinsSql}) raw_sp
       ),
       distinct_surface_pins AS MATERIALIZED (
-        SELECT DISTINCT sp.pin_id FROM surface_folder_pins sp
+        SELECT DISTINCT sp.pin_id FROM surface_folder_pins sp ORDER BY sp.pin_id ASC
       ),
       pin_handles AS MATERIALIZED (
-        SELECT DISTINCT dsp.pin_id, LOWER(TRIM(BOTH FROM REPLACE(COALESCE(h.raw_username, ''), '@', ''))) AS username
+        SELECT DISTINCT dsp.pin_id, h_norm.username
         FROM distinct_surface_pins dsp
         JOIN universal_master_pins ump ON ump.pin_id = dsp.pin_id
-        ${pinHandlesSql}
+        CROSS JOIN LATERAL (
+          VALUES
+            (ump.creator_username),
+            (NULLIF(ump.origin_creator_username, COALESCE(ump.creator_username, ''))),
+            (NULLIF(NULLIF(ump.pinner_username, COALESCE(ump.creator_username, '')), COALESCE(ump.origin_creator_username, ''))),
+            (NULLIF(ump.domain_official_username, COALESCE(ump.creator_username, '')))
+        ) AS h(raw_username)
+        CROSS JOIN LATERAL (
+          SELECT LOWER(TRIM(BOTH FROM REPLACE(COALESCE(h.raw_username, ''), '@', ''))) AS username
+        ) h_norm
         WHERE ${livePinSql}
           AND h.raw_username IS NOT NULL AND BTRIM(h.raw_username) <> ''
+          AND h_norm.username <> ''
+          AND h_norm.username = ANY(${cleanUsernames}::text[])
       ),
       matched_pin_creators AS MATERIALIZED (
         SELECT DISTINCT ph.pin_id, inc.competitor_id, inc.username
@@ -360,28 +386,20 @@ export async function linkSpecificCreatorsToEligibleFoldersSql(sql, activeRows =
       ),
       candidate_links AS (
         SELECT DISTINCT
-          sfp.folder_id,
-          sfp.workspace_id,
-          ef.folder_name,
-          mpc.competitor_id,
-          mpc.username
+          sfp.folder_id, sfp.workspace_id, ut.folder_name, mpc.competitor_id, mpc.username
         FROM matched_pin_creators mpc
         JOIN surface_folder_pins sfp ON sfp.pin_id = mpc.pin_id
-        JOIN eligible_folders ef ON ef.folder_id = sfp.folder_id AND ef.workspace_id = sfp.workspace_id
+        JOIN unlinked_targets ut
+          ON ut.folder_id = sfp.folder_id AND ut.workspace_id = sfp.workspace_id AND ut.competitor_id = mpc.competitor_id
         WHERE ${notDismissedSql} ${wsLockGuardSql}
       )
       INSERT INTO folder_competitor_items (
         folder_id, workspace_id, competitor_id, tracking_mode, custom_label, is_active, source, added_at
       )
       SELECT
-        cl.folder_id,
-        cl.workspace_id,
-        cl.competitor_id,
-        'metrics_only',
+        cl.folder_id, cl.workspace_id, cl.competitor_id, 'metrics_only',
         'SERP Auto • ' || COALESCE(NULLIF(BTRIM(cl.folder_name), ''), 'Folder ' || cl.folder_id::text),
-        TRUE,
-        'serp_auto',
-        NOW()
+        TRUE, 'serp_auto', NOW()
       FROM candidate_links cl
       ORDER BY cl.username ASC, cl.folder_id ASC
       ON CONFLICT (folder_id, competitor_id) DO NOTHING

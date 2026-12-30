@@ -416,9 +416,9 @@ describe('263.4 Wake-Shield Unconditional Escalation, Cron-Readiness Header & No
 });
 
 describe('263.5 Stage-4 finalize-and-notify & Stage-1 phase1b_incomplete_terminal G4 Hygiene Locks', () => {
-  it('verifies live 9/26/26 hygiene and rejects Stage-4 & Stage-1 G4 regressions', async () => {
+  it('verifies live 10/27/27 hygiene and rejects Stage-4 & Stage-1 G4 regressions', async () => {
     const live = verifyWorkflowVaultAndDualModeHygiene(process.cwd());
-    assert.deepEqual([live.ok, live.workflowCount, live.dbJobCount, live.setupActionCount, live.errors.length], [true, 9, 26, 26, 0]);
+    assert.deepEqual([live.ok, live.workflowCount, live.dbJobCount, live.setupActionCount, live.errors.length], [true, 10, 27, 27, 0]);
 
     const base = await buildLiveWorkflowRepoMap();
     const cpm = base['.github/workflows/creator-profile-metrics.yml'];
@@ -426,7 +426,8 @@ describe('263.5 Stage-4 finalize-and-notify & Stage-1 phase1b_incomplete_termina
     const cases = [
       ['missing --skip-autolink', '.github/workflows/creator-profile-metrics.yml', cpm.replace('--skip-autolink ', ''), /must pass --skip-autolink/i],
       ['missing --finalize', '.github/workflows/creator-profile-metrics.yml', cpm.replace('node scripts/creator-profile-metrics.mjs --finalize', 'echo noop'), /must invoke node scripts\/creator-profile-metrics\.mjs --finalize/i],
-      ['workspace-id on finalize-and-notify', '.github/workflows/creator-profile-metrics.yml', cpm.replace("event: 'creator_profile_metrics'", "event: 'creator_profile_metrics'\n          workspace-id: '1'"), /omit workspace_id/i],
+      ['hardcoded workspace-id on finalize-and-notify', '.github/workflows/creator-profile-metrics.yml', cpm.replace("workspace-id: ${{ inputs.workspace_id || 'all' }}", "workspace-id: '1'"), /must wire workspace-id:/i],
+      ['workspace-id-mode raw on finalize-and-notify', '.github/workflows/creator-profile-metrics.yml', cpm.replace("event: 'creator_profile_metrics'", "event: 'creator_profile_metrics'\n          workspace-id-mode: 'raw'"), /must NOT set workspace-id-mode: raw/i],
       ['missing phase1b_incomplete_terminal in Step 6a', '.github/workflows/keyword-intelligence-velocity.yml', kwi.replace(" && steps.consolidate.outputs.phase1b_incomplete_terminal != 'true'", ''), /phase1b_incomplete_terminal != 'true'/i],
       ['missing phase1b_incomplete_terminal in finalize-gate', '.github/workflows/keyword-intelligence-velocity.yml', kwi.replace(" || (inputs.trigger_source != 'overnight' && needs.consolidate.outputs.phase1b_incomplete_terminal == 'true')", ''), /finalize-gate\]: must trip on daytime/i]
     ];
@@ -438,6 +439,8 @@ describe('263.5 Stage-4 finalize-and-notify & Stage-1 phase1b_incomplete_termina
     const cpmNotifyStep = splitJobSteps(splitWorkflowJobs(cpm).get('finalize-and-notify')).steps.find((st) => NOTIFY_FANOUT_ACTION_RE.test(st.join('\n')));
     assert.ok(cpmNotifyStep);
     const withEntries = new Map(scanYamlSectionEntries(normalizeStepLines(cpmNotifyStep), 8, 'with'));
-    assert.equal(withEntries.has('workspace-id'), false);
+    assert.equal(withEntries.get('workspace-id'), "${{ inputs.workspace_id || 'all' }}");
+    assert.equal(withEntries.get('folder-id'), "${{ inputs.folder_id || '' }}");
+    assert.equal(withEntries.has('workspace-id-mode'), false);
   });
 });

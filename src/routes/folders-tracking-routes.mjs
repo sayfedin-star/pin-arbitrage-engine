@@ -16,6 +16,7 @@ import { listCampaignPinGraphSeeds, removeCampaignPinGraphSeed } from '../module
 import { listFolderKeywordsSlim } from '../modules/keywords/folders-read.mjs';
 import { listFolderPromotedPins } from '../modules/keywords/serp-promoted-store.mjs';
 import { triggerManualFolderNewbornHunt } from '../modules/newborn/rehunt-scheduler.mjs';
+import { applyOvernightCollisionGuard } from '../modules/overnight/overnight-collision-guard.mjs';
 import { pruneOrphanCandidateGraphNodes } from '../modules/related-pins/graph-writer.mjs';
 import { buildHuntOverridesFromBody } from './newborn-helpers.mjs';
 import { jsonResponse } from '../http/security-and-response.mjs';
@@ -254,7 +255,33 @@ export function registerFolderTrackingSubroutes(app, { invalidateFolderCrossCach
     const rawKeywords = Array.isArray(body?.keywords)
       ? body.keywords
       : (typeof body?.keywords === 'string' ? body.keywords.split(/[\n,;]+/).map((s) => s.trim()).filter(Boolean) : null);
+    let execMode;
     try {
+      execMode = resolveEffectiveExecutionMode({ requestedMode: body?.execution_mode ?? null, env });
+    } catch (err) {
+      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: err.message }, 400, -1);
+    }
+    try {
+      let effectiveShards = body?.shards ?? null;
+      if (execMode === 'fleet') {
+        const overnightGuard = await applyOvernightCollisionGuard(sql, {
+          workflow: 'newborn',
+          workflowFile: 'newborn-hunter.yml',
+          triggerSource: 'manual',
+          workspaceId,
+          isScoped: true,
+          isZoneA: true,
+          force: body?.force_overnight === true || body?.forceOvernight === true || body?.force === true
+        }, reply);
+        if (overnightGuard.blocked) return overnightGuard.response;
+        const cap = overnightGuard.decision?.shard_cap;
+        if (overnightGuard.decision?.overnight_active && Number.isInteger(cap) && cap > 0) {
+          const parsedBodyShards = Number(effectiveShards);
+          effectiveShards = Number.isFinite(parsedBodyShards) && parsedBodyShards > 0
+            ? Math.min(Math.round(parsedBodyShards), cap)
+            : cap;
+        }
+      }
       const result = await triggerManualFolderNewbornHunt(sql, {
         env,
         workspaceId,
@@ -262,7 +289,7 @@ export function registerFolderTrackingSubroutes(app, { invalidateFolderCrossCach
         keywords: rawKeywords,
         executionMode: body?.execution_mode ?? null,
         settingsOverrides: buildHuntOverridesFromBody(body),
-        shards: body?.shards ?? null,
+        shards: effectiveShards,
         ctx,
         verifiedFolder: own.folderRow
       });

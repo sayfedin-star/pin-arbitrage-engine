@@ -2,35 +2,30 @@
  * src/routes/newborn-runs-routes.mjs
  *
  * Native Fastify Route Plugin for Newborn Runs, Scheduled Re-Hunt Dispatch, Discover,
- * and mounted Launchpad + Cluster routes.
+ * and mounted Lifecycle + Launchpad + Cluster routes.
  */
 
 import { getWorkspaceSettingsBundle } from '../modules/workspaces/context.mjs';
-import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
 import { parseSmartHuntInput } from '../modules/newborn/surface-normalizers.mjs';
-import { listNewbornRuns, deleteNewbornRun, deleteNewbornRunsBulk, clearFailedAndEmptyNewbornRuns } from '../modules/newborn/queries.mjs';
-import { getNewbornRunById, cancelNewbornRun, enqueueNewbornRun, createFleetBackedNewbornRun } from '../modules/newborn/run-queue.mjs';
-import { resumePartialNewbornRun } from '../modules/newborn/run-resume-service.mjs';
+import { enqueueNewbornRun, createFleetBackedNewbornRun } from '../modules/newborn/run-queue.mjs';
 import { projectWireNewbornRun } from '../modules/newborn/run-queue-wire.mjs';
 import { triggerDueNewbornRehunts, validateNewbornPreflightSurfaces } from '../modules/newborn/rehunt-scheduler.mjs';
+import { applyOvernightCollisionGuard } from '../modules/overnight/overnight-collision-guard.mjs';
 import { runOvernightTailDrain } from './overnight-routes.mjs';
-import { enforceArrayWireBudget } from '../lib/wire-budget.mjs';
 import { jsonResponse, clampLimit, checkPinterestCircuitBreaker } from '../http/security-and-response.mjs';
 import { buildCircuitBreakerErrorPayload } from '../http/circuit-breaker-guard.mjs';
 import { createIdempotencyStore, runWithIdempotency } from '../http/idempotency.mjs';
 import {
   bustNewbornMutationCaches,
   buildHuntOverridesFromBody, computeEstimatedPinBudget, resolveExecutionMode,
-  resolveOptionalFolderInWorkspace, resolveNewbornFolderInput, resolveNewbornDedupWindowHours,
-  handleNewbornRouteError, validateNewbornQueryOwnership,
-  assertOptionalSettingsPlainObject, parseDeleteNewbornRunsTarget
+  resolveNewbornFolderInput, resolveNewbornDedupWindowHours,
+  handleNewbornRouteError, assertOptionalSettingsPlainObject
 } from './newborn-helpers.mjs';
-import { guardMachineOnlyRoute, parseOptionalPositiveIntField, parsePaginationParams, resolveBodyWorkspaceOverride } from './route-helpers.mjs';
+import { guardMachineOnlyRoute, parseOptionalPositiveIntField } from './route-helpers.mjs';
+import { registerNewbornRunsLifecycleRoutes } from './newborn-runs-lifecycle-routes.mjs';
 import { registerNewbornClusterRoutes } from './newborn-cluster-routes.mjs';
 
-const invalidRunIdResp = (rawRunId) => jsonResponse({ success: false, error: 'BAD_REQUEST', message: `Invalid run ID "${rawRunId}". Expected a positive integer.` }, 400, -1);
 const MAX_DISCOVER_BATCH_KEYWORDS = 500;
-const RETIRED_RUN_SUBPATHS = new Set(['clear-empty', 'bulk-delete']);
 const buildRouterOpts = (env) => ({ env, ...(typeof env?.NEWBORN_FETCH_IMPL === 'function' ? { fetchImpl: env.NEWBORN_FETCH_IMPL } : {}) });
 const sanitizeDispatchPayload = (res) => (res && typeof res === 'object' && res.run ? { ...res, run: projectWireNewbornRun(res.run) } : res);
 const discoverIdempotencyStore = createIdempotencyStore({ maxEntries: 500, ttlMs: 10 * 60 * 1000 });
@@ -81,15 +76,41 @@ async function dispatchHuntExecution({
   const folderId = body?.folder_id ?? null;
 
   if (modeDecision.mode === 'fleet') {
+    const overnightGuard = await applyOvernightCollisionGuard(sql, {
+      workflow: 'newborn',
+      workflowFile: 'newborn-hunter.yml',
+      triggerSource: 'manual',
+      workspaceId,
+      isScoped: true,
+      isZoneA: true,
+      guestOnlyDiscovery: Boolean(wsSettings?.guest_only_discovery === true || bundle?.cookiePoolSummary?.guest_only_discovery === true),
+      cookiePoolSummary: bundle?.cookiePoolSummary || null,
+      workspaceSettings: wsSettings,
+      force: body?.force_overnight === true || body?.forceOvernight === true || body?.force === true
+    });
+    if (overnightGuard.blocked) {
+      const retrySec = Math.max(1, Number(overnightGuard.decision?.retry_after_seconds) || 60);
+      const blockBody = await overnightGuard.response.json();
+      return {
+        status: overnightGuard.decision?.http_status || 409,
+        body: blockBody,
+        headers: { 'Retry-After': String(retrySec) }
+      };
+    }
+
     const rawBodyShards = body?.shards;
     const hasBodyShards = rawBodyShards !== undefined && rawBodyShards !== null && rawBodyShards !== '';
     const parsedShards = hasBodyShards && (typeof rawBodyShards === 'number' || typeof rawBodyShards === 'string') ? Number(rawBodyShards) : NaN;
     const fallbackShards = (defaultShards !== undefined && defaultShards !== null && Number.isFinite(Number(defaultShards)) && Number(defaultShards) > 0)
       ? Math.min(20, Math.max(1, Math.round(Number(defaultShards))))
       : null;
-    const requestedShards = (Number.isFinite(parsedShards) && parsedShards > 0)
+    let requestedShards = (Number.isFinite(parsedShards) && parsedShards > 0)
       ? Math.min(20, Math.max(1, Math.round(parsedShards)))
       : fallbackShards;
+    const overnightCap = overnightGuard.decision?.shard_cap;
+    if (overnightGuard.decision?.overnight_active && Number.isInteger(overnightCap) && overnightCap > 0) {
+      requestedShards = requestedShards !== null ? Math.min(requestedShards, overnightCap) : overnightCap;
+    }
     const dedupWindowHours = resolveNewbornDedupWindowHours(body);
     const fleetRes = await createFleetBackedNewbornRun(sql, {
       runType, folderId, workspaceId, shards: requestedShards, env,
@@ -139,149 +160,8 @@ async function dispatchHuntExecution({
 }
 
 export async function newbornRunsRoutesPlugin(app) {
-  // 1. GET & DELETE /api/newborn/runs
-  app.get('/api/newborn/runs', async (request) => {
-    const { sql, workspaceId, searchParams } = request.paeApi;
-    const ownership = await validateNewbornQueryOwnership(sql, searchParams, workspaceId);
-    if (!ownership.ok) return jsonResponse({ success: false, error: ownership.error, message: ownership.message }, ownership.status, -1);
-    const { limit, offset } = parsePaginationParams(searchParams, { defaultLimit: 10, maxLimit: 100 });
-    const folderId = searchParams.get('folder_id') || null;
-    const forceRefresh = searchParams.get('refresh') === '1' || searchParams.get('refresh') === 'true';
-    const { runs, total } = await listNewbornRuns(sql, {
-      limit, offset, folderId, workspaceId, allowReadCache: !forceRefresh
-    });
-    return jsonResponse(
-      enforceArrayWireBudget({ success: true, runs, total, limit, offset }, {
-        listPaths: ['runs'],
-        compactSteps: [
-          (p) => {
-            if (Array.isArray(p?.runs)) p.runs = p.runs.map((r) => projectWireNewbornRun(r, { maxSeedPreview: 5 }));
-          },
-          (p) => {
-            if (Array.isArray(p?.runs)) {
-              p.runs = p.runs.map((r) => {
-                if (!r || typeof r !== 'object') return r;
-                const { telemetry: _t, ...slim } = projectWireNewbornRun(r, { maxSeedPreview: 0 });
-                return slim;
-              });
-            }
-          }
-        ]
-      }),
-      200,
-      5
-    );
-  });
-
-  app.delete('/api/newborn/runs', async (request) => {
-    const { sql, workspaceId, env, searchParams } = request.paeApi;
-    const body = request.body === null ? null : await request.json().catch(() => null);
-    try {
-      const target = parseDeleteNewbornRunsTarget(body, searchParams);
-      if (target.mode === 'invalid') return jsonResponse({ success: false, error: 'BAD_REQUEST', message: target.message }, 400, -1);
-      const ownership = await validateNewbornQueryOwnership(sql, searchParams, workspaceId);
-      if (!ownership.ok) return jsonResponse({ success: false, error: ownership.error, message: ownership.message }, ownership.status, -1);
-      const folderRow = await resolveOptionalFolderInWorkspace(sql, target.folderId, workspaceId);
-      if (target.mode === 'bulk') {
-        const bulkRes = await deleteNewbornRunsBulk(sql, target.runIds, { workspaceId });
-        if (!bulkRes.ok) return jsonResponse({ success: false, error: bulkRes.error || 'BAD_REQUEST', message: bulkRes.message || 'Failed to delete runs.' }, bulkRes.status || 400, -1);
-        await bustNewbornMutationCaches(workspaceId, { folderId: folderRow ? folderRow.id : null });
-        return jsonResponse({ success: true, ...bulkRes }, 200, -1);
-      }
-      if (target.mode === 'single') {
-        const delRes = await deleteNewbornRun(sql, target.runId, { workspaceId });
-        if (!delRes.ok) return jsonResponse({ success: false, error: delRes.error || 'DELETE_FAILED', message: delRes.message || `Failed to delete Hunt #${target.runId}.` }, delRes.status || 400, -1);
-        await bustNewbornMutationCaches(workspaceId, { folderId: folderRow ? folderRow.id : null });
-        return jsonResponse({ success: true, ...delRes }, 200, -1);
-      }
-      const res = await clearFailedAndEmptyNewbornRuns(sql, { workspaceId, folderId: folderRow ? folderRow.id : null });
-      await bustNewbornMutationCaches(workspaceId, { folderId: folderRow ? folderRow.id : null });
-      return jsonResponse({ success: true, ...res }, 200, -1);
-    } catch (err) {
-      return await handleNewbornRouteError(err, env);
-    }
-  });
-
-  // 1D. POST /api/newborn/runs/:id/cancel
-  app.post('/api/newborn/runs/:id/cancel', async (request) => {
-    const { sql, workspaceId, env } = request.paeApi;
-    const rawRunId = String(request.params?.id || '').trim();
-    const runId = parseStrictPositiveInt(rawRunId);
-    if (runId === null) return invalidRunIdResp(rawRunId);
-    const cancelRes = await cancelNewbornRun(sql, runId, { env, workspaceId });
-    if (!cancelRes.ok) {
-      return jsonResponse({ success: false, error: cancelRes.error || 'NOT_FOUND', message: cancelRes.message || `Newborn run #${runId} not found.` }, cancelRes.status || 404, -1);
-    }
-    await bustNewbornMutationCaches(workspaceId);
-    return jsonResponse({ success: true, ...cancelRes }, 200, -1);
-  });
-
-  // 1D-b. POST /api/newborn/runs/:id/resume (Server-PAT atomic 'partial' -> 'queued' auto-resume)
-  app.post('/api/newborn/runs/:id/resume', async (request) => {
-    const { sql, workspaceId, env } = request.paeApi;
-    const rawRunId = String(request.params?.id || '').trim();
-    const runId = parseStrictPositiveInt(rawRunId);
-    if (runId === null) return invalidRunIdResp(rawRunId);
-    const body = await request.json().catch(() => ({}));
-    const wsRes = resolveBodyWorkspaceOverride(request, body?.workspace_id, workspaceId, { errorCode: 'CROSS_WORKSPACE_RESUME_FORBIDDEN', actionLabel: 'resume runs' });
-    if (!wsRes.ok) return wsRes.response;
-    const targetWid = wsRes.workspaceId;
-    try {
-      const resumeRes = await resumePartialNewbornRun(sql, runId, {
-        workspaceId: targetWid,
-        env,
-        source: typeof body?.source === 'string' && body.source.trim() ? body.source.trim() : 'api_resume'
-      });
-      if (!resumeRes.ok) {
-        return jsonResponse({
-          success: false, error: resumeRes.error || 'RESUME_FAILED', message: resumeRes.message || `Failed to resume Newborn run #${runId}.`,
-          ...(resumeRes.rolled_back_to_partial ? { rolled_back_to_partial: true } : {}),
-          ...(resumeRes.resume_attempt !== undefined ? { resume_attempt: resumeRes.resume_attempt, max_attempts: resumeRes.max_attempts } : {})
-        }, resumeRes.status || 409, -1);
-      }
-      await bustNewbornMutationCaches(resumeRes.workspace_id || targetWid);
-      return jsonResponse({ success: true, ...resumeRes }, 202, -1);
-    } catch (err) {
-      return await handleNewbornRouteError(err, env);
-    }
-  });
-
-  // 1E. GET & DELETE /api/newborn/runs/:id
-  const resolveOwnedRunIdParam = async (request) => {
-    const { sql, workspaceId, searchParams } = request.paeApi;
-    const rawRunId = String(request.params?.id || '').trim();
-    if (RETIRED_RUN_SUBPATHS.has(rawRunId.toLowerCase())) {
-      return { response: jsonResponse({ success: false, error: 'NOT_FOUND', message: 'Route not found.' }, 404, -1) };
-    }
-    const ownership = await validateNewbornQueryOwnership(sql, searchParams, workspaceId);
-    if (!ownership.ok) return { response: jsonResponse({ success: false, error: ownership.error, message: ownership.message }, ownership.status, -1) };
-    const runId = parseStrictPositiveInt(rawRunId);
-    if (runId === null) return { response: invalidRunIdResp(rawRunId) };
-    return { runId };
-  };
-
-  app.get('/api/newborn/runs/:id', async (request) => {
-    const { sql, workspaceId, searchParams } = request.paeApi;
-    const resolved = await resolveOwnedRunIdParam(request);
-    if (resolved.response) return resolved.response;
-    const lite = searchParams.get('lite') === '1' || searchParams.get('lite') === 'true';
-    const forceRefresh = searchParams.get('refresh') === '1' || searchParams.get('refresh') === 'true';
-    const run = await getNewbornRunById(sql, resolved.runId, { lite, workspaceId, allowReadCache: !forceRefresh });
-    if (!run) return jsonResponse({ success: false, error: 'NOT_FOUND', message: `Newborn run #${resolved.runId} not found.` }, 404, -1);
-    return jsonResponse({ success: true, run: lite ? run : projectWireNewbornRun(run) }, 200, 5);
-  });
-
-  app.delete('/api/newborn/runs/:id', async (request) => {
-    const { sql, workspaceId } = request.paeApi;
-    const resolved = await resolveOwnedRunIdParam(request);
-    if (resolved.response) return resolved.response;
-    const delRes = await deleteNewbornRun(sql, resolved.runId, { workspaceId });
-    if (!delRes.ok) {
-      return jsonResponse({ success: false, error: delRes.error || 'DELETE_FAILED', message: delRes.message || `Failed to delete Hunt #${resolved.runId}.` }, delRes.status || 400, -1);
-    }
-    await bustNewbornMutationCaches(workspaceId);
-    return jsonResponse({ success: true, ...delRes }, 200, -1);
-  });
+  // 1. Newborn Runs CRUD, Cancel & Resume
+  registerNewbornRunsLifecycleRoutes(app);
 
   // 2 & 3. Trends Launchpad + Idea Intelligence + 4-Source Cluster Build / Enrich / Hunt
   registerNewbornClusterRoutes(app, { dispatchHuntExecution });
@@ -348,7 +228,7 @@ export async function newbornRunsRoutesPlugin(app) {
   });
 
   // 4B. POST /api/newborn/scheduled-rehunt/trigger (strictly machine-only)
-  app.post('/api/newborn/scheduled-rehunt/trigger', async (request) => {
+  app.post('/api/newborn/scheduled-rehunt/trigger', async (request, reply) => {
     const blocked = guardMachineOnlyRoute(request, '/api/newborn/scheduled-rehunt/trigger');
     if (blocked) return blocked;
 
@@ -382,6 +262,19 @@ export async function newbornRunsRoutesPlugin(app) {
           ...(tailRes.active_overnight_stage ? { active_overnight_stage: tailRes.active_overnight_stage } : {})
         }, 200, -1);
       }
+
+      const overnightGuard = await applyOvernightCollisionGuard(sql, {
+        workflow: 'newborn',
+        workflowFile: 'newborn-hunter.yml',
+        triggerSource: triggerSource || 'manual',
+        workspaceId: wsCheck.value,
+        isScoped: wsCheck.value !== null,
+        blockAllOvernightStages: wsCheck.value === null,
+        isZoneA: true,
+        force: body?.force_overnight === true || body?.forceOvernight === true || body?.force === true
+      }, reply);
+      if (overnightGuard.blocked) return overnightGuard.response;
+
       const result = await triggerDueNewbornRehunts(sql, {
         env,
         workspaceId: wsCheck.value,

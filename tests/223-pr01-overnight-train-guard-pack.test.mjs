@@ -81,7 +81,7 @@ function createOvernightStateSql(extraHandler = null) {
 
 describe('223.1 [Fix 1 / C9-P1A] Continuous Overnight Heartbeat Renewal (DB & Taxonomy Short-SQL)', () => {
   it('renews leader-only heartbeats, covers taxonomy-harvester-shard, handles transient vs fatal PG errors, and clears timers on exit/error', async () => {
-    assert.equal(OVERNIGHT_HEARTBEAT_TTL_MS, 600_000);
+    assert.equal(OVERNIGHT_HEARTBEAT_TTL_MS, 900_000);
     assert.ok(OVERNIGHT_HEARTBEAT_RENEW_INTERVAL_MSForTest > 0 && OVERNIGHT_HEARTBEAT_RENEW_INTERVAL_MSForTest < OVERNIGHT_HEARTBEAT_TTL_MS);
     assert.deepEqual(
       ['keyword-velocity', 'creator-velocity', 'taxonomy-harvester-shard', 'creator-profile-metrics', 'domain-enrich-all', 'maintenance-retention', 'overnight-digest', 'overnight-preflight'].map(resolveOvernightStageForTaskForTest),
