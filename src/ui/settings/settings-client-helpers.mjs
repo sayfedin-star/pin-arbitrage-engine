@@ -29,8 +29,9 @@ export function getSettingsClientConstantsAndDefaultsJs() {
     const k = Math.max(0, Math.floor(Number(healthyCount) || 0));
     if (k <= 0) return MANUAL_SHARDS_PER_COOKIE_MAX;
     const qd = Math.max(0, Number(queueDepth) || 0);
-    const rps = Number.isFinite(Number(minTargetRps)) && Number(minTargetRps) > 0 ? Number(minTargetRps) : 2.0;
-    if (k === 1) return (qd > 200 && rps >= 3.0) ? 4 : 2;
+    const rpsValid = (typeof minTargetRps === 'number' || (typeof minTargetRps === 'string' && minTargetRps.trim() !== '')) && Number.isFinite(Number(minTargetRps));
+    const rps = rpsValid && Number(minTargetRps) > 0 ? Number(minTargetRps) : 2.0;
+    if (k === 1) return (qd > 200 && rps >= 2.0) ? 4 : 2;
     return rps < 1.25 ? 3 : 4;
   };
 

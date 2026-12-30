@@ -34,7 +34,7 @@ const STAGE_GATE_EXPECTED = Object.freeze([
   ['keyword-intelligence-velocity.yml', ['dispatch', 'phase1a-serp', 'phase1b-velocity', 'consolidate']],
   ['crawler-pipeline.yml', ['dispatch', 'crawl-fleet', 'consolidate']],
   ['taxonomy-harvester.yml', ['plan-fleet', 'harvest-shard', 'finalize-and-notify']],
-  ['creator-profile-metrics.yml', ['plan-metrics', 'sync-metrics', 'notify-cache']],
+  ['creator-profile-metrics.yml', ['plan-metrics', 'sync-metrics', 'finalize-and-notify']],
   ['domain-intelligence.yml', ['plan-domains', 'enrich-domains', 'notify-cache']]
 ]);
 
@@ -146,10 +146,10 @@ function extractStepIfByEndpoint(wfText, jobName, endpointSubstr) {
   return collectMultilineKeyEntries(normalizeStepLines(matched), new Set(['if']))[0]?.value || '';
 }
 
-describe('187.1 Live 9-Workflow Hygiene, 25-Job DB Parity & Pillar 2 Contracts', () => {
-  it('passes live 9-workflow hygiene [ok, 9, 25, 25, 0] and locks Stages 1-5 finalize-gate & Stages 1-2 fanout split', async () => {
+describe('187.1 Live 9-Workflow Hygiene, 26-Job DB Parity & Pillar 2 Contracts', () => {
+  it('passes live 9-workflow hygiene [ok, 9, 26, 26, 0] and locks Stages 1-5 finalize-gate & Stages 1-2 fanout split', async () => {
     const live = verifyWorkflowVaultAndDualModeHygiene(process.cwd());
-    assert.deepEqual([live.ok, live.workflowCount, live.dbJobCount, live.setupActionCount, live.errors.length], [true, 9, 25, 25, 0]);
+    assert.deepEqual([live.ok, live.workflowCount, live.dbJobCount, live.setupActionCount, live.errors.length], [true, 9, 26, 26, 0]);
     assert.equal(live.dbJobs.some((j) => j.endsWith(':finalize-gate')), false, 'finalize-gate must NEVER register as a DB job');
 
     const closure = inspectStaticImportClosure('scripts/lib/workflow-hygiene-gates.mjs', process.cwd());
@@ -183,7 +183,9 @@ describe('187.1 Live 9-Workflow Hygiene, 25-Job DB Parity & Pillar 2 Contracts',
     const tax = await loadWorkflowText('taxonomy-harvester.yml');
     assert.match(tax, /value:\s*\$\{\{\s*jobs\.finalize-and-notify\.outputs\.needs_resume\s*\}\}/);
     const cpm = await loadWorkflowText('creator-profile-metrics.yml');
-    assert.match(splitWorkflowJobs(cpm).get('notify-cache').join('\n'), /runs-on:\s*ubuntu-slim/);
+    const cpmFin = splitWorkflowJobs(cpm).get('finalize-and-notify').join('\n');
+    assert.match(cpmFin, /runs-on:\s*ubuntu-latest/);
+    assert.match(cpmFin, /node scripts\/creator-profile-metrics\.mjs --finalize/);
     const dom = await loadWorkflowText('domain-intelligence.yml');
     const domNotify = splitWorkflowJobs(dom).get('notify-cache').join('\n');
     assert.match(domNotify, /runs-on:\s*ubuntu-slim/);
@@ -223,7 +225,7 @@ describe('187.2 Behavioral Expression Truth Tables for Live finalize-gate & Cach
         'phase1a-serp': { result: ov.p1a ?? 'success' },
         'phase1b-velocity': { result: ov.p1b ?? 'success' }
       },
-      steps: { consolidate: { outcome: ov.consOutcome ?? 'success', outputs: { resume_dispatched: ov.resume ?? 'false' } } }
+      steps: { consolidate: { outcome: ov.consOutcome ?? 'success', outputs: { resume_dispatched: ov.resume ?? 'false', phase1b_incomplete_terminal: ov.incomplete ?? 'false' } } }
     });
     const s1Cases = [
       ['daytime healthy full run', {}, [true, false]],
@@ -231,6 +233,7 @@ describe('187.2 Behavioral Expression Truth Tables for Live finalize-gate & Cach
       ['daytime healthy phase1b skipped', { p1b: 'skipped' }, [true, false]],
       ['overnight healthy -> cheap invalidate only', { trigger: 'overnight' }, [false, true]],
       ['daytime Pass 1 self-resume -> cheap invalidate only', { resume: 'true' }, [false, true]],
+      ['daytime terminal Phase 1B incomplete -> cheap invalidate only', { incomplete: 'true' }, [false, true]],
       ['daytime phase1a failure -> cheap invalidate only', { p1a: 'failure' }, [false, true]],
       ['daytime phase1b failure -> cheap invalidate only', { p1b: 'failure' }, [false, true]],
       ['daytime Step 4 consolidate failure -> cheap invalidate only', { consOutcome: 'failure' }, [false, true]],
@@ -274,7 +277,7 @@ describe('187.3 Negative Synthetic Regression Locks (withTempSyntheticRepo, 0 no
     const base = await buildLiveBaselineRepoMap();
     await withTempSyntheticRepo('pae-187-base-', base, (rootDir) => {
       const res = verifyWorkflowVaultAndDualModeHygiene(rootDir);
-      assert.deepEqual([res.ok, res.workflowCount, res.dbJobCount, res.setupActionCount, res.errors.length], [true, 9, 25, 25, 0]);
+      assert.deepEqual([res.ok, res.workflowCount, res.dbJobCount, res.setupActionCount, res.errors.length], [true, 9, 26, 26, 0]);
     });
 
     const stripFinalizeGate = (yaml) => yaml.replace(/\n  # =+\n  # STAGE 3: Fail-Closed Terminal Gate[\s\S]*$/, '\n');

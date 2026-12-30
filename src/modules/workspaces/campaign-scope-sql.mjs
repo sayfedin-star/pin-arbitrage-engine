@@ -7,15 +7,15 @@
  * (`Layer 3`, `< 340 NL`).
  */
 
-import { parseStrictPositiveInt } from '../../lib/validators.mjs';
 import { assertSafeTableAlias, makeRawSqlFragment } from '../../lib/sql-guards.mjs';
 import { buildSqlOrFrag } from '../../lib/sql-fragments.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from './settings-helpers.mjs';
 import { buildCampaignNotDismissedPinSql } from './campaign-dismissals-sql.mjs';
+import { buildCampaignFiveSurfacePinsSql } from './campaign-five-surface-sql.mjs';
 import { buildPinCampaignMembershipsSql } from './campaign-pin-provenance-sql.mjs';
 import { buildScopedNewbornPinsUnionSql } from './workspace-discovery-pins-sql.mjs';
 
-export { buildPinCampaignMembershipsSql };
+export { buildCampaignFiveSurfacePinsSql, buildPinCampaignMembershipsSql };
 
 const VALID_CAMPAIGN_SURFACES = new Set(['all', 'active_serp', 'displaced_vault', 'newborn', 'related', 'tracked']);
 
@@ -36,87 +36,6 @@ export function promotedCreativeKeySql(sql, alias = 'kspp') {
       ? PROMOTED_CREATIVE_KEY_SQL
       : `COALESCE(NULLIF(BTRIM(${a}.pin_id), ''), CASE WHEN NULLIF(BTRIM(${a}.image_signature), '') IS NOT NULL THEN 'sig:' || LOWER(BTRIM(${a}.image_signature)) ELSE NULL END, ${a}.ad_identity_key)`
   );
-}
-
-function normalizePositiveInt4Array(raw) {
-  if (!Array.isArray(raw)) return null;
-  return Array.from(new Set(
-    raw.map((v) => parseStrictPositiveInt(v)).filter((n) => n !== null && n <= 2147483647)
-  )).sort((a, b) => a - b);
-}
-
-/**
- * Forward index-driven 5-surface `(folder_id, workspace_id, pin_id)` promoted campaign pin
- * UNION ALL (0 `candidate_graph_nodes`) for multi-workspace `foldersCteAlias` CTEs with optional
- * `keywordIds` narrowing and canonical L3 `campaign_dismissed_pins` exclusion.
- */
-export function buildCampaignFiveSurfacePinsSql(sql, { foldersCteAlias = 'eligible_folders', keywordIds = null } = {}) {
-  const ef = assertSafeTableAlias(foldersCteAlias);
-  const cleanKwIds = normalizePositiveInt4Array(keywordIds);
-  const hasKwNarrow = Boolean(cleanKwIds && cleanKwIds.length > 0);
-  return buildSqlOrFrag(sql, (t, raw) => {
-    const efRef = raw(ef);
-    const kwFilterSql = hasKwNarrow ? t`AND kfi.keyword_id = ANY(${cleanKwIds}::int[])` : t``;
-    const nbKwFilterSql = hasKwNarrow ? t`AND kfi_nb.keyword_id = ANY(${cleanKwIds}::int[])` : t``;
-    const notIgnoredKspSql = t`NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = kfi.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)`;
-    const notDism = (pinIdExpr) => buildCampaignNotDismissedPinSql(t, {
-      workspaceIdExpr: `${ef}.workspace_id`,
-      folderIdExpr: `${ef}.folder_id`,
-      pinIdExpr
-    });
-    const nbMatchSql = t`((wnp.source_keyword_id IS NOT NULL AND wnp.source_keyword_id = kfi_nb.keyword_id)
-      OR (wnp.seed_query IS NOT NULL AND LOWER(BTRIM(wnp.seed_query)) = LOWER(tk_nb.keyword))
-      OR (wnp.metadata ? 'root_seed_query' AND LOWER(BTRIM(COALESCE(wnp.metadata->>'root_seed_query', ''))) = LOWER(tk_nb.keyword))
-      OR (wnp.crossover_blueprint ? 'primary_keyword' AND LOWER(BTRIM(COALESCE(wnp.crossover_blueprint->>'primary_keyword', ''))) = LOWER(tk_nb.keyword)))`;
-    const directNbKwFilterSql = hasKwNarrow
-      ? t`AND (wnp.source_keyword_id = ANY(${cleanKwIds}::int[]) OR (wnp.source_keyword_id IS NULL AND EXISTS (
-          SELECT 1 FROM keyword_folder_items kfi_nb3 JOIN tracked_keywords tk_nb3 ON tk_nb3.id = kfi_nb3.keyword_id
-          WHERE kfi_nb3.folder_id = ${efRef}.folder_id AND kfi_nb3.workspace_id = ${efRef}.workspace_id
-            AND kfi_nb3.is_active = TRUE AND kfi_nb3.keyword_id = ANY(${cleanKwIds}::int[])
-            AND ((wnp.seed_query IS NOT NULL AND LOWER(BTRIM(wnp.seed_query)) = LOWER(tk_nb3.keyword))
-              OR (wnp.metadata ? 'root_seed_query' AND LOWER(BTRIM(COALESCE(wnp.metadata->>'root_seed_query', ''))) = LOWER(tk_nb3.keyword))
-              OR (wnp.crossover_blueprint ? 'primary_keyword' AND LOWER(BTRIM(COALESCE(wnp.crossover_blueprint->>'primary_keyword', ''))) = LOWER(tk_nb3.keyword))))))`
-      : t``;
-    const ctpKwFilterSql = hasKwNarrow
-      ? t`AND (EXISTS (
-          SELECT 1 FROM keyword_folder_items kfi_ctp JOIN tracked_keywords tk_ctp ON tk_ctp.id = kfi_ctp.keyword_id
-          WHERE kfi_ctp.folder_id = ${efRef}.folder_id AND kfi_ctp.workspace_id = ${efRef}.workspace_id
-            AND kfi_ctp.is_active = TRUE AND kfi_ctp.keyword_id = ANY(${cleanKwIds}::int[])
-            AND ((ctp.seed_query IS NOT NULL AND LOWER(BTRIM(ctp.seed_query)) = LOWER(tk_ctp.keyword))
-              OR (NULLIF(BTRIM(ctp.source_ref), '') IS NOT NULL AND LOWER(BTRIM(ctp.source_ref)) = LOWER(tk_ctp.keyword))))
-        OR EXISTS (
-          SELECT 1 FROM keyword_serp_positions ksp_ctp
-          WHERE ksp_ctp.workspace_id = ${efRef}.workspace_id AND ksp_ctp.keyword_id = ANY(${cleanKwIds}::int[])
-            AND (ksp_ctp.pin_id = ctp.pin_id OR (NULLIF(BTRIM(ctp.source_ref), '') IS NOT NULL AND ksp_ctp.pin_id = ctp.source_ref))))`
-      : t``;
-    return t`
-      SELECT ${efRef}.folder_id, ${efRef}.workspace_id, ksp.pin_id FROM ${efRef}
-      JOIN keyword_folder_items kfi ON kfi.folder_id = ${efRef}.folder_id AND kfi.workspace_id = ${efRef}.workspace_id AND kfi.is_active = TRUE
-      JOIN keyword_serp_positions ksp ON ksp.workspace_id = kfi.workspace_id AND ksp.keyword_id = kfi.keyword_id AND ksp.is_displaced = FALSE
-      WHERE ${notIgnoredKspSql} ${kwFilterSql}
-      UNION ALL
-      SELECT ${efRef}.folder_id, ${efRef}.workspace_id, ksp.pin_id FROM ${efRef}
-      JOIN keyword_folder_items kfi ON kfi.folder_id = ${efRef}.folder_id AND kfi.workspace_id = ${efRef}.workspace_id AND kfi.is_active = TRUE
-      JOIN keyword_serp_positions ksp ON ksp.workspace_id = kfi.workspace_id AND ksp.keyword_id = kfi.keyword_id AND ksp.is_displaced = TRUE
-      WHERE ${notIgnoredKspSql} AND ${notDism('ksp.pin_id')} ${kwFilterSql}
-      UNION ALL
-      SELECT ${efRef}.folder_id, ${efRef}.workspace_id, wnp.pin_id FROM ${efRef}
-      JOIN workspace_newborn_pins wnp ON wnp.workspace_id = ${efRef}.workspace_id AND wnp.folder_id = ${efRef}.folder_id AND wnp.stage <> 'discarded'
-      WHERE ${notDism('wnp.pin_id')} ${directNbKwFilterSql}
-      UNION ALL
-      SELECT ${efRef}.folder_id, ${efRef}.workspace_id, wnp.pin_id FROM ${efRef}
-      JOIN workspace_newborn_pins wnp ON wnp.workspace_id = ${efRef}.workspace_id AND wnp.folder_id IS NULL AND wnp.stage <> 'discarded'
-      WHERE EXISTS (
-        SELECT 1 FROM keyword_folder_items kfi_nb JOIN tracked_keywords tk_nb ON tk_nb.id = kfi_nb.keyword_id
-        WHERE kfi_nb.folder_id = ${efRef}.folder_id AND kfi_nb.workspace_id = ${efRef}.workspace_id AND kfi_nb.is_active = TRUE
-          ${nbKwFilterSql} AND ${nbMatchSql}
-      ) AND ${notDism('wnp.pin_id')}
-      UNION ALL
-      SELECT ${efRef}.folder_id, ${efRef}.workspace_id, ctp.pin_id FROM ${efRef}
-      JOIN campaign_tracked_pins ctp ON ctp.workspace_id = ${efRef}.workspace_id AND ctp.folder_id = ${efRef}.folder_id
-       AND ctp.is_active = TRUE AND ctp.source_type IN ('search', 'newborn', 'related')
-      WHERE ${notDism('ctp.pin_id')} ${ctpKwFilterSql}`;
-  });
 }
 
 /**

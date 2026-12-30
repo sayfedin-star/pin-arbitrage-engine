@@ -11,6 +11,7 @@
 import { chunkArray, Semaphore } from '../../utils.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
+import { getPinterestCircuitBreaker } from '../../lib/circuit-breaker.mjs';
 import { evaluateLivePinMetricAcceptance } from '../../lib/math-hydration.mjs';
 import { fetchPinsBatchFromPidgets } from '../../core/pinterest/index.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
@@ -298,7 +299,9 @@ export async function syncBoardPidgetsAndSectionsStage(
   if (pidgetsRateLimited) {
     const safePidErr = redactSecrets(pidgetsRes?.error || `HTTP ${pidgetsRes?.status || 429} in board Pidgets`);
     const pidRetryAfter = Math.max(1, Number(pidgetsRes?.retryAfter ?? pidgetsRes?.retry_after) || 600);
-    await tripBreakerSafe(env, `HTTP ${pidgetsRes?.status || 429} in board Pidgets (@${cleanUsername}): ${safePidErr}`, pidRetryAfter, 'pidgets', 'syncBoardPidgetsAndSectionsStage');
+    if (!getPinterestCircuitBreaker('pidgets').isOpen()) {
+      await tripBreakerSafe(env, `HTTP ${pidgetsRes?.status || 429} in board Pidgets (@${cleanUsername}): ${safePidErr}`, pidRetryAfter, 'pidgets', 'syncBoardPidgetsAndSectionsStage');
+    }
     return {
       earlyReturn: {
         ok: false, board_id: resolvedBoardId, board_name: boardName,
@@ -369,7 +372,7 @@ export async function syncBoardPidgetsAndSectionsStage(
             truncatedByBudget = true;
             const spRetryAfter = Math.max(1, Number(spRes?.retryAfter ?? spRes?.retry_after) || 600);
             if (rateLimitedRetryAfter === null || spRetryAfter > rateLimitedRetryAfter) rateLimitedRetryAfter = spRetryAfter;
-            if (!alreadyRateLimited) {
+            if (!alreadyRateLimited && !getPinterestCircuitBreaker('pidgets').isOpen()) {
               const safeSpErr = redactSecrets(spRes?.error || `HTTP ${spRes?.status || 429} in Section Pidgets`);
               await tripBreakerSafe(env, `HTTP ${spRes?.status || 429} in Section Pidgets (@${cleanUsername}): ${safeSpErr}`, spRetryAfter, 'pidgets', 'syncBoardPidgetsAndSectionsStage');
             }

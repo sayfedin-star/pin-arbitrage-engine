@@ -60,13 +60,16 @@ function makeStatefulStrikeDb(initialProfiles = []) {
     }
     if (/UPDATE competitor_profiles AS cp/i.test(q) && /dead_shell_reason/i.test(q)) {
       const [reason, ids] = [String(vals[0] || ''), (Array.isArray(vals[1]) ? vals[1] : []).map(Number)];
-      const increments = /LEAST\(3,\s*COALESCE\(cp\.dead_strike_count,\s*0\)\s*\+\s*1\)/i.test(q);
+      const capTwoNew = /LEAST\(2,\s*COALESCE\(cp\.dead_strike_count,\s*0\)\s*\+\s*1\)/i.test(q);
+      const capTwoSame = /ELSE\s+LEAST\(2,\s*COALESCE\(cp\.dead_strike_count,\s*0\)\)/i.test(q);
       for (const id of ids) {
         const p = state.profiles.get(id);
         if (!p) continue;
-        if (increments && (!p.dead_strike_last_date || p.dead_strike_last_date < state.todayUtc)) {
-          p.dead_strike_count = Math.min(3, Number(p.dead_strike_count || 0) + 1);
+        if (capTwoNew && (!p.dead_strike_last_date || p.dead_strike_last_date < state.todayUtc)) {
+          p.dead_strike_count = Math.min(2, Number(p.dead_strike_count || 0) + 1);
           p.dead_strike_last_date = state.todayUtc;
+        } else if (capTwoSame) {
+          p.dead_strike_count = Math.min(2, Number(p.dead_strike_count || 0));
         }
         p.metadata = { ...(p.metadata || {}), dead_shell_reason: reason };
         p.last_synced_at = new Date().toISOString();
@@ -129,19 +132,20 @@ describe('261.1 L11 Classification Gate — Closing the 1-Strike Personal Loopho
   it('preserves permanent personal tombstones under force_all/manifest/Phase1A/batch and prevents POST /api/watchlist 1-strike cache poisoning', async () => {
     const glitchPayload = { ok: true, monthly_reach: 0, profile_views: 0, total_pins: 240, total_boards: 9, follower_count: 1500 };
 
-    // forceRefresh=true still excludes removed_404 & personal tombstones
+    // forceRefresh=true exempts removed_404 for mode=force_all self-heal while still excluding personal tombstones
     const dueSql = createMockSql(() => []);
     await dueSql`SELECT 1 WHERE ${buildCreatorProfileDueWhereSql(dueSql, { forceRefresh: true })};`;
-    assert.match(dueSql.calls[0].sql, /removed_404[\s\S]*COALESCE\(cp\.profile_status,\s*'active'\)\s*<>\s*'personal'/i);
+    assert.equal(/removed_404/i.test(dueSql.calls[0].sql), false, 'forceRefresh=true must exempt removed_404 for self-heal');
+    assert.match(dueSql.calls[0].sql, /COALESCE\(cp\.profile_status,\s*'active'\)\s*<>\s*'personal'/i);
 
-    // creator-profile-metrics manifest/force_all on existing profile_status='personal' -> churns/caches personal, 0 deadPruned
+    // creator-profile-metrics manifest/force_all on existing profile_status='personal' -> preserves personal tombstone, 0 deadPruned, 0 strikes
     const persWorkerSql = createMockSql((q) => {
       if (/FROM trends_cache/i.test(q) && /filter_key/i.test(q)) return [{ payload: { usernames: ['perm_pers'] } }];
       if (/FROM UNNEST/i.test(q) || /FROM valid_handles vh/i.test(q)) return [{ id: 77, username: 'perm_pers', monthly_reach: 0, profile_views: 0, profile_status: 'personal', metadata: {} }];
-      return /DELETE FROM folder_competitor_items/i.test(q) ? [{ churned_count: 1, unlinked_count: 0 }] : [];
+      return [];
     });
     const pwRes = await runWorkerForTest(persWorkerSql, { mode: 'force_all', workspaceId: 1, folderId: null, forceRefresh: true, manifestKey: 'k1', workerIndex: 0, workerTotal: 1, concurrency: 2 }, { skipJitter: true, fetchUserResourceFn: async () => glitchPayload });
-    assert.deepEqual([pwRes.personalChurned, pwRes.deadPruned, pwRes.strikeRecorded], [1, 0, 0]);
+    assert.deepEqual([pwRes.deadPruned, pwRes.strikeRecorded, pwRes.nonBizCached], [0, 0, 1]);
     assert.equal(persWorkerSql.calls.some((c) => /DELETE FROM competitor_profiles/i.test(c.sql)), false);
 
     // Phase 1A + multi_account_batch preserve personal tombstones
@@ -157,10 +161,11 @@ describe('261.1 L11 Classification Gate — Closing the 1-Strike Personal Loopho
     await resolveAssignedAccountIds(batchSql, { mode: 'multi_account_batch', targetAccountsInput: ['perm_pers'], workerIndex: 0, workerTotal: 2 });
     assert.match(batchSql.calls[0].sql, /COALESCE\(cp\.profile_status,\s*'active'\)\s*<>\s*'personal'/i);
 
-    // POST /api/watchlist on existing unhydrated business profile + transient (0,0) -> 0 trends_cache writes, records scoped strike; 404 -> markCompetitorRemoved404
+    // POST /api/watchlist on existing unhydrated business profile + transient (0,0) -> 0 trends_cache writes, records scoped strike; 404 -> 3-strike gate
     const wlSql = createMockSql((q) => {
       if (/FROM workspaces w/i.test(q)) return [{ id: 1, name: 'Default', slug: 'default', is_default: true, campaign_count: 1 }];
       if (/FROM competitor_profiles cp/i.test(q) && /AS is_watchlisted/i.test(q)) return [{ id: 88, username: 'exist_unhyd_biz', is_watchlisted: false, dead_strike_count: 0, dead_strike_last_date: null }];
+      if (/FROM competitor_profiles cp/i.test(q) && /AS is_new_utc_day/i.test(q)) return [{ id: 88, username: 'exist_unhyd_biz', profile_status: 'active', dead_strike_count: 2, dead_strike_last_date: '2026-01-01', effective_strike_count: 3, is_new_utc_day: true }];
       if (/FROM competitor_profiles WHERE username/i.test(q)) return [{ id: 88, username: 'exist_unhyd_biz', profile_status: 'active', monthly_reach: 0, profile_views: 0, last_synced_at: null, metadata: {} }];
       if (/UPDATE competitor_profiles AS cp/i.test(q) && /profile_status\s*=\s*'removed_404'/i.test(q)) return [{ id: 88, username: 'exist_unhyd_biz', removed_at: '2026-12-29T00:00:00.000Z' }];
       return [];
@@ -337,7 +342,7 @@ describe('261.2 L11 3-Strike UTC-Day Progression, Same-Day Dedup, Watchlist Immu
 
     const wlDay3 = await pruneDeadZeroOneCreators(sql, { competitorIds: [201], includeUnsynced: true, confirmedDead: true, deadReason: 'inactive', workspaceId: 1 });
     assert.deepEqual([wlDay3.deleted_count, wlDay3.protected_ids, wlDay3.strike_recorded_ids], [0, [201], []]);
-    assert.deepEqual([state.profiles.get(201)?.dead_strike_count, state.profiles.get(201)?.metadata?.dead_shell_reason], [3, 'inactive']);
+    assert.deepEqual([state.profiles.get(201)?.dead_strike_count, state.profiles.get(201)?.metadata?.dead_shell_reason], [2, 'inactive']);
     state.profiles.get(201).last_synced_at = '2026-12-20T00:00:00.000Z';
 
     const wlSelect = sql.calls[0].sql;

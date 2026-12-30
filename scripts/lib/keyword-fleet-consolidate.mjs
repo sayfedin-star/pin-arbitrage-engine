@@ -16,27 +16,14 @@ import { validateIntakeBatchId } from '../../src/modules/keywords/intake-helpers
 import { isWildcardTarget, splitCsv } from './fleet-matrix.mjs';
 import { appendStepSummary, writeGitHubOutput } from './fleet-runner.mjs';
 import { parseOptionalWorkspaceId } from './keyword-fleet-dispatch-queries.mjs';
+import { loadDailyPulseManifestSnapshot, evaluateAndDispatchDailyPulseResume } from './keyword-fleet-manifest.mjs';
 import {
-  loadDailyPulseManifestSnapshot,
-  evaluateAndDispatchDailyPulseResume
-} from './keyword-fleet-manifest.mjs';
-import {
-  countDueVelocityPins,
-  evaluateAndDispatchPhase1AResume
+  countDueVelocityPins, evaluateAndDispatchPhase1AResume,
+  shouldRetainPhase1BWorkBatches, isTerminalPhase1BIncomplete
 } from './keyword-fleet-resume.mjs';
-import {
-  refreshRollingWindowGainsBatch,
-  pruneConsumedAndExpiredIntakeMetadata
-} from './keyword-fleet-gains.mjs';
-import {
-  consolidateFolderCluster,
-  consolidateSingleKeyword,
-  consolidateGlobalBroadcast
-} from './keyword-fleet-consolidate-modes.mjs';
-import {
-  cleanupPhase1BWorkBatchesForRun,
-  inspectPhase1BRunQueueSummary
-} from './phase1b-work-batches.mjs';
+import { refreshRollingWindowGainsBatch, pruneConsumedAndExpiredIntakeMetadata } from './keyword-fleet-gains.mjs';
+import { consolidateFolderCluster, consolidateSingleKeyword, consolidateGlobalBroadcast } from './keyword-fleet-consolidate-modes.mjs';
+import { cleanupPhase1BWorkBatchesForRun, inspectPhase1BRunQueueSummary } from './phase1b-work-batches.mjs';
 
 export { refreshRollingWindowGainsBatch };
 
@@ -198,9 +185,12 @@ export { catchPage1NewbornPinsSql as catchPage1NewbornPinsSqlForTest };
  */
 export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
   const manifestKey = String(env?.MANIFEST_KEY || '').trim();
-  let primaryErr = null;
-  let cleanupFatalErr = null;
-  let result = null;
+  const stage1bResult = String(env?.STAGE1B_RESULT || '').trim().toLowerCase();
+  const useInDagResume = String(env?.TRIGGER_SOURCE || '').trim().toLowerCase() === 'overnight'
+    || String(env?.IN_DAG_RESUME || '').trim().toLowerCase() === 'true';
+  const ghOut = env?.GITHUB_OUTPUT || null;
+  let primaryErr = null, cleanupFatalErr = null, result = null, queueSummary = null;
+  let anyResumeDispatched = false, outputsWritten = false;
   try {
     const mode = String(env.MODE || 'keyword_sweep').toLowerCase().trim();
     const targetKeyword = String(env.TARGET_KEYWORD || '').trim().toLowerCase();
@@ -233,7 +223,6 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
       ? await loadDailyPulseManifestSnapshot(sql, manifestKey).catch((err) => { if (isFatalPgSqlError(err)) throw err; return null; })
       : null;
     const velocityKeywordIds = (manifest?.velocityKeywordIds?.length ? manifest.velocityKeywordIds : outcome.keywordIds) || [];
-    const stage1bResult = String(env?.STAGE1B_RESULT || '').trim().toLowerCase();
     let preMutationRemainingDue = undefined;
     if (stage1bResult !== 'skipped' && stage1bResult !== 'cancelled' && typeof sql === 'function') {
       try {
@@ -319,7 +308,6 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
       console.warn('[!] Daily Pulse Phase-1A self-resume evaluation warning:', redactCredentialSecrets(p1aErr?.message || String(p1aErr)));
     }
 
-    let queueSummary = null;
     if (manifestKey && stage1bResult !== 'skipped' && stage1bResult !== 'cancelled' && typeof sql === 'function') {
       try {
         queueSummary = await inspectPhase1BRunQueueSummary(sql, manifestKey);
@@ -330,6 +318,7 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
     }
 
     let resumeRes = { resume_dispatched: false, needs_resume: false, remaining_due: null, reason: 'skipped' };
+    let resumeEvalFailed = false;
     if (phase1aResumeRes.needs_phase1a_resume) {
       resumeRes = {
         resume_dispatched: false, needs_resume: false,
@@ -362,17 +351,23 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
         else if (resumeRes.reason === 'no_progress') console.warn(`  [!] Daily Pulse self-resume halted (no progress: remaining=${resumeRes.remaining_due}, prev=${resumeRes.prev_remaining_due}${deferredTag}).`);
       } catch (resumeErr) {
         if (isFatalPgSqlError(resumeErr)) throw resumeErr;
+        resumeEvalFailed = true;
         console.warn('[!] Daily Pulse self-resume evaluation warning:', redactCredentialSecrets(resumeErr?.message || String(resumeErr)));
       }
     }
-    const anyResumeDispatched = Boolean(resumeRes.resume_dispatched || phase1aResumeRes.phase1a_resume_dispatched);
-    const ghOut = env.GITHUB_OUTPUT || null;
+    anyResumeDispatched = Boolean(resumeRes.resume_dispatched || phase1aResumeRes.phase1a_resume_dispatched);
+    const phase1bIncompleteTerminal = Boolean(
+      (!anyResumeDispatched && resumeEvalFailed) ||
+      isTerminalPhase1BIncomplete({ resumeRes, phase1aResumeRes, anyResumeDispatched, useInDagResume, queueSummary })
+    );
     await writeGitHubOutput('needs_resume', resumeRes.needs_resume ? 'true' : 'false', ghOut);
     await writeGitHubOutput('resume_dispatched', anyResumeDispatched ? 'true' : 'false', ghOut);
     await writeGitHubOutput('remaining_due', Number.isInteger(resumeRes.remaining_due) && resumeRes.remaining_due >= 0 ? String(resumeRes.remaining_due) : '', ghOut);
     await writeGitHubOutput('needs_phase1a_resume', phase1aResumeRes.needs_phase1a_resume ? 'true' : 'false', ghOut);
     const remP1a = Number.isInteger(phase1aResumeRes.remaining_phase1a_due) && phase1aResumeRes.remaining_phase1a_due >= 0 ? phase1aResumeRes.remaining_phase1a_due : 0;
     await writeGitHubOutput('remaining_phase1a_due', String(remP1a), ghOut);
+    await writeGitHubOutput('phase1b_incomplete_terminal', phase1bIncompleteTerminal ? 'true' : 'false', ghOut);
+    outputsWritten = true;
 
     if (intakeBatchId) {
       try {
@@ -388,14 +383,18 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
     result = {
       mode, skipped: false, linked_serp_creators: linkedSerpCreators, newborn_page1_staged: newbornPage1Staged,
       folder_summary_refreshed: folderSummaryRefreshed, needs_resume: Boolean(resumeRes.needs_resume),
-      resume_dispatched: anyResumeDispatched, needs_phase1a_resume: Boolean(phase1aResumeRes.needs_phase1a_resume),
+      resume_dispatched: anyResumeDispatched, phase1b_incomplete_terminal: phase1bIncompleteTerminal,
+      needs_phase1a_resume: Boolean(phase1aResumeRes.needs_phase1a_resume),
       remaining_phase1a_due: remP1a, phase1a_resume: phase1aResumeRes, resume: resumeRes
     };
     }
   } catch (err) {
     primaryErr = err;
+    if (!outputsWritten && !anyResumeDispatched && ghOut) {
+      await writeGitHubOutput('phase1b_incomplete_terminal', 'true', ghOut).catch(() => {});
+    }
   } finally {
-    if (manifestKey && typeof sql === 'function') {
+    if (manifestKey && typeof sql === 'function' && !shouldRetainPhase1BWorkBatches({ primaryErr, stage1bResult, queueSummary })) {
       try {
         await cleanupPhase1BWorkBatchesForRun(sql, manifestKey);
       } catch (cleanupErr) {

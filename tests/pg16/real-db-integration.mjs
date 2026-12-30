@@ -85,6 +85,8 @@ import { runMig015Pr09aAdaptiveCookiePoolPg16Tests } from './helpers/mig015-pr09
 import { runMig016Pr10JsonbCompactionPg16Tests } from './helpers/mig016-pr10-jsonb-compaction-pg16-tests.mjs';
 import { runMig017Pr13Phase1BWorkBatchesPg16Tests } from './helpers/mig017-pr13-phase1b-work-batches-pg16-tests.mjs';
 import { runMig018Pr14StorageStrikesAndAutolinkPg16Tests } from './helpers/mig018-pr14-storage-strikes-and-autolink-pg16-tests.mjs';
+import { runConsolidateModesPg16Tests } from './helpers/consolidate-modes-pg16-tests.mjs';
+import { runL11StrikesAndAutolinkPg16Tests } from './helpers/l11-strikes-autolink-pg16-tests.mjs';
 
 const DATABASE_URL = String(process.env.DATABASE_URL || '').trim();
 const REQUIRE_PG16 = process.env.PAE_REQUIRE_PG16 === '1';
@@ -370,5 +372,13 @@ describe('PG16 Real-Database Integration (001..014 Canonical Schema & Behavioral
 
   it('proves PR-14 Migration 018 zero-lock-stacking schema/100% HOT PDM+strike/autovacuum/replay locks, idx_wk_top_pin_ws/ksdh/nrc/autolink EXPLAINs, 3-strike dead-creator pruning & recovery reset, and 15-table pin delete isolation', async () => {
     await runMig018Pr14StorageStrikesAndAutolinkPg16Tests(sql);
+  });
+
+  it('proves PR-A consolidate modes (global/targeted/intake, 0 42703), activeNewbornCampaignFilterSql preload, Phase-1B forensics batch retention & unconditional Wake-Shield miss upsert on real PG16', async () => {
+    await runConsolidateModesPg16Tests(sql);
+  });
+
+  it('proves PR-A L11 unified 3-strike HOT updates, force_all self-heal, Stage-4 single-pass autolink EXPLAIN & WS1===WSN finalize isolation on real PG16', async () => {
+    await runL11StrikesAndAutolinkPg16Tests(sql);
   });
 });

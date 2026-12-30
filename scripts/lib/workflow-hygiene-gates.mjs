@@ -17,7 +17,7 @@ const STAGE_FINALIZE_GATE_SPECS = Object.freeze({
   'keyword-intelligence-velocity.yml': ['dispatch', 'phase1a-serp', 'phase1b-velocity', 'consolidate'],
   'crawler-pipeline.yml': ['dispatch', 'crawl-fleet', 'consolidate'],
   'taxonomy-harvester.yml': ['plan-fleet', 'harvest-shard', 'finalize-and-notify'],
-  'creator-profile-metrics.yml': ['plan-metrics', 'sync-metrics', 'notify-cache'],
+  'creator-profile-metrics.yml': ['plan-metrics', 'sync-metrics', 'finalize-and-notify'],
   'domain-intelligence.yml': ['plan-domains', 'enrich-domains', 'notify-cache']
 });
 const OVERNIGHT_TOGGLE_OUTPUTS = Object.freeze([
@@ -161,8 +161,12 @@ function checkStageFanoutSplit(fileName, spec, jobs, errors) {
       if (!andClauses.some((c) => { const p = splitTopLevelOp(c, '|'); return p.length === 2 && p.some((x) => isEqStr(x, lhs, 'success')) && p.some((x) => isEqStr(x, lhs, 'skipped')); })) errors.push(`${fileName} [job:consolidate]: /api/cache/post-crawl-fanout must gate on ${up} success/skipped.`);
     }
     if (spec.requireNoResume && !andClauses.some((c) => isNeqStr(c, 'steps.consolidate.outputs.resume_dispatched', 'true'))) errors.push(`${fileName} [job:consolidate]: /api/cache/post-crawl-fanout must require steps.consolidate.outputs.resume_dispatched != 'true'.`);
+    if (fileName === 'keyword-intelligence-velocity.yml' && !andClauses.some((c) => isNeqStr(c, 'steps.consolidate.outputs.phase1b_incomplete_terminal', 'true'))) errors.push(`${fileName} [job:consolidate]: /api/cache/post-crawl-fanout must require steps.consolidate.outputs.phase1b_incomplete_terminal != 'true'.`);
   }
   if (!invalidateSteps.some((v) => { const a = splitTopLevelOp(v, '&'); return a.includes('always()') && a.includes('!cancelled()') && a.some((c) => (c.startsWith('!(') && (c.includes('trigger_source') || c.includes('consolidate.outcome'))) || /\.outcome\s*==\s*['"]skipped['"]/.test(c)); })) errors.push(`${fileName} [job:consolidate]: missing cheap /api/cache/invalidate fallback gated on always() && !cancelled() when fan-out did not run.`);
+  if (fileName === 'keyword-intelligence-velocity.yml' && !invalidateSteps.some((v) => v.includes("steps.consolidate.outputs.phase1b_incomplete_terminal != 'true'"))) {
+    errors.push('keyword-intelligence-velocity.yml [job:consolidate]: Step 6b /api/cache/invalidate negation must mirror steps.consolidate.outputs.phase1b_incomplete_terminal != \'true\'.');
+  }
 }
 
 function checkStage5RollupFirstContract(jobs, errors) {
@@ -287,10 +291,17 @@ function checkDailyPulsePhase1AResumeOutputs(jobs, wfHeaderLines, errors) {
   const consLines = jobs.get('consolidate');
   if (consLines) {
     const { headerLines } = splitJobSteps(consLines);
-    for (const outKey of ['needs_phase1a_resume', 'remaining_phase1a_due']) {
+    for (const outKey of ['needs_phase1a_resume', 'remaining_phase1a_due', 'phase1b_incomplete_terminal']) {
       if (!hasYamlKeyInSection(headerLines, 4, 'outputs', outKey, new RegExp(`steps\\.consolidate\\.outputs\\.${outKey}`))) {
-        errors.push(`keyword-intelligence-velocity.yml [job:consolidate]: must expose ${outKey} output for overnight phase1a-pass2/pass3.`);
+        errors.push(`keyword-intelligence-velocity.yml [job:consolidate]: must expose ${outKey} output.`);
       }
+    }
+  }
+  const gateLines = jobs.get('finalize-gate');
+  if (gateLines) {
+    const gateIf = collectMultilineKeyEntries(splitJobSteps(gateLines).headerLines, IF_KEY_SET)[0]?.value || '';
+    if (!gateIf.includes("inputs.trigger_source != 'overnight'") || !gateIf.includes("needs.consolidate.outputs.phase1b_incomplete_terminal == 'true'")) {
+      errors.push("keyword-intelligence-velocity.yml [job:finalize-gate]: must trip on daytime (inputs.trigger_source != 'overnight' && needs.consolidate.outputs.phase1b_incomplete_terminal == 'true').");
     }
   }
   if (Array.isArray(wfHeaderLines) && wfHeaderLines.length > 0) {
@@ -303,10 +314,22 @@ function checkDailyPulsePhase1AResumeOutputs(jobs, wfHeaderLines, errors) {
   }
 }
 
+function checkStage4FinalizeAndSkipAutolink(jobs, errors) {
+  const syncJob = (jobs.get('sync-metrics') || []).join('\n');
+  if (syncJob && !/scripts\/creator-profile-metrics\.mjs\s+--skip-autolink\b/.test(syncJob)) {
+    errors.push('creator-profile-metrics.yml [job:sync-metrics]: shard workers must pass --skip-autolink.');
+  }
+  const finJob = (jobs.get('finalize-and-notify') || []).join('\n');
+  if (finJob && !/scripts\/creator-profile-metrics\.mjs\s+--finalize\b/.test(finJob)) {
+    errors.push('creator-profile-metrics.yml [job:finalize-and-notify]: must invoke node scripts/creator-profile-metrics.mjs --finalize.');
+  }
+}
+
 export function checkStageFailClosedGatesAndFanoutSplit(fileName, jobs, errors, wfHeaderLines = null) {
   if (STAGE_FINALIZE_GATE_SPECS[fileName]) checkFinalizeGateJob(fileName, STAGE_FINALIZE_GATE_SPECS[fileName], jobs, errors);
   if (FANOUT_SPLIT_SPECS[fileName]) checkStageFanoutSplit(fileName, FANOUT_SPLIT_SPECS[fileName], jobs, errors);
   if (fileName === 'keyword-intelligence-velocity.yml') checkDailyPulsePhase1AResumeOutputs(jobs, wfHeaderLines, errors);
+  if (fileName === 'creator-profile-metrics.yml') checkStage4FinalizeAndSkipAutolink(jobs, errors);
   if (fileName === 'domain-intelligence.yml') checkStage5RollupFirstContract(jobs, errors);
   if (fileName === 'overnight-orchestrator.yml') checkOvernightStageTogglesAndFallback(jobs, errors);
 }

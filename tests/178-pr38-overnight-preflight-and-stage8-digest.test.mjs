@@ -178,7 +178,7 @@ describe('178.1 Workflow Schemas, 17 3 * * * Backup Cron, Stage 0/8 Hygiene & Wa
     });
 
     const live = verifyWorkflowVaultAndDualModeHygiene(process.cwd());
-    assert.deepEqual([live.ok, live.workflowCount, live.dbJobCount, live.setupActionCount, live.errors.length], [true, 9, 25, 25, 0]);
+    assert.deepEqual([live.ok, live.workflowCount, live.dbJobCount, live.setupActionCount, live.errors.length], [true, 9, 26, 26, 0]);
 
     const ov = await loadWorkflowText('overnight-orchestrator.yml');
     assert.match(ov, /cron:\s*'17 3 \* \* \*'/);

@@ -11,6 +11,7 @@ import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { normalizePinterestUsername } from '../../src/domain/normalizers.mjs';
 import {
   markCompetitorRemoved404,
+  markExistingCreatorsPersonalChurn,
   pruneDeadZeroOneCreators
 } from '../../src/modules/creators/competitors-crud.mjs';
 import { syncCompetitorBoardsMetadata } from '../../src/modules/creators/boards-metadata-sync.mjs';
@@ -27,13 +28,14 @@ import { toPositiveIntOrNull } from './fleet-matrix.mjs';
 import { runSettledFatalSafe } from './fleet-runner.mjs';
 import {
   buildCreatorProfileMetricRecord,
-  loadCreatorHistoryBaselinesBatch,
-  markExistingCreatorsPersonalChurn
+  loadCreatorHistoryBaselinesBatch
 } from './creator-profile-metrics-queries.mjs';
 import {
   classifyFetchedCreatorProfile,
   isExistingBusinessProfileRow,
-  upsertCreatorNonBusinessCacheBatch
+  upsertCreatorNonBusinessCacheBatch,
+  deleteCreatorNonBusinessCacheBatch,
+  deleteCreatorProfileNegCacheBatch
 } from '../../src/modules/workspaces/creator-metrics-due-sql.mjs';
 import { flushCreatorProfilesChunk } from './creator-velocity-context.mjs';
 import { syncPhase1ABoardsMetadataPass } from './creator-velocity-board-gate.mjs';
@@ -48,8 +50,8 @@ export async function purgeDeadCreatorsImmediate(
   { pruneDeadZeroOneCreatorsFn = pruneDeadZeroOneCreators, deadReason = 'inactive' } = {}
 ) {
   const emptyRes = {
-    deleted_count: 0, deleted_ids: [], deleted_usernames: [],
-    deleted_watchlist_count: 0, protected_ids: [], strike_recorded_ids: [], tombstoned_count: 0, tombstoned_ids: []
+    deleted_count: 0, deleted_ids: [], deleted_usernames: [], unlinked_ids: [],
+    deleted_watchlist_count: 0, protected_ids: [], strike_recorded_ids: [], same_day_skipped_ids: [], tombstoned_count: 0, tombstoned_ids: []
   };
   if (!targetSql || !Array.isArray(deadEntries) || deadEntries.length === 0) return emptyRes;
 
@@ -68,8 +70,10 @@ export async function purgeDeadCreatorsImmediate(
 
   const deletedIdsSet = new Set();
   const deletedUsernamesSet = new Set();
+  const unlinkedIdsSet = new Set();
   const protectedIdsSet = new Set();
   const strikeRecordedIdsSet = new Set();
+  const sameDaySkippedIdsSet = new Set();
   const tombstonedIdsSet = new Set();
   let deletedWatchlistCount = 0;
 
@@ -80,6 +84,14 @@ export async function purgeDeadCreatorsImmediate(
         const n = toPositiveIntOrNull(tid);
         if (n !== null) { tombstonedIdsSet.add(n); protectedIdsSet.add(n); }
       }
+      for (const sid of (tombRes?.strike_recorded_ids || [])) {
+        const n = toPositiveIntOrNull(sid);
+        if (n !== null) strikeRecordedIdsSet.add(n);
+      }
+      for (const did of (tombRes?.same_day_skipped_ids || [])) {
+        const n = toPositiveIntOrNull(did);
+        if (n !== null) sameDaySkippedIdsSet.add(n);
+      }
     }
     if (inactiveIds.size > 0 && typeof pruneDeadZeroOneCreatorsFn === 'function') {
       const baseRes = await pruneDeadZeroOneCreatorsFn(targetSql, {
@@ -87,17 +99,21 @@ export async function purgeDeadCreatorsImmediate(
         includeUnsynced: true, confirmedDead: true, deadReason: 'inactive'
       });
       for (const id of (baseRes?.deleted_ids || [])) { const n = toPositiveIntOrNull(id); if (n !== null) deletedIdsSet.add(n); }
+      for (const id of (baseRes?.unlinked_ids || [])) { const n = toPositiveIntOrNull(id); if (n !== null) unlinkedIdsSet.add(n); }
       for (const u of (baseRes?.deleted_usernames || [])) { const c = normalizePinterestUsername(u) || String(u || '').toLowerCase().trim(); if (c) deletedUsernamesSet.add(c); }
       for (const pid of (baseRes?.protected_ids || [])) { const n = toPositiveIntOrNull(pid); if (n !== null) protectedIdsSet.add(n); }
       for (const sid of (baseRes?.strike_recorded_ids || [])) { const n = toPositiveIntOrNull(sid); if (n !== null) strikeRecordedIdsSet.add(n); }
+      for (const did of (baseRes?.same_day_skipped_ids || [])) { const n = toPositiveIntOrNull(did); if (n !== null) sameDaySkippedIdsSet.add(n); }
       deletedWatchlistCount += Number(baseRes?.deleted_watchlist_count || 0);
     }
     const deletedIds = [...deletedIdsSet].sort((a, b) => a - b);
     const tombstonedIds = [...tombstonedIdsSet].sort((a, b) => a - b);
     return {
       deleted_count: deletedIds.length, deleted_ids: deletedIds, deleted_usernames: [...deletedUsernamesSet].sort(),
+      unlinked_ids: [...unlinkedIdsSet].sort((a, b) => a - b),
       deleted_watchlist_count: deletedWatchlistCount, protected_ids: [...protectedIdsSet].sort((a, b) => a - b),
       strike_recorded_ids: [...strikeRecordedIdsSet].sort((a, b) => a - b),
+      same_day_skipped_ids: [...sameDaySkippedIdsSet].sort((a, b) => a - b),
       tombstoned_count: tombstonedIds.length, tombstoned_ids: tombstonedIds
     };
   } catch (err) {
@@ -124,8 +140,9 @@ export async function runPhase1ABatchPulse(
   if (!Array.isArray(accounts) || accounts.length === 0 || signal?.aborted) {
     return {
       accountsProcessed: 0, flushedCount: 0, failedBatches: 0, droppedCreators: 0, httpErrorCount: 0,
-      deadIds: new Set(), tombstonedIds: new Set(), tombstonedCount: 0, personalIds: new Set(), personalChurnedCount: 0,
-      prunedCount: 0, boardsSyncedCount: 0, skippedBoardsCount: 0
+      deadIds: new Set(), deadPurgedIds: new Set(), tombstonedIds: new Set(), tombstonedCount: 0,
+      personalIds: new Set(), personalChurnedIds: new Set(), personalChurnedCount: 0,
+      strikeRecordedCount: 0, prunedCount: 0, boardsSyncedCount: 0, skippedBoardsCount: 0
     };
   }
   const liveBoardTargets = [];
@@ -154,19 +171,31 @@ export async function runPhase1ABatchPulse(
   const pulseFlushSem = new Semaphore(1);
   const deadEntries = [];
   const deadIds = new Set();
+  const deadPurgedIds = new Set();
   const tombstone404Entries = [];
   const tombstonedIds = new Set();
   const personalIds = new Set();
-  const personalCacheEntries = [];
+  const personalChurnedIds = new Set();
+  const personalCacheById = new Map();
+  const nonBizBatch = [];
+  const usernameById = new Map();
+  let strikeRecordedCount = 0;
 
   const flushPulseBatch = async (chunk) => {
     if (!chunk || chunk.length === 0) return;
     const sortedChunk = [...chunk].sort((a, b) => Number(a.competitor_id) - Number(b.competitor_id));
+    const positiveHandles = sortedChunk
+      .map((r) => usernameById.get(Number(r.competitor_id)) || r.username)
+      .filter(Boolean);
     await pulseFlushSem.run(async () => {
       try {
         await runInTx(targetSql, async (tx) => {
           await flushProfilesFn(tx, sortedChunk);
           await upsertCompetitorHistorySnapshotsBatchSql(tx, sortedChunk);
+          if (positiveHandles.length > 0) {
+            await deleteCreatorNonBusinessCacheBatch(tx, positiveHandles);
+            await deleteCreatorProfileNegCacheBatch(tx, positiveHandles);
+          }
         });
         flushedCount += sortedChunk.length;
       } catch (flushErr) {
@@ -189,7 +218,6 @@ export async function runPhase1ABatchPulse(
         const rawStatus = Number(res?.httpStatus ?? res?.status ?? 0);
         if (res?.notFound === true || rawStatus === 404 || rawStatus === 410) {
           tombstone404Entries.push({ id: Number(acc.id), username: cleanUser, httpStatus: rawStatus === 410 ? 410 : 404 });
-          tombstonedIds.add(Number(acc.id));
         } else {
           httpErrorCount += 1;
         }
@@ -199,8 +227,14 @@ export async function runPhase1ABatchPulse(
       const isExistingBiz = isExistingBusinessProfileRow(acc);
       const classified = classifyFetchedCreatorProfile(res, cleanUser, { isExistingBusinessProfile: isExistingBiz });
       if (classified.classification === 'personal') {
-        personalIds.add(Number(acc.id));
-        personalCacheEntries.push(classified);
+        const cid = toPositiveIntOrNull(acc.id);
+        if (cid !== null) {
+          personalIds.add(cid);
+          if (isExistingBiz) personalCacheById.set(cid, classified);
+          else nonBizBatch.push(classified);
+        } else {
+          nonBizBatch.push(classified);
+        }
         return;
       }
       if (classified.classification === 'dead_shell') {
@@ -218,6 +252,7 @@ export async function runPhase1ABatchPulse(
         return;
       }
       const { username: _unused, ...metricFields } = built.record;
+      usernameById.set(Number(acc.id), cleanUser);
       pulseBuffer.push({
         competitor_id: Number(acc.id), ...metricFields,
         tracking_mode: acc.tracking_mode || 'full', custom_label: acc.custom_label || ''
@@ -238,10 +273,24 @@ export async function runPhase1ABatchPulse(
   if (pulseBuffer.length > 0) await flushPulseBatch(pulseBuffer.splice(0, pulseBuffer.length));
 
   let personalChurnedCount = 0;
-  if (personalIds.size > 0) {
+  if (personalIds.size > 0 || nonBizBatch.length > 0) {
     try {
-      personalChurnedCount = (await markExistingCreatorsPersonalChurn(targetSql, [...personalIds])).churned_count;
-      await upsertCreatorNonBusinessCacheBatch(targetSql, personalCacheEntries);
+      const cacheToWrite = [...nonBizBatch];
+      if (personalIds.size > 0) {
+        const churnRes = await markExistingCreatorsPersonalChurn(targetSql, [...personalIds]);
+        personalChurnedCount = Number(churnRes?.churned_count || 0);
+        for (const cid of (churnRes?.churned_ids || [])) {
+          const n = toPositiveIntOrNull(cid);
+          if (n !== null) personalChurnedIds.add(n);
+        }
+        strikeRecordedCount +=
+          (Array.isArray(churnRes?.strike_recorded_ids) ? churnRes.strike_recorded_ids.length : Number(churnRes?.strike_recorded_count || 0)) +
+          (Array.isArray(churnRes?.same_day_skipped_ids) ? churnRes.same_day_skipped_ids.length : 0);
+        for (const [cid, classified] of personalCacheById.entries()) {
+          if (personalChurnedIds.has(cid)) cacheToWrite.push(classified);
+        }
+      }
+      if (cacheToWrite.length > 0) await upsertCreatorNonBusinessCacheBatch(targetSql, cacheToWrite);
     } catch (churnErr) {
       if (isFatalPgSqlError(churnErr)) throw churnErr;
       console.warn('[!] [Phase 1A] Personal churn warning:', redactSecrets(churnErr?.message || String(churnErr)));
@@ -253,6 +302,13 @@ export async function runPhase1ABatchPulse(
     try {
       const tombRes = await markCompetitorRemoved404(targetSql, { entries: tombstone404Entries });
       tombstonedCount = Number(tombRes?.tombstoned_count || 0);
+      for (const tid of (tombRes?.tombstoned_ids || [])) {
+        const n = toPositiveIntOrNull(tid);
+        if (n !== null) tombstonedIds.add(n);
+      }
+      strikeRecordedCount +=
+        (Array.isArray(tombRes?.strike_recorded_ids) ? tombRes.strike_recorded_ids.length : Number(tombRes?.strike_recorded_count || 0)) +
+        (Array.isArray(tombRes?.same_day_skipped_ids) ? tombRes.same_day_skipped_ids.length : 0);
     } catch (tombErr) {
       if (isFatalPgSqlError(tombErr)) throw tombErr;
       console.warn('[!] [Phase 1A] Removed 404 tombstone warning:', redactSecrets(tombErr?.message || String(tombErr)));
@@ -264,6 +320,14 @@ export async function runPhase1ABatchPulse(
     try {
       const pruneRes = await purgeDeadCreatorsImmediate(targetSql, deadEntries, { pruneDeadZeroOneCreatorsFn });
       prunedCount = Number(pruneRes?.deleted_count || 0);
+      for (const did of [...(pruneRes?.deleted_ids || []), ...(pruneRes?.unlinked_ids || [])]) {
+        const n = toPositiveIntOrNull(did);
+        if (n !== null) deadPurgedIds.add(n);
+      }
+      strikeRecordedCount +=
+        (Array.isArray(pruneRes?.strike_recorded_ids) ? pruneRes.strike_recorded_ids.length : 0) +
+        (Array.isArray(pruneRes?.same_day_skipped_ids) ? pruneRes.same_day_skipped_ids.length : 0) +
+        (Array.isArray(pruneRes?.protected_ids) ? pruneRes.protected_ids.length : 0);
       console.log(`[✓] [Phase 1A] Permanently purged ${prunedCount} dead (0/0 or 1/1) creator account(s) immediately.`);
     } catch (pruneErr) {
       if (isFatalPgSqlError(pruneErr)) throw pruneErr;
@@ -281,6 +345,11 @@ export async function runPhase1ABatchPulse(
     skippedBoardsCount = boardsPass.skippedBoardsCount;
   }
 
-  console.log(`[✓] [Phase 1A] Completed batch pulse for ${accounts.length} creators (flushed=${flushedCount}, failedBatches=${failedBatches}, dropped=${droppedCreators}, httpErrors=${httpErrorCount}, boardsMeta=${boardsSyncedCount}, boardsSkipped=${skippedBoardsCount}, tombstoned404=${tombstonedCount}, personalChurned=${personalChurnedCount}, pruned=${prunedCount}).`);
-  return { accountsProcessed, flushedCount, failedBatches, droppedCreators, httpErrorCount, deadIds, tombstonedIds, tombstonedCount, personalIds, personalChurnedCount, prunedCount, boardsSyncedCount, skippedBoardsCount };
+  console.log(`[✓] [Phase 1A] Completed batch pulse for ${accounts.length} creators (flushed=${flushedCount}, failedBatches=${failedBatches}, dropped=${droppedCreators}, httpErrors=${httpErrorCount}, boardsMeta=${boardsSyncedCount}, boardsSkipped=${skippedBoardsCount}, tombstoned404=${tombstonedCount}, personalChurned=${personalChurnedCount}, strikeRecorded=${strikeRecordedCount}, pruned=${prunedCount}).`);
+  return {
+    accountsProcessed, flushedCount, failedBatches, droppedCreators, httpErrorCount,
+    deadIds, deadPurgedIds, tombstonedIds, tombstonedCount,
+    personalIds, personalChurnedIds, personalChurnedCount,
+    strikeRecordedCount, prunedCount, boardsSyncedCount, skippedBoardsCount
+  };
 }

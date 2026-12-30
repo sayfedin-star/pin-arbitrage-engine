@@ -26,7 +26,10 @@ function sanitizeOptionalImageUrl(raw) {
 
 export function isNonActiveProfileSyncResult(r) {
   return Boolean(
-    r && (r.pruned || r.protected || r.strike_recorded || r.tombstoned || r.is_removed_404 || r.is_personal_account)
+    r && (
+      r.pruned || r.protected || r.strike_recorded || r.same_day_skipped ||
+      r.reason === 'DEAD_STRIKE_RECORDED' || r.tombstoned || r.is_removed_404 || r.is_personal_account
+    )
   );
 }
 
@@ -40,6 +43,7 @@ export function buildNonActiveSweepOutcome(r, { mode = null, username = '' } = {
     unlinked_only: Boolean(src.unlinked_only),
     protected: Boolean(src.protected),
     strike_recorded: Boolean(src.strike_recorded),
+    same_day_skipped: Boolean(src.same_day_skipped),
     tombstoned: Boolean(src.tombstoned),
     is_removed_404: Boolean(src.is_removed_404),
     is_personal_account: Boolean(src.is_personal_account),
@@ -78,6 +82,31 @@ export async function pruneOrReportDeadCreator(
         competitorIds: [existingId],
         httpStatus: resolvedHttpStatus
       });
+      if (Number(tombRes?.tombstoned_count || 0) === 0) {
+        return {
+          ok: true,
+          pruned: false,
+          deleted: false,
+          unlinked_only: false,
+          tombstoned: false,
+          is_removed_404: false,
+          strike_recorded: (tombRes?.strike_recorded_ids?.length || 0) > 0,
+          same_day_skipped: (tombRes?.same_day_skipped_ids?.length || 0) > 0,
+          profile_status: 'active',
+          status: resolvedHttpStatus,
+          http_status: resolvedHttpStatus,
+          username,
+          reason: 'DEAD_STRIKE_RECORDED'
+        };
+      }
+      if (username) {
+        await upsertCreatorNonBusinessCacheBatch(sql, [{
+          handle: username,
+          classification: 'not_found',
+          is_personal_account: false,
+          httpStatus: resolvedHttpStatus
+        }]);
+      }
       const removedAt = tombRes?.tombstoned_rows?.[0]?.removed_at || new Date().toISOString();
       return {
         ok: true,
@@ -189,25 +218,6 @@ export async function loadCompetitorHistoryBaselines(sql, competitorId) {
     baseline3d: historyRow?.baseline_3d || null,
     baseline7d: historyRow?.baseline_7d || null
   };
-}
-
-/**
- * BUG-PERSONAL-CHURN-INTEGRITY: demote an existing creator to `personal` (column SSOT, `deleted_at = NULL`,
- * row kept as tombstone cache) and atomically unlink it from every campaign (`folder_competitor_items`).
- */
-export async function markExistingCreatorPersonal(sql, competitorId, { touchSynced = false } = {}) {
-  const id = Number(competitorId);
-  if (!Number.isInteger(id) || id <= 0) return;
-  await sql`
-    WITH demoted AS (
-      UPDATE competitor_profiles
-      SET profile_status = 'personal', deleted_at = NULL, updated_at = NOW(),
-          last_synced_at = CASE WHEN ${Boolean(touchSynced)}::boolean THEN NOW() ELSE last_synced_at END
-      WHERE id = ${id}
-      RETURNING id
-    )
-    DELETE FROM folder_competitor_items WHERE competitor_id = ${id};
-  `;
 }
 
 const SYNC_META_KEYS = [

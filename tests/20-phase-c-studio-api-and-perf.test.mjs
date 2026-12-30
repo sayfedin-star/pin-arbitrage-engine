@@ -427,7 +427,7 @@ describe('20. Phase C — Pinterest Extraction & Hydration Speedups', () => {
     const aimd = globalPinterestAimdController;
     aimd.reset('widgets');
     for (let i = 0; i < 100; i++) aimd.recordSuccess('widgets', 120, 200);
-    assert.equal(aimd.getLimit('widgets'), 2, 'widgets AIMD max must stay capped at 2');
+    assert.equal(aimd.getLimit('widgets'), 1, 'widgets AIMD max must stay capped at 1');
     const [defaultSleeps, explicitSleeps] = [[], []];
     const ids100 = Array.from({ length: 100 }, (_, i) => String(95000000000001 + i));
     const emptyPidgets = async () => new Response(JSON.stringify({ data: [] }), { status: 200, headers: { 'content-type': 'application/json' } });

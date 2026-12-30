@@ -78,47 +78,33 @@ export function computeEligiblePhase1AWorkspacesForWorker({
   return eligible;
 }
 
-function activePhase1ASerpWorkspaceKeywordGuardSql(sql) {
-  return sql`AND (
-    EXISTS (
-      SELECT 1
-      FROM keyword_folder_items kfi
-      JOIN keyword_folders kf ON kf.id = kfi.folder_id AND kf.workspace_id = kfi.workspace_id
-      WHERE kfi.workspace_id = wk.workspace_id
-        AND kfi.keyword_id = wk.keyword_id
-        AND kfi.is_active = TRUE
-        AND ${activeSerpCampaignFilterSql(sql, 'kf')}
-    )
-    OR NOT EXISTS (
-      SELECT 1
-      FROM keyword_folder_items kfi_any
-      WHERE kfi_any.workspace_id = wk.workspace_id
-        AND kfi_any.keyword_id = wk.keyword_id
-    )
-  )`;
-}
-
 function normalizeExcludePairs(excludeWorkspaceIds, excludeKeywordIds) {
   const wids = Array.isArray(excludeWorkspaceIds) ? excludeWorkspaceIds : [];
   const kids = Array.isArray(excludeKeywordIds) ? excludeKeywordIds : [];
   const len = Math.min(wids.length, kids.length);
   const outW = [];
   const outK = [];
+  const seen = new Set();
   for (let i = 0; i < len; i++) {
     const w = toPositiveIntOrNull(wids[i]);
     const k = toPositiveIntOrNull(kids[i]);
     if (w !== null && k !== null) {
-      outW.push(w);
-      outK.push(k);
+      const pairKey = `${w}:${k}`;
+      if (!seen.has(pairKey)) {
+        seen.add(pairKey);
+        outW.push(w);
+        outK.push(k);
+      }
     }
   }
   return { outW, outK };
 }
 
 /**
- * Atomically claims a micro-batch of active `workspace_keywords` rows across `workspaceIds`
- * via `FOR UPDATE SKIP LOCKED`, matching `idx_wk_active_lease_claim` and excluding paused
- * SERP campaigns as well as `(workspace_id, keyword_id)` pairs already attempted in this sweep.
+ * Atomically claims a round-robin folder-interleaved micro-batch of active `workspace_keywords`
+ * rows across `workspaceIds` via a 0-SubPlan set-based CTE `FOR UPDATE OF wk SKIP LOCKED` query,
+ * excluding paused SERP campaigns and `(workspace_id, keyword_id)` pairs already attempted while
+ * preserving multi-batch `> 12` folder & `WS1 === WSN` fairness via `effective_round`.
  */
 export async function claimPhase1AKeywordLeaseBatch(sql, {
   workspaceIds = [],
@@ -136,32 +122,125 @@ export async function claimPhase1AKeywordLeaseBatch(sql, {
   const limit = Math.max(1, Math.min(MAX_CLAIM_BATCH_SIZE, Math.trunc(Number(batchSize) || PHASE1A_DEFAULT_CLAIM_BATCH_SIZE)));
   const ttlSec = Math.max(MIN_LEASE_TTL_SECONDS, Math.min(MAX_LEASE_TTL_SECONDS, Math.trunc(Number(leaseTtlSeconds) || PHASE1A_LEASE_TTL_SECONDS)));
   const cleanStaleBefore = typeof staleBeforeIso === 'string' && staleBeforeIso.trim() ? staleBeforeIso.trim() : null;
-  const staleFilterSql = cleanStaleBefore
-    ? sql`AND (wk.last_crawled_at IS NULL OR wk.last_crawled_at < ${cleanStaleBefore}::timestamptz OR COALESCE(wk.last_crawl_status, 'pending') <> 'ok')`
-    : sql``;
+  const paramsSelectSql = cleanStaleBefore
+    ? sql`SELECT ${cleanWids}::int[] AS wids, ${cleanStaleBefore}::timestamptz AS stale_before`
+    : sql`SELECT ${cleanWids}::int[] AS wids`;
+  const isFreshExprSql = cleanStaleBefore
+    ? sql`(wk.last_crawled_at IS NOT NULL AND wk.last_crawled_at >= p.stale_before AND COALESCE(wk.last_crawl_status, 'pending') = 'ok')`
+    : sql`FALSE`;
   const { outW: exWids, outK: exKids } = normalizeExcludePairs(excludeWorkspaceIds, excludeKeywordIds);
-  const excludeFilterSql = exWids.length > 0
-    ? sql`AND NOT EXISTS (
-        SELECT 1
-        FROM UNNEST(${exWids}::int[], ${exKids}::int[]) AS ex(workspace_id, keyword_id)
-        WHERE ex.workspace_id = wk.workspace_id
-          AND ex.keyword_id = wk.keyword_id
-      )`
+  const excludeJoinSql = exWids.length > 0
+    ? sql`LEFT JOIN UNNEST(${exWids}::int[], ${exKids}::int[]) AS ex(workspace_id, keyword_id)
+        ON ex.workspace_id = wk.workspace_id
+       AND ex.keyword_id = wk.keyword_id`
     : sql``;
+  const isExcludedExprSql = exWids.length > 0 ? sql`(ex.keyword_id IS NOT NULL)` : sql`FALSE`;
 
   const rows = await sql`
-    WITH claimed AS (
-      SELECT wk.workspace_id, wk.keyword_id
+    WITH params AS NOT MATERIALIZED (
+      ${paramsSelectSql}
+    ),
+    kw_folder_agg AS MATERIALIZED (
+      SELECT
+        kfi.workspace_id,
+        kfi.keyword_id,
+        MIN(kfi.folder_id) FILTER (
+          WHERE kfi.is_active = TRUE
+            AND ${activeSerpCampaignFilterSql(sql, 'kf')}
+        ) AS active_min_folder_id,
+        TRUE AS has_any_folder
+      FROM keyword_folder_items kfi
+      JOIN keyword_folders kf
+        ON kf.id = kfi.folder_id
+       AND kf.workspace_id = kfi.workspace_id
+      CROSS JOIN params p
+      WHERE kfi.workspace_id = ANY(p.wids)
+      GROUP BY kfi.workspace_id, kfi.keyword_id
+    ),
+    active_serp_wk AS (
+      SELECT
+        wk.workspace_id,
+        wk.keyword_id,
+        wk.last_crawled_at,
+        COALESCE(kfa.active_min_folder_id, 0) AS primary_folder_id,
+        (wk.crawl_lease_until IS NOT NULL AND wk.crawl_lease_until >= NOW()) AS is_leased,
+        ${isExcludedExprSql} AS is_excluded,
+        ${isFreshExprSql} AS is_fresh
       FROM workspace_keywords wk
+      CROSS JOIN params p
+      LEFT JOIN kw_folder_agg kfa
+        ON kfa.workspace_id = wk.workspace_id
+       AND kfa.keyword_id = wk.keyword_id
+      ${excludeJoinSql}
       WHERE wk.is_active = TRUE
-        AND wk.workspace_id = ANY(${cleanWids}::int[])
+        AND wk.workspace_id = ANY(p.wids)
+        AND (kfa.active_min_folder_id IS NOT NULL OR kfa.has_any_folder IS NULL)
+    ),
+    progressed_wk AS (
+      SELECT
+        a.workspace_id,
+        a.keyword_id,
+        a.last_crawled_at,
+        a.primary_folder_id,
+        a.is_leased,
+        a.is_excluded,
+        a.is_fresh,
+        COUNT(*) FILTER (
+          WHERE a.is_leased OR a.is_excluded OR a.is_fresh
+        ) OVER (
+          PARTITION BY a.workspace_id, a.primary_folder_id
+        )::int AS folder_progressed_count
+      FROM active_serp_wk a
+    ),
+    eligible AS (
+      SELECT
+        w.workspace_id,
+        w.keyword_id,
+        w.last_crawled_at,
+        w.primary_folder_id,
+        w.folder_progressed_count
+      FROM progressed_wk w
+      WHERE NOT w.is_leased
+        AND NOT w.is_excluded
+        AND NOT w.is_fresh
+    ),
+    ranked AS (
+      SELECT
+        e.workspace_id,
+        e.keyword_id,
+        e.primary_folder_id,
+        DATE_TRUNC('day', e.last_crawled_at AT TIME ZONE 'UTC') AS stale_day,
+        ROW_NUMBER() OVER (
+          PARTITION BY e.workspace_id, e.primary_folder_id, DATE_TRUNC('day', e.last_crawled_at AT TIME ZONE 'UTC')
+          ORDER BY e.last_crawled_at ASC NULLS FIRST, e.keyword_id ASC
+        ) AS folder_rn,
+        (
+          e.folder_progressed_count
+          + ROW_NUMBER() OVER (
+            PARTITION BY e.workspace_id, e.primary_folder_id, DATE_TRUNC('day', e.last_crawled_at AT TIME ZONE 'UTC')
+            ORDER BY e.last_crawled_at ASC NULLS FIRST, e.keyword_id ASC
+          )
+        ) AS effective_round
+      FROM eligible e
+    ),
+    claimed AS (
+      SELECT wk.workspace_id, wk.keyword_id
+      FROM ranked r
+      JOIN workspace_keywords wk
+        ON wk.workspace_id = r.workspace_id
+       AND wk.keyword_id = r.keyword_id
+      WHERE wk.is_active = TRUE
         AND (wk.crawl_lease_until IS NULL OR wk.crawl_lease_until < NOW())
-        ${staleFilterSql}
-        ${activePhase1ASerpWorkspaceKeywordGuardSql(sql)}
-        ${excludeFilterSql}
-      ORDER BY wk.workspace_id, wk.last_crawled_at ASC NULLS FIRST, wk.keyword_id
+      ORDER BY
+        r.stale_day ASC NULLS FIRST,
+        r.effective_round ASC,
+        r.folder_rn ASC,
+        hashtext(r.workspace_id::text || ':' || r.primary_folder_id::text || ':' || r.effective_round::text) ASC,
+        r.workspace_id ASC,
+        r.primary_folder_id ASC,
+        r.keyword_id ASC
       LIMIT ${limit}
-      FOR UPDATE SKIP LOCKED
+      FOR UPDATE OF wk SKIP LOCKED
     )
     UPDATE workspace_keywords target
     SET crawl_lease_token = ${cleanToken}::uuid,

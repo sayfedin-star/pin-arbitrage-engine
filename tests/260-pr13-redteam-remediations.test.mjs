@@ -119,7 +119,8 @@ describe('260.1 P0-1 / P0-4 / P0-5 / P0-6 / P2-1 — Queue Vortex, Non-Blocking 
         }
       });
       assert.equal(seenInjectedCb, customCb);
-      assert.deepEqual([queueWaf.length, requeuedWaf[0].backoffMs, requeuedWaf[0].lastError], [1, 0, 'pidgets_waf_403']);
+      assert.deepEqual([queueWaf.length, requeuedWaf[0].lastError], [1, 'pidgets_waf_403']);
+      assert.ok(requeuedWaf[0].backoffMs >= 5_000 && requeuedWaf[0].backoffMs <= 15_000, `Pidgets WAF 403 backoff must be 5_000..15_000ms, got ${requeuedWaf[0].backoffMs}`);
 
       // P0-1c: Non-breaker 5xx spin guard -> exponential backoff + peer-wait peek + abandonment after 2 zero-progress claims
       resetTransport();
@@ -414,7 +415,7 @@ describe('260.4 P0-3 / P1-8 / P1-9 / P2-4 / P2-5 / P2-6 — Breaker Expiry, Seri
           async () => new Response('Too Many Requests', { status: 429, headers: { 'retry-after': hdrVal } }),
           () => fetchBoardPinsPidgets('chef_demo', 'board_demo', { circuitBreaker: globalPidgetsCircuitBreaker, aimdController: null })
         );
-        assert.ok(bRes.rate_limited && bRes.retryAfter >= 595 && bRes.retryAfter <= 600);
+        assert.ok(bRes.rate_limited && bRes.retryAfter >= 595 && bRes.retryAfter <= 600, `Retry-After=${hdrVal}: got ${bRes.retryAfter}`);
       }
       resetTransport();
       const routeSql = createMockSql((q) => {

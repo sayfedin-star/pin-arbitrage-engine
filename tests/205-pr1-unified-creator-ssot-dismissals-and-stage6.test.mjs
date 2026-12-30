@@ -47,7 +47,7 @@ import {
 } from '../src/modules/keywords/folders-creators.mjs';
 import { buildCompetitorSurfaceRoleCtesSql } from '../src/modules/creators/competitors-crud-helpers.mjs';
 import { deleteCompetitor, enrollCreatorWorkspaceLink } from '../src/modules/creators/competitors-seeds-and-admin.mjs';
-import { markCompetitorRemoved404, pruneDeadZeroOneCreators } from '../src/modules/creators/competitors-seeds-repo.mjs';
+import { markCompetitorRemoved404, markExistingCreatorsPersonalChurn, pruneDeadZeroOneCreators } from '../src/modules/creators/competitors-seeds-repo.mjs';
 import { stampCreatorProfileAttemptedBatch } from '../src/modules/workspaces/creator-metrics-due-sql.mjs';
 import { flushCreatorProfilesChunk } from '../scripts/lib/creator-velocity-profile-flush.mjs';
 import { assertFullSweepOrUpgrade } from '../src/routes/creators-dispatch-helpers.mjs';
@@ -63,7 +63,6 @@ import {
   reapOrphanedCreatorsAfterUnlink,
   sweepOrphanedCreatorsBatch
 } from '../src/modules/workspaces/creator-orphan-reaper.mjs';
-import { markExistingCreatorsPersonalChurn } from '../scripts/lib/creator-profile-metrics-links.mjs';
 import { cleanupGhostAutoLinkedCreatorsSqlForTest } from '../scripts/lib/creator-profile-metrics-backfill.mjs';
 import {
   EPHEMERAL_SERP_RETENTION_DAYS,

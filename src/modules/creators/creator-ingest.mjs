@@ -200,6 +200,25 @@ export async function syncCompetitorPins(
       if (page === 1 && profile?.id && (res.notFound === true || rawStatus === 404 || rawStatus === 410)) {
         const httpStatus = rawStatus === 410 ? 410 : 404;
         const tomb = await markCompetitorRemoved404(sql, { competitorIds: [profile.id], httpStatus });
+        if (Number(tomb?.tombstoned_count || 0) === 0) {
+          return {
+            ok: true,
+            pruned: false,
+            deleted: false,
+            unlinked_only: false,
+            tombstoned: false,
+            is_removed_404: false,
+            strike_recorded: (tomb?.strike_recorded_ids?.length || 0) > 0,
+            same_day_skipped: (tomb?.same_day_skipped_ids?.length || 0) > 0,
+            profile_status: 'active',
+            status: httpStatus,
+            http_status: httpStatus,
+            username: cleanUsername,
+            pages_crawled: 0,
+            total_fetched: 0,
+            reason: 'DEAD_STRIKE_RECORDED'
+          };
+        }
         return {
           ok: true,
           pruned: false,
@@ -207,6 +226,8 @@ export async function syncCompetitorPins(
           unlinked_only: false,
           tombstoned: true,
           is_removed_404: true,
+          profile_status: 'removed_404',
+          status: httpStatus,
           http_status: httpStatus,
           removed_at: tomb?.tombstoned_rows?.[0]?.removed_at || null,
           username: cleanUsername,

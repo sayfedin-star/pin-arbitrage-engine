@@ -19,7 +19,12 @@ import {
 import { invalidateWorkspaceMutation } from '../modules/workspaces/workspace-invalidation.mjs';
 import { handleRouteContractError } from './route-contract.mjs';
 import { fetchUserResource } from '../core/pinterest/index.mjs';
-import { markCompetitorRemoved404, pruneDeadZeroOneCreators, syncCompetitorProfile } from '../modules/creators/competitors-crud.mjs';
+import {
+  markCompetitorRemoved404,
+  markExistingCreatorsPersonalChurn,
+  pruneDeadZeroOneCreators,
+  syncCompetitorProfile
+} from '../modules/creators/competitors-crud.mjs';
 import { isNonActiveProfileSyncResult } from '../modules/creators/competitors-profile-sync-helpers.mjs';
 import { quickPulseCreator } from '../modules/creators/creator-harvest-and-archive.mjs';
 import {
@@ -152,23 +157,36 @@ export async function runGateBeforeInsertCreatorPulse(sql, env, reply, workspace
   if (cb?.active) return { ok: false, response: sendBreaker429(reply, cb) };
 
   const liveRes = await fetchUserResource(cleanKey, '', { timeoutMs: 6500 });
+  const isExistingBiz = isExistingBusinessProfileRow(existingProf);
   const classified = classifyFetchedCreatorProfile(liveRes, cleanKey, {
-    isExistingBusinessProfile: isExistingBusinessProfileRow(existingProf)
+    isExistingBusinessProfile: isExistingBiz
   });
   if (classified.classification === 'not_found') {
+    let tombRes = null;
     if (existingProf?.id) {
-      await markCompetitorRemoved404(sql, {
+      tombRes = await markCompetitorRemoved404(sql, {
         entries: [{ id: existingProf.id, username: cleanKey, httpStatus: classified.httpStatus || 404 }]
       });
     }
-    if (classified.shouldCache30d) await upsertCreatorNonBusinessCacheBatch(sql, [classified]);
+    if (classified.shouldCache30d && (!existingProf?.id || Number(tombRes?.tombstoned_count || 0) > 0)) {
+      await upsertCreatorNonBusinessCacheBatch(sql, [classified]);
+    }
     return { ok: false, response: jsonResponse({ success: false, error: 'CREATOR_NOT_FOUND', message: `@${cleanKey} does not exist on Pinterest and was not added to Watchlist.` }, 404, -1) };
   }
   if (classified.classification === 'personal' || classified.classification === 'dead_shell') {
     const isPersonal = classified.classification === 'personal';
-    if (classified.shouldCache30d) {
+    if (isPersonal) {
+      if (existingProf?.id && isExistingBiz) {
+        const churnRes = await markExistingCreatorsPersonalChurn(sql, [existingProf.id]);
+        if (classified.shouldCache30d && Number(churnRes?.churned_count || 0) > 0) {
+          await upsertCreatorNonBusinessCacheBatch(sql, [classified]);
+        }
+      } else if (classified.shouldCache30d) {
+        await upsertCreatorNonBusinessCacheBatch(sql, [classified]);
+      }
+    } else if (classified.shouldCache30d) {
       await upsertCreatorNonBusinessCacheBatch(sql, [classified]);
-    } else if (!isPersonal && existingProf?.id) {
+    } else if (existingProf?.id) {
       await pruneDeadZeroOneCreators(sql, {
         competitorIds: [existingProf.id],
         includeUnsynced: true,

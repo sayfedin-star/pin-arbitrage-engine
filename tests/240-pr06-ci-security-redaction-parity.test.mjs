@@ -342,7 +342,7 @@ describe('240.2 1:1 Secret Redaction Field-List Parity & Standalone notify-fanou
 describe('240.3 Permanent Iron Gate G4, DISPATCH_LEASE_TOKEN Event-Path Masking & Modular Hygiene Split', () => {
   it('verifies live workflows, zero forwarding shims, clean hygiene DAG closures, and rejects every Gate G4 regression', async () => {
     const live = verifyWorkflowVaultAndDualModeHygiene(process.cwd());
-    assert.deepEqual([live.ok, live.workflowCount, live.dbJobCount, live.setupActionCount, live.errors.length], [true, 9, 25, 25, 0]);
+    assert.deepEqual([live.ok, live.workflowCount, live.dbJobCount, live.setupActionCount, live.errors.length], [true, 9, 26, 26, 0]);
 
     // Clean-break modular split: zero forwarding shims on workflow-hygiene-rules.mjs
     assert.equal('checkCiWorkflow' in hygieneRules, false, 'workflow-hygiene-rules.mjs must NOT keep a checkCiWorkflow shim');

@@ -65,15 +65,17 @@ async function buildLiveWorkflowRepoMap() {
 }
 
 describe('255.1 PR-12 L1: Wire-RTT-Only AIMD, Floor-Latch Fix, >=6h Idle Reset, Startup Stagger & Stage 8 Canary', () => {
-  it('samples wire RTT only via onAuthRequestSent (no double-sampling when onAuthSuccess has skipTelemetry:true) and enforces true 20-sample p95', async () => {
-    assert.equal(AIMD_RPS_POLICY.latencyWindow, 20);
-    assert.equal(AIMD_RPS_POLICY.p95StepDownMs, 1800);
-    assert.equal(AIMD_RPS_POLICY.p95RecoveryMaxMs, 1200);
+  it('samples wire RTT only via onAuthRequestSent (no double-sampling on skipTelemetry:true), scales +0.15 over 20 kw at 2.5 pages/kw, and enforces 5000ms brownout valve', async () => {
+    assert.deepEqual(
+      [AIMD_RPS_POLICY.latencyWindow, AIMD_RPS_POLICY.p95HealthyCeilingMs, AIMD_RPS_POLICY.p95RecoveryMaxMs, AIMD_RPS_POLICY.p95StepDownMs, AIMD_RPS_POLICY.latencyFloorRps],
+      [20, 3500, 4500, 5000, 1.0]
+    );
 
     const nowMs = Date.UTC(2026, 3, 15, 2, 0, 0);
+    let dbRps = 2.0, dbGen = 1;
     const sql = makeRouterSql([
-      { match: /FROM\s+workspace_cookie_pool/i, rows: [{ id: 101, is_enabled: true, cookie_health: 'valid', aimd_target_rps: 2.0, aimd_generation: 1, backoff_strike_count: 0, auth_cooldown_until: null }] },
-      { match: /UPDATE\s+workspace_cookie_pool/i, rows: [{ id: 101, aimd_target_rps: 1.5, aimd_generation: 2, backoff_strike_count: 0, auth_cooldown_until: null }] }
+      { match: /FROM\s+workspace_cookie_pool/i, handler: () => [{ id: 101, is_enabled: true, cookie_health: 'valid', aimd_target_rps: dbRps, aimd_generation: dbGen, backoff_strike_count: 0, auth_cooldown_until: null }] },
+      { match: /UPDATE\s+workspace_cookie_pool/i, handler: ({ values }) => { dbRps = Number(values[0]); dbGen += 1; return [{ id: 101, aimd_target_rps: dbRps, aimd_generation: dbGen, backoff_strike_count: 0, auth_cooldown_until: null }]; } }
     ]);
     const session = createCookiePoolSession(sql, 7, {
       cookies: [{ id: 101, rawCookie: VALID_COOKIE, formattedCookie: VALID_COOKIE, aimdTargetRps: 2.0, aimdGeneration: 1, backoffStrikeCount: 0, isEnabled: true }],
@@ -82,41 +84,42 @@ describe('255.1 PR-12 L1: Wire-RTT-Only AIMD, Floor-Latch Fix, >=6h Idle Reset, 
     const sel = await session.selectActiveCookie({ nowMs });
     assert.equal(sel.ok, true);
 
+    // 19 healthy pages + skipTelemetry:true onAuthSuccess must not double-push latency samples
     for (let i = 0; i < 19; i++) {
-      await sel.authHooks.onAuthRequestSent({ latencyMs: 220, nowMs });
-      await sel.authHooks.onAuthSuccess({ skipTelemetry: true, latencyMs: 4000, nowMs });
+      await sel.authHooks.onAuthRequestSent({ latencyMs: 2200, nowMs });
+      await sel.authHooks.onAuthSuccess({ skipTelemetry: true, latencyMs: 6000, nowMs });
     }
-    assert.equal(sel.slot.recentLatenciesMs.length, 19, 'skipTelemetry:true onAuthSuccess must not double-push latency samples');
+    assert.equal(sel.slot.recentLatenciesMs.length, 19);
 
-    // 20th sample is a single 2500ms outlier -> sorted[18] = 220ms (true p95), NO step-down
-    await sel.authHooks.onAuthRequestSent({ latencyMs: 2500, nowMs });
+    // 20th sample is a single 5500ms outlier -> sorted[18] = 2200ms (< 3500ms), NO step-down, and 20th healthy kw scales +0.15 -> 2.15
+    await sel.authHooks.onAuthRequestSent({ latencyMs: 5500, nowMs });
     assert.equal(sel.slot.recentLatenciesMs.length, 20);
-    assert.equal(sel.slot.aimdTargetRps, 2.0);
+    await sel.authHooks.onAuthSuccess({ skipTelemetry: true, nowMs });
+    assert.equal(sel.slot.aimdTargetRps, 2.15);
 
-    // 2nd slow spike pushes sorted[18] to 1850ms >= 1800ms -> proactive * 0.75 step-down to 1.5
-    await sel.authHooks.onAuthRequestSent({ latencyMs: 1850, nowMs });
-    assert.equal(sel.slot.aimdTargetRps, 1.5);
+    // 2nd brownout spike pushes sorted[18] to 5100ms >= 5000ms -> proactive * 0.75 step-down (2.15 * 0.75 = 1.6125)
+    await sel.authHooks.onAuthRequestSent({ latencyMs: 5100, nowMs });
+    assert.equal(sel.slot.aimdTargetRps, 1.6125);
   });
 
-  it('prevents AIMD floor-latch at minRps=0.25: healthy <1200ms p95 recovers +0.15 -> 0.40 and only full 20-sample p95>=1800 resets healthy count', () => {
+  it('prevents AIMD floor-latch at latencyFloorRps=1.0 & minRps=0.25: <4500ms recovers +0.15 and floor no-ops never wipe healthy/latency windows', () => {
     const slot = { aimdTargetRps: 0.25, aimdGeneration: 4, backoffStrikeCount: 0, consecutiveHealthyCount: 0, recentLatenciesMs: [] };
     for (let i = 0; i < 20; i++) {
-      const lat = recordSlotLatencyAndCheckStepDown(slot, 1050);
+      const lat = recordSlotLatencyAndCheckStepDown(slot, 4000);
       assert.equal(lat.latencyStepDownTriggered, false);
     }
     let lastProp = null;
     for (let i = 0; i < 20; i++) lastProp = evaluateAimdSuccessProposal(slot);
-    assert.equal(lastProp.shouldCas, true);
-    assert.equal(lastProp.action, 'additive_increase');
-    assert.equal(lastProp.nextTargetRps, 0.4);
+    assert.deepEqual([lastProp.shouldCas, lastProp.action, lastProp.nextTargetRps], [true, 'additive_increase', 0.4]);
 
-    // Even at minRps=0.25, a full 20-sample window with p95 >= 1800ms resets consecutiveHealthyCount to 0 without emitting a no-op CAS
-    const latchedSlot = { aimdTargetRps: 0.25, aimdGeneration: 4, backoffStrikeCount: 0, consecutiveHealthyCount: 15, recentLatenciesMs: [] };
-    let trig = null;
-    for (let i = 0; i < 20; i++) trig = recordSlotLatencyAndCheckStepDown(latchedSlot, 1900);
-    assert.equal(trig.latencyStepDownTriggered, true);
-    assert.equal(trig.stepDownProposal, null);
-    assert.equal(latchedSlot.consecutiveHealthyCount, 0);
+    // At latencyFloorRps=1.0 and minRps=0.25, >=5000ms brownout resets consecutiveHealthyCount=0 while keeping recentLatenciesMs sliding
+    for (const floorRps of [1.0, 0.25]) {
+      const latched = { aimdTargetRps: floorRps, aimdGeneration: 4, backoffStrikeCount: 2, consecutiveHealthyCount: 15, recentLatenciesMs: [] };
+      let trig = null;
+      for (let i = 0; i < 20; i++) trig = recordSlotLatencyAndCheckStepDown(latched, 5500);
+      assert.equal(latched.consecutiveHealthyCount, 0);
+      assert.deepEqual([trig.latencyStepDownTriggered, trig.brownoutActive, trig.stepDownProposal, latched.recentLatenciesMs.length], [false, true, null, 20]);
+    }
   });
 
   it('resets >=6h idle strike-free cookies below 2.0 back to 2.0 + aimd_generation+1 in resetIdleAimdCookiePoolTargets and loadWorkspaceCookiePool', async () => {
@@ -226,10 +229,10 @@ describe('255.2 PR-12 L4 & L7: Order-Preserving Dedupe, workerTotal>=1 Work-Stea
     assert.deepEqual(loaded.velocityKeywordIds, [5, 12, 99]);
   });
 
-  it('activates Phase-1A work-stealing sweep even at workerTotal === 1', async () => {
+  it('activates Phase-1A 3-CTE round-robin folder-interleaved work-stealing sweep even at workerTotal === 1', async () => {
     const sql = makeRouterSql([
       { match: /FROM\s+workspace_keywords\s+wk[\s\S]*workspace_cookie_pool/i, rows: [{ workspace_id: 4, queue_depth: 5, auth_max_concurrent_shards_per_cookie: null, healthy_count: 1, min_target_rps: 2.0 }] },
-      { match: /FOR\s+UPDATE\s+SKIP\s+LOCKED/i, rows: [] },
+      { match: /FOR\s+UPDATE\s+OF\s+wk\s+SKIP\s+LOCKED/i, rows: [] },
       { match: /.*/, rows: [] }
     ]);
     await runGlobalKeywordSweepMode({
@@ -239,7 +242,12 @@ describe('255.2 PR-12 L4 & L7: Order-Preserving Dedupe, workerTotal>=1 Work-Stea
         workerIndex: 0, workerTotal: 1, rawTargetKeyword: 'all', targetKeyword: 'all'
       }
     });
-    assert.ok(sql.calls.some((c) => /FOR\s+UPDATE\s+SKIP\s+LOCKED/i.test(c.sql)), 'workerTotal=1 must run work-stealing SKIP LOCKED claim loop');
+    const claimCall = sql.calls.find((c) => /FOR\s+UPDATE\s+OF\s+wk\s+SKIP\s+LOCKED/i.test(c.sql));
+    assert.ok(claimCall, 'workerTotal=1 must run 3-CTE round-robin FOR UPDATE OF wk SKIP LOCKED claim loop');
+    assert.match(claimCall.sql, /kw_folder_agg\s+AS\s+MATERIALIZED[\s\S]*MIN\(kfi\.folder_id\)\s+FILTER[\s\S]*AS\s+active_min_folder_id[\s\S]*folder_progressed_count[\s\S]*ranked\s+AS[\s\S]*ROW_NUMBER\(\)\s+OVER[\s\S]*PARTITION\s+BY\s+e\.workspace_id,\s*e\.primary_folder_id,\s*DATE_TRUNC\('day',\s*e\.last_crawled_at\s+AT\s+TIME\s+ZONE\s+'UTC'\)[\s\S]*AS\s+effective_round[\s\S]*claimed\s+AS[\s\S]*ORDER\s+BY[\s\S]*r\.stale_day\s+ASC\s+NULLS\s+FIRST,\s*r\.effective_round\s+ASC,\s*r\.folder_rn\s+ASC,\s*hashtext\(/i);
+    assert.equal(/\bNOT\s+EXISTS\b/i.test(claimCall.sql), false, '0-SubPlan lease claim must contain ZERO NOT EXISTS SubPlans');
+    const rankedBlock = claimCall.sql.match(/ranked\s+AS\s*\(([\s\S]*?)\),\s*claimed\s+AS/i)?.[1] || '';
+    assert.equal(/\bLIMIT\b/i.test(rankedBlock), false, 'ranked CTE must contain ZERO LIMIT so 4-shard SKIP LOCKED never exits prematurely');
   });
 
   it('enforces monotonic needs_phase1a_resume latch (maxResumes=2, no_progress halt, isolated cache kind)', async () => {
@@ -388,7 +396,7 @@ describe('255.3 PR-12 L5 & L6: 4-Lane auth_lane_daily, yielded_to_next_night, Se
     assert.equal(out.dispatched_count, 0);
   });
 
-  it('implements Self-Arming wake_shield_state (preflight arms, digest tracks consecutive misses, warning <2 or unarmed, critical >=2 when armed)', async () => {
+  it('implements wake_shield_state unconditional escalation (preflight arms, digest upserts misses, warning <2, critical >=2 even when unarmed)', async () => {
     let wsPayload = null;
     const preflightSql = makeRouterSql([
       { match: /INSERT\s+INTO\s+(?:public\.)?trends_cache/i, handler: ({ sql: q, values }) => { if (values.includes('wake_shield_state') || /wake_shield_state/i.test(q)) wsPayload = parseMaybeJson(values[2]); return [{ filter_key: 'daily_run_guard:2026-04-15' }]; } },
@@ -403,16 +411,23 @@ describe('255.3 PR-12 L5 & L6: 4-Lane auth_lane_daily, yielded_to_next_night, Se
     assert.equal(wsPayload.armed, true);
     assert.equal(wsPayload.consecutive_misses, 0);
 
-    // Unarmed -> warning
+    // Unarmed with consecutive_misses >= 2 -> critical (unconditional escalation)
     const unarmedAnom = evaluateOvernightAnomalies({
       stages: [], trigger_origin: 'github_schedule', wake_shield_state: { armed: false, consecutive_misses: 5 }
     }).anomalies.find((a) => a.code === 'wake_shield_missed_rescue');
-    assert.equal(unarmedAnom?.severity, 'warning');
+    assert.equal(unarmedAnom?.severity, 'critical');
 
     // Armed: miss 1 -> warning, same-day idempotent -> still 1, miss 2 next day -> critical
     const wsSql = makeRouterSql([
       { match: /SELECT\s+payload\s+FROM\s+public\.trends_cache/i, handler: () => [{ payload: wsPayload }] },
-      { match: /UPDATE\s+public\.trends_cache/i, handler: ({ values }) => { wsPayload = parseMaybeJson(values[0]); return []; } }
+      {
+        match: /(?:INSERT\s+INTO|UPDATE)\s+(?:public\.)?trends_cache/i,
+        handler: ({ values }) => {
+          const rawJson = values.find((v) => { const p = parseMaybeJson(v); return p && typeof p === 'object' && 'consecutive_misses' in p; });
+          if (rawJson !== undefined) wsPayload = parseMaybeJson(rawJson);
+          return [];
+        }
+      }
     ]);
     const m1 = await collectWakeShieldState(wsSql, { utcDate: '2026-04-16', triggerOrigin: 'github_schedule', nowMs: Date.UTC(2026, 3, 16, 3, 17, 0) });
     assert.equal(m1.consecutive_misses, 1);

@@ -269,7 +269,7 @@ describe('226.3 C6 — HALF_OPEN Probe Fencing, 5xx Classification, Pre-AIMD Sho
     const board503 = await fetchBoardPinsPidgets('chef_a', 'dinners', { circuitBreaker: b503 });
     assert.deepEqual([batch503.ok, batch503.rateLimited, batch503.get('910000000010')?.status, board503.status, board503.rate_limited], [false, false, 503, 503, false]);
 
-    assert.equal(globalPidgetsCircuitBreaker.baseCooldownMs, 600_000);
+    assert.deepEqual([globalPidgetsCircuitBreaker.baseCooldownMs, globalPidgetsCircuitBreaker.maxCooldownMs, globalPidgetsCircuitBreaker.maxRetryAfterMs], [600_000, 600_000, 600_000]);
     assert.equal('allowCooldownProbe' in globalPidgetsCircuitBreaker, false);
     const bFailFast = new BreakerCtor({ host: 'pidgets', immediateTripOn429: true, baseCooldownMs: 600_000, maxCooldownMs: 600_000, maxRetryAfterMs: 600_000, jitterRatio: 0 });
     let escResets = 0;

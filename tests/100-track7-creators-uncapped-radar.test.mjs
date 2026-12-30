@@ -264,11 +264,15 @@ describe('100.2 Track 7 — All 6+ SQL Upsert/Batch-Update Loophole Closures & M
     assert.deepEqual([clamped.competitor_id, clamped.has_creator_studio, clamped.is_removed_404, clamped.removed_at, 'metadata' in clamped], [22, false, true, '2026-12-10T00:00:00.000Z', false]);
     assert.equal(listSql.calls.some((c) => /metadata->>'is_personal_account'/i.test(c.sql)), false);
 
-    // 7. Personal churn integrity (app layer): demotion sets deleted_at=NULL + unlinks campaigns; promotion gated on hasSyncedTelemetry + monotonic GREATEST(last_pin_at)
-    const churnSql = createMockSql((q) => (/FROM competitor_profiles/i.test(q) ? [{ id: 88, username: 'churn_user', profile_status: 'active', monthly_reach: 50000, profile_views: 90000, metadata: {} }] : []));
-    await syncCompetitorProfile(churnSql, 'churn_user', '', { workspaceId: 1, fetchUserResource: async () => ({ ok: true, account_type: 'personal', monthly_reach: 0, profile_views: 0, total_pins: 25 }) });
+    // 7. Personal churn integrity (app layer): 3-strike gate (Strike 1 non-destructive; Strike 3 sets deleted_at=NULL + unlinks campaigns); promotion gated on hasSyncedTelemetry + monotonic GREATEST(last_pin_at)
+    const persRes = { ok: true, account_type: 'personal', monthly_reach: 0, profile_views: 0, total_pins: 25 };
+    const strike1Sql = createMockSql((q) => (/FROM competitor_profiles/i.test(q) ? [{ id: 88, username: 'churn_user', profile_status: 'active', dead_strike_count: 0, dead_strike_last_date: null, is_new_utc_day: true, effective_strike_count: 1, monthly_reach: 50000, profile_views: 90000, metadata: {} }] : []));
+    const s1Res = await syncCompetitorProfile(strike1Sql, 'churn_user', '', { workspaceId: 1, fetchUserResource: async () => persRes });
+    assert.deepEqual([s1Res.strike_recorded, s1Res.is_personal_account, s1Res.reason, strike1Sql.calls.some((c) => /DELETE FROM folder_competitor_items|INSERT INTO trends_cache/i.test(c.sql))], [true, false, 'DEAD_STRIKE_RECORDED', false]);
+    const churnSql = createMockSql((q) => (/FROM competitor_profiles/i.test(q) ? [{ id: 88, username: 'churn_user', profile_status: 'active', dead_strike_count: 2, dead_strike_last_date: '2026-01-01', is_new_utc_day: true, effective_strike_count: 3, monthly_reach: 50000, profile_views: 90000, metadata: {} }] : (/DELETE FROM folder_competitor_items/i.test(q) ? [{ churned_count: 1, churned_ids: [88], unlinked_count: 1 }] : [])));
+    const s3Res = await syncCompetitorProfile(churnSql, 'churn_user', '', { workspaceId: 1, fetchUserResource: async () => persRes });
     const demoteCall = churnSql.calls.find((c) => /DELETE FROM folder_competitor_items/i.test(c.sql));
-    assert.ok(demoteCall && /SET profile_status = 'personal', deleted_at = NULL/i.test(demoteCall.sql) && !/metadata\s*=/i.test(demoteCall.sql));
+    assert.ok(s3Res.is_personal_account && demoteCall && /SET profile_status = 'personal',\s*deleted_at = NULL/i.test(demoteCall.sql) && !/metadata\s*=/i.test(demoteCall.sql));
     const promoSql = createMockSql((q) => (/INSERT INTO competitor_profiles/i.test(q) ? [{ id: 88, username: 'churn_user', profile_status: 'active', last_pin_at: '2025-12-19T08:00:00.000Z' }] : []));
     await trackCompetitor(promoSql, { username: 'churn_user', fetchLive: true, fetchUserResource: async () => ({ ok: true, account_type: 'business', is_partner: true, monthly_reach: 55000, profile_views: 110000, last_pin_save_time: '2025-12-19T08:00:00.000Z' }) });
     const promoUpsert = promoSql.calls.find((c) => /INSERT INTO competitor_profiles/i.test(c.sql));

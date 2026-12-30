@@ -129,7 +129,7 @@ jobs:
   phase1a-pass2:
     name: Stage 1 (Phase 1A Pass 2) - SERP Coverage Resume
     needs: [preflight-guard, daily-pulse]
-    if: always() && !cancelled() && needs.preflight-guard.outputs.should_run == 'true' && needs.daily-pulse.outputs.needs_phase1a_resume == 'true'
+    if: always() && !cancelled() && needs.preflight-guard.outputs.should_run == 'true' && (needs.daily-pulse.outputs.needs_phase1a_resume == 'true' || (needs.daily-pulse.result == 'failure' && needs.daily-pulse.outputs.needs_phase1a_resume == ''))
     uses: ./.github/workflows/keyword-intelligence-velocity.yml
     with:
       workspace_id: ${{ inputs.workspace_id || 'all' }}
@@ -184,8 +184,8 @@ jobs:
     needs: [preflight-guard, daily-pulse, phase1a-pass2, phase1a-pass3]
     if: >-
       always() && !cancelled() && needs.preflight-guard.outputs.should_run == 'true' && (
-        (needs.phase1a-pass3.result != 'skipped' && (needs.phase1a-pass3.outputs.needs_resume == 'true' || (needs.phase1a-pass3.result == 'failure' && needs.phase1a-pass3.outputs.needs_resume == ''))) ||
-        (needs.phase1a-pass3.result == 'skipped' && needs.phase1a-pass2.result != 'skipped' && (needs.phase1a-pass2.outputs.needs_resume == 'true' || (needs.phase1a-pass2.result == 'failure' && needs.phase1a-pass2.outputs.needs_resume == ''))) ||
+        (needs.phase1a-pass3.result != 'skipped' && (needs.phase1a-pass3.outputs.needs_resume == 'true' || (needs.phase1a-pass3.result == 'failure' && needs.phase1a-pass3.outputs.needs_resume == '' && !(needs.daily-pulse.result == 'failure' && needs.daily-pulse.outputs.needs_phase1a_resume == '')))) ||
+        (needs.phase1a-pass3.result == 'skipped' && needs.phase1a-pass2.result != 'skipped' && (needs.phase1a-pass2.outputs.needs_resume == 'true' || (needs.phase1a-pass2.result == 'failure' && needs.phase1a-pass2.outputs.needs_resume == '' && !(needs.daily-pulse.result == 'failure' && needs.daily-pulse.outputs.needs_phase1a_resume == '')))) ||
         (needs.phase1a-pass3.result == 'skipped' && needs.phase1a-pass2.result == 'skipped' && needs.daily-pulse.outputs.needs_resume == 'true')
       )
     uses: ./.github/workflows/keyword-intelligence-velocity.yml

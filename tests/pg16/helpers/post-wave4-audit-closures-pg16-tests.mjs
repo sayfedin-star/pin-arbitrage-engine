@@ -23,10 +23,7 @@ import assert from 'node:assert/strict';
 
 import { jsonbParam, runInSavepoint } from '../../../src/db/client.mjs';
 import { buildCreatorProfileMetricRecord } from '../../../scripts/lib/creator-profile-metrics-record.mjs';
-import {
-  upsertCreatorProfileMetricsBatch,
-  markExistingCreatorsPersonalChurn
-} from '../../../scripts/lib/creator-profile-metrics-queries.mjs';
+import { upsertCreatorProfileMetricsBatch } from '../../../scripts/lib/creator-profile-metrics-queries.mjs';
 import { flushCreatorProfilesChunk } from '../../../scripts/lib/creator-velocity-context.mjs';
 import { upsertMasterCatalogNonDestructiveTx } from '../../../src/modules/pins/catalog-hydration.mjs';
 import { setInterestTaxonomyCacheEntry } from '../../../src/modules/keywords/trends-cache.mjs';
@@ -36,7 +33,8 @@ import { ensureKeywordRow } from '../../../scripts/lib/keyword-fleet-dispatch-qu
 import { fetchUniversalPinDossier } from '../../../src/modules/pins/dossier-reader.mjs';
 import { promoteUnresolvedGuestPinsBatch } from '../../../src/modules/pins/batch-writer-joins.mjs';
 import { syncPopularPinsHistory, loadKeywordPopularPinsHistory } from '../../../src/modules/keywords/trends-popular-pins.mjs';
-import { markExistingCreatorPersonal } from '../../../src/modules/creators/competitors-profile-sync-helpers.mjs';
+import { markExistingCreatorsPersonalChurn } from '../../../src/modules/creators/competitors-seeds-repo.mjs';
+import { syncCompetitorProfile } from '../../../src/modules/creators/competitors-profile-sync.mjs';
 import { saveWorkspaceCookie, clearWorkspaceCookie } from '../../../src/modules/workspaces/cookie-pool.mjs';
 import { flushAuthTelemetryDelta } from '../../../src/modules/workspaces/auth-session-guard.mjs';
 import { getWorkspaceSettings, updateWorkspaceSettings } from '../../../src/modules/workspaces/settings-store.mjs';
@@ -326,16 +324,23 @@ async function proveTrackCDAndEClosures(tx) {
   const ws = await createWs(tx, 'pw4-cde');
   const [folder] = await tx`INSERT INTO public.keyword_folders (workspace_id, name) VALUES (${ws.id}, 'PW4 CDE Campaign') RETURNING id;`;
 
-  // (C+D) Personal churn unlinks folder_competitor_items across BOTH app layer & fleet layer while keeping tombstone rows
+  // (C+D) Unified 3-strike personal churn unlinks folder_competitor_items across BOTH app layer & fleet layer while keeping tombstone rows
   const [cpApp] = await tx`INSERT INTO public.competitor_profiles (username, display_name, profile_status) VALUES ('pw4_churn_app', 'App Churn', 'active') RETURNING id;`;
-  const [cpFleet] = await tx`INSERT INTO public.competitor_profiles (username, display_name, profile_status) VALUES ('pw4_churn_fleet', 'Fleet Churn', 'active') RETURNING id;`;
+  const [cpFleet] = await tx`INSERT INTO public.competitor_profiles (username, display_name, profile_status, dead_strike_count, dead_strike_last_date) VALUES ('pw4_churn_fleet', 'Fleet Churn', 'active', 2, (NOW() AT TIME ZONE 'UTC')::date - 1) RETURNING id;`;
   await tx`
     INSERT INTO public.folder_competitor_items (folder_id, workspace_id, competitor_id, is_active)
     VALUES (${folder.id}, ${ws.id}, ${cpApp.id}, TRUE), (${folder.id}, ${ws.id}, ${cpFleet.id}, TRUE);
   `;
-  await markExistingCreatorPersonal(tx, cpApp.id, { touchSynced: true });
+  const personalRes = { ok: true, account_type: 'personal', monthly_reach: 0, profile_views: 0, total_pins: 50, total_boards: 4 };
+  const appStrike1 = await syncCompetitorProfile(tx, 'pw4_churn_app', '', { fetchUserResource: async () => personalRes });
+  assert.deepEqual([appStrike1.strike_recorded, appStrike1.is_personal_account, appStrike1.profile_status, appStrike1.reason], [true, false, 'active', 'DEAD_STRIKE_RECORDED']);
+  const [s1Cache] = await tx`SELECT COUNT(*)::int AS cnt FROM public.trends_cache WHERE cache_kind = 'creator_non_business' AND filter_key = 'pw4_churn_app';`;
+  assert.equal(s1Cache.cnt, 0, 'App-layer Strike 1 personal probe must write 0 30d trends_cache rows');
+  await tx`UPDATE public.competitor_profiles SET dead_strike_count = 2, dead_strike_last_date = (NOW() AT TIME ZONE 'UTC')::date - 1 WHERE id = ${cpApp.id};`;
+  const appStrike3 = await syncCompetitorProfile(tx, 'pw4_churn_app', '', { fetchUserResource: async () => personalRes });
+  assert.deepEqual([appStrike3.is_personal_account, appStrike3.profile_status, appStrike3.reason], [true, 'personal', 'PERSONAL_ACCOUNT_NOT_ELIGIBLE']);
   const fleetChurnRes = await markExistingCreatorsPersonalChurn(tx, [cpFleet.id]);
-  assert.deepEqual(fleetChurnRes, { churned_count: 1, unlinked_count: 1, deactivated_pins_count: 0, paused_watchlist_count: 0 });
+  assert.deepEqual([fleetChurnRes.churned_count, fleetChurnRes.unlinked_count, fleetChurnRes.deactivated_pins_count, fleetChurnRes.paused_watchlist_count], [1, 1, 0, 0]);
   const churnedProfiles = await tx`
     SELECT username, profile_status, deleted_at FROM public.competitor_profiles WHERE id IN (${cpApp.id}, ${cpFleet.id}) ORDER BY username ASC;
   `;

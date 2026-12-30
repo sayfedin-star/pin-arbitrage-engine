@@ -9,6 +9,7 @@
 import { isTransientPgConnectionError } from '../db/client.mjs';
 import { isFatalPgSqlError } from '../db/retry.mjs';
 import { isPidgetsHostAlias } from '../lib/pinterest-hosts.mjs';
+import { getPinterestCircuitBreaker } from '../lib/circuit-breaker.mjs';
 import { syncCompetitorProfile } from '../modules/creators/competitors-crud.mjs';
 import { isNonActiveProfileSyncResult } from '../modules/creators/competitors-profile-sync-helpers.mjs';
 import { getOrSyncBoardDetail, syncCompetitorBoardPins } from '../modules/creators/boards-service.mjs';
@@ -106,9 +107,13 @@ export async function executeDirectCreatorCrawl({
         return apiOk({ execution_mode: 'direct', crawl_mode: 'pulse_only', results });
       } catch (err) {
         const tripInfo = shouldTripDirectCrawlErrorBreaker(err);
-        if (tripInfo.trip) {
-          const tripSec = Math.max(1, Number(err?.retryAfterSeconds ?? err?.remainingSeconds ?? err?.retryAfter ?? err?.retry_after) || (tripInfo.host === 'pidgets' ? 600 : 900));
-          safeWaitUntil(ctx, () => tripPinterestCircuitBreaker(env, `Rate limit in dispatch-crawl pulse: ${err.message}`, tripSec, tripInfo.host), 'tripPinterestCircuitBreaker');
+        if (tripInfo.trip && !getPinterestCircuitBreaker(tripInfo.host).isOpen()) {
+          const tripSec = Math.max(tripInfo.host === 'pidgets' ? 600 : 1, Number(err?.retryAfterSeconds ?? err?.remainingSeconds ?? err?.retryAfter ?? err?.retry_after) || (tripInfo.host === 'pidgets' ? 600 : 900));
+          safeWaitUntil(ctx, () => {
+            if (!getPinterestCircuitBreaker(tripInfo.host).isOpen()) {
+              return tripPinterestCircuitBreaker(env, `Rate limit in dispatch-crawl pulse: ${err.message}`, tripSec, tripInfo.host);
+            }
+          }, 'tripPinterestCircuitBreaker');
         }
         return await handleRouteContractError(err, { env, reply, fatalPgErrorCode: 'DIRECT_PULSE_FAILED', fallbackCode: 'DIRECT_PULSE_FAILED' });
       }
@@ -183,13 +188,16 @@ export async function executeDirectCreatorCrawl({
             const isPidgetsRlHost = isPidgetsHostAlias(rawRlHost);
             if (!(isPidgetsRlHost && Number(pinSyncRes?.status) === 403)) {
               rateLimited = true;
-              const tripSec = Math.max(1, Number(pinSyncRes?.retry_after ?? pinSyncRes?.retryAfter) || (isPidgetsRlHost ? 600 : 900));
-              await tripPinterestCircuitBreaker(
-                env,
-                `Rate limit in direct board crawl (@${primary.username}): ${redactSecrets(pinSyncRes?.error || 'HTTP 429/403')}`,
-                tripSec,
-                isPidgetsRlHost ? 'pidgets' : rawRlHost
-              ).catch(() => {});
+              const targetHost = isPidgetsRlHost ? 'pidgets' : rawRlHost;
+              const tripSec = Math.max(isPidgetsRlHost ? 600 : 1, Number(pinSyncRes?.retry_after ?? pinSyncRes?.retryAfter) || (isPidgetsRlHost ? 600 : 900));
+              if (!getPinterestCircuitBreaker(targetHost).isOpen()) {
+                await tripPinterestCircuitBreaker(
+                  env,
+                  `Rate limit in direct board crawl (@${primary.username}): ${redactSecrets(pinSyncRes?.error || 'HTTP 429/403')}`,
+                  tripSec,
+                  targetHost
+                ).catch(() => {});
+              }
               break;
             }
           }
@@ -228,8 +236,8 @@ export async function executeDirectCreatorCrawl({
         }
       } catch (err) {
         const tripInfo = shouldTripDirectCrawlErrorBreaker(err);
-        if (tripInfo.trip) {
-          const tripSec = Math.max(1, Number(err?.retryAfterSeconds ?? err?.remainingSeconds ?? err?.retryAfter ?? err?.retry_after) || (tripInfo.host === 'pidgets' ? 600 : 900));
+        if (tripInfo.trip && !getPinterestCircuitBreaker(tripInfo.host).isOpen()) {
+          const tripSec = Math.max(tripInfo.host === 'pidgets' ? 600 : 1, Number(err?.retryAfterSeconds ?? err?.remainingSeconds ?? err?.retryAfter ?? err?.retry_after) || (tripInfo.host === 'pidgets' ? 600 : 900));
           await tripPinterestCircuitBreaker(env, `Rate limit in direct dispatch-crawl: ${err.message}`, tripSec, tripInfo.host).catch(() => {});
         }
       }

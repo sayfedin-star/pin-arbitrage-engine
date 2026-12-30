@@ -235,39 +235,27 @@ describe('257.2 [P0-2] 8-Surface Tenant-Safe Ownership LATERAL (Zero COALESCE Sh
   });
 });
 
-describe('257.3 [P1-1] Gate G4 phase1b-pass2 Pre-Output Failure Fallback & kickoff-tail github_run_id', () => {
-  it('passes live workflows and rejects removal of phase1a-pass2/pass3 failure clauses or kickoff-tail github_run_id', async () => {
+describe('257.3 [P1-1] Gate G4 Single-Retry Pre-Output Failure Fallbacks & kickoff-tail github_run_id', () => {
+  it('passes live workflows and rejects removal of phase1a-pass2/phase1b-pass2 single-retry guards or kickoff-tail github_run_id', async () => {
     const baseline = await buildLiveWorkflowRepoMap();
     await withTempSyntheticRepo('pae-p11-ok-', baseline, async (dir) => {
       assert.deepEqual(verifyWorkflowVaultAndDualModeHygiene(dir).errors, []);
     });
 
-    const missingPass3Fail = {
-      ...baseline,
-      '.github/workflows/overnight-orchestrator.yml': baseline['.github/workflows/overnight-orchestrator.yml']
-        .replace(/\|\|\s*\(needs\.phase1a-pass3\.result == 'failure' && needs\.phase1a-pass3\.outputs\.needs_resume == ''\)/g, '')
-    };
-    await withTempSyntheticRepo('pae-p11-p3-', missingPass3Fail, async (dir) => {
-      assert.throws(() => verifyWorkflowVaultAndDualModeHygiene(dir), /job:phase1b-pass2/i);
-    });
-
-    const missingPass2Fail = {
-      ...baseline,
-      '.github/workflows/overnight-orchestrator.yml': baseline['.github/workflows/overnight-orchestrator.yml']
-        .replace(/\|\|\s*\(needs\.phase1a-pass2\.result == 'failure' && needs\.phase1a-pass2\.outputs\.needs_resume == ''\)/g, '')
-    };
-    await withTempSyntheticRepo('pae-p11-p2-', missingPass2Fail, async (dir) => {
-      assert.throws(() => verifyWorkflowVaultAndDualModeHygiene(dir), /job:phase1b-pass2/i);
-    });
-
-    const missingRunId = {
-      ...baseline,
-      '.github/workflows/overnight-orchestrator.yml': baseline['.github/workflows/overnight-orchestrator.yml']
-        .replace(/&github_run_id=\$\{\{\s*github\.run_id\s*\}\}/g, '')
-    };
-    await withTempSyntheticRepo('pae-p11-rid-', missingRunId, async (dir) => {
-      assert.throws(() => verifyWorkflowVaultAndDualModeHygiene(dir), /job:kickoff-tail.*github_run_id/i);
-    });
+    const ov = baseline['.github/workflows/overnight-orchestrator.yml'];
+    const negCases = [
+      ['p3', ov.replace(/\|\|\s*\(needs\.phase1a-pass3\.result == 'failure' && needs\.phase1a-pass3\.outputs\.needs_resume == '' && !\(needs\.daily-pulse\.result == 'failure' && needs\.daily-pulse\.outputs\.needs_phase1a_resume == ''\)\)/g, ''), /job:phase1b-pass2/i],
+      ['p2', ov.replace(/\|\|\s*\(needs\.phase1a-pass2\.result == 'failure' && needs\.phase1a-pass2\.outputs\.needs_resume == '' && !\(needs\.daily-pulse\.result == 'failure' && needs\.daily-pulse\.outputs\.needs_phase1a_resume == ''\)\)/g, ''), /job:phase1b-pass2/i],
+      ['p2-noguard', ov.replace("needs.phase1a-pass2.outputs.needs_resume == '' && !(needs.daily-pulse.result == 'failure' && needs.daily-pulse.outputs.needs_phase1a_resume == '')", "needs.phase1a-pass2.outputs.needs_resume == ''"), /job:phase1b-pass2/i],
+      ['p3-noguard', ov.replace("needs.phase1a-pass3.outputs.needs_resume == '' && !(needs.daily-pulse.result == 'failure' && needs.daily-pulse.outputs.needs_phase1a_resume == '')", "needs.phase1a-pass3.outputs.needs_resume == ''"), /job:phase1b-pass2/i],
+      ['p1a2-nofb', ov.replace(/\|\|\s*\(needs\.daily-pulse\.result == 'failure' && needs\.daily-pulse\.outputs\.needs_phase1a_resume == ''\)/g, ''), /job:phase1a-pass2/i],
+      ['rid', ov.replace(/&github_run_id=\$\{\{\s*github\.run_id\s*\}\}/g, ''), /job:kickoff-tail.*github_run_id/i]
+    ];
+    for (const [tag, mutatedOv, re] of negCases) {
+      await withTempSyntheticRepo(`pae-p11-${tag}-`, { ...baseline, '.github/workflows/overnight-orchestrator.yml': mutatedOv }, async (dir) => {
+        assert.throws(() => verifyWorkflowVaultAndDualModeHygiene(dir), re, `Expected rejection for ${tag}`);
+      });
+    }
   });
 });
 

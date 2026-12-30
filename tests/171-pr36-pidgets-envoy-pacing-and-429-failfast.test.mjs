@@ -5,8 +5,8 @@
  *  1. `extractRetryAfterHeader` (`retry-after` + `x-retry-after` fallback) & `isPinterestRateLimitedHeader`.
  *  2. `globalPidgetsCircuitBreaker` immediate trip on 1st 429 honoring 600s cooldown (`maxRetryAfterMs: 600_000`),
  *     `failureThreshold: 5` preserved on 5xx/timeout, and `[5s, 180s]` default clamp on `www`/`trends`/`api`.
- *  3. L2 `widgets` pacing (~1.5 req/s, 0ms idle first call, monotonic RTT-independent slots, deterministic test mode)
- *     + proactive 8-sample `p95 >= 1000ms` latency step-down (`2 -> 1`, widened `>=1050ms` spacing) + `<800ms` recovery.
+ *  3. L2 `widgets` pacing (C=1, 1200..1500ms nominal, 0ms idle first call, monotonic RTT-independent slots, deterministic test mode)
+ *     + proactive 8-sample `p95 >= 1000ms` latency step-down (widened `1800..2200ms` spacing) + `<800ms` recovery.
  *  4. Open-breaker short-circuit ordering in `pinterestFetch` & `fetchPinsBatchFromPidgets` (`0` pacer slot reservations,
  *     `0` sleeps when already OPEN, and post-pacer sibling-trip recheck before `canExecute()`).
  *  5. End-to-end `retryAfter` propagation through `fetchPinsBatchFromPidgets`, `CircuitBreakerOpenError`,
@@ -154,7 +154,7 @@ describe('171.2 Circuit Breaker — Pidgets Immediate 429 600s Cooldown & Host I
   });
 });
 
-describe('171.3 L2 Widgets Pacing (~1.5 req/s), Sliding-Window Latency Step-Down & Deterministic Test Speed', () => {
+describe('171.3 L2 Widgets Pacing (C=1, 1200..1500ms), Sliding-Window Latency Step-Down & Deterministic Test Speed', () => {
   it('spaces widgets monotonically independent of RTT, backs off on p95>=1000ms, recovers <800ms, and adds 0ms real sleep in offline tests', async () => {
     let fakeNow = 100_000;
     const sleeps = [];
@@ -164,10 +164,10 @@ describe('171.3 L2 Widgets Pacing (~1.5 req/s), Sliding-Window Latency Step-Down
       randomFn: () => 0.0
     });
 
-    assert.equal(aimd.getLimit('widgets'), 2);
-    assert.deepEqual(aimd.getHostPacingRangeMs('widgets'), { minMs: 650, maxMs: 720 });
+    assert.equal(aimd.getLimit('widgets'), 1);
+    assert.deepEqual(aimd.getHostPacingRangeMs('widgets'), { minMs: 1200, maxMs: 1500 });
 
-    // 1. First call on idle host incurs 0ms wait; subsequent calls launch every 650ms (~1.54 req/s) regardless of RTT
+    // 1. First call on idle host incurs 0ms wait; subsequent calls launch every 1200ms regardless of RTT
     const launchTimes = [];
     for (const rtt of [150, 450, 120, 480]) {
       const waitMs = await aimd.paceHostRequest('widgets');
@@ -177,44 +177,44 @@ describe('171.3 L2 Widgets Pacing (~1.5 req/s), Sliding-Window Latency Step-Down
     assert.equal(launchTimes[0].waitMs, 0, 'First idle widgets call must incur 0ms overhead');
     assert.deepEqual(
       launchTimes.map((x) => x.t),
-      [100_000, 100_650, 101_300, 101_950],
-      'Launch spacing must stay strictly >= 650ms regardless of 120ms vs 480ms geographic RTT'
+      [100_000, 101_200, 102_400, 103_600],
+      'Launch spacing must stay strictly >= 1200ms regardless of 120ms vs 480ms geographic RTT'
     );
-    assert.deepEqual(sleeps, [500, 200, 530]);
+    assert.deepEqual(sleeps, [1050, 750, 1080]);
 
-    // After idle gap (>650ms), next request again incurs 0ms wait
+    // After idle gap (>1200ms), next request again incurs 0ms wait
     fakeNow += 5_000;
     assert.equal(await aimd.paceHostRequest('widgets'), 0);
 
-    // 2. Sliding 8-sample window: p95 >= 1000ms steps down 2 -> 1 and widens pacing to 1050..1200ms (<1 req/s)
+    // 2. Sliding 8-sample window: p95 >= 1000ms widens pacing to 1800..2200ms
     for (let i = 0; i < 8; i++) aimd.recordSuccess('widgets', 250, 200);
-    assert.equal(aimd.getLimit('widgets'), 2);
+    assert.equal(aimd.getLimit('widgets'), 1);
     // 9th sample spikes to 1277ms -> immediately shifts sliding window p95 to 1277ms >= 1000ms
     aimd.recordSuccess('widgets', 1277, 200);
     assert.deepEqual(
       [aimd.getLimit('widgets'), aimd.getSnapshot()['widgets.pinterest.com'].pacingDegraded, aimd.getHostPacingRangeMs('widgets').minMs],
-      [1, true, 1050]
+      [1, true, 1800]
     );
 
-    // Verify degraded pacing interval is >= 1050ms
+    // Verify degraded pacing interval is >= 1800ms
     const degSleeps = [];
     let degNow = 200_000;
     const wA = await aimd.paceHostRequest('widgets', { nowFn: () => degNow, sleepFn: async (ms) => { degSleeps.push(ms); degNow += ms; }, randomFn: () => 0 });
     const wB = await aimd.paceHostRequest('widgets', { nowFn: () => degNow, sleepFn: async (ms) => { degSleeps.push(ms); degNow += ms; }, randomFn: () => 0 });
-    assert.deepEqual([wA, wB, degSleeps], [0, 1050, [1050]]);
+    assert.deepEqual([wA, wB, degSleeps], [0, 1800, [1800]]);
 
     // 3. Hysteresis deadband [800ms, 1000ms): 7x 200ms + 1x 900ms does NOT recover
     for (let i = 0; i < 7; i++) aimd.recordSuccess('widgets', 200, 200);
     aimd.recordSuccess('widgets', 900, 200);
     assert.deepEqual([aimd.getLimit('widgets'), aimd.getSnapshot()['widgets.pinterest.com'].pacingDegraded], [1, true]);
 
-    // 4. Clean 8-sample fast window (<800ms) recovers 1 -> 2 and returns to 650..720ms pacing
+    // 4. Clean 8-sample fast window (<800ms) recovers pacingDegraded -> false and returns to 1200..1500ms pacing
     for (let i = 0; i < 7; i++) aimd.recordSuccess('widgets', 220, 200);
-    assert.equal(aimd.getLimit('widgets'), 1, '900ms still in sliding window until 8th clean fast sample');
+    assert.equal(aimd.getSnapshot()['widgets.pinterest.com'].pacingDegraded, true, '900ms still in sliding window until 8th clean fast sample');
     aimd.recordSuccess('widgets', 220, 200);
     assert.deepEqual(
       [aimd.getLimit('widgets'), aimd.getSnapshot()['widgets.pinterest.com'].pacingDegraded, aimd.getHostPacingRangeMs('widgets').minMs],
-      [2, false, 650]
+      [1, false, 1200]
     );
 
     // 5. Default test-mode controller executes full slot math with 0ms real wall-clock delay; explicit enableHostPacing honors AbortSignal
@@ -223,7 +223,7 @@ describe('171.3 L2 Widgets Pacing (~1.5 req/s), Sliding-Window Latency Step-Down
     const tStart = Date.now();
     const d0 = await testDefaultAimd.paceHostRequest('widgets');
     const d1 = await testDefaultAimd.paceHostRequest('widgets');
-    assert.deepEqual([d0, d1, testDefaultAimd.getSnapshot()['widgets.pinterest.com'].nextSlotMs], [0, 650, 51_300]);
+    assert.deepEqual([d0, d1, testDefaultAimd.getSnapshot()['widgets.pinterest.com'].nextSlotMs], [0, 1200, 52_400]);
     assert.ok(Date.now() - tStart < 200, 'Offline test mode must not burn real wall-clock sleep');
 
     const prodPacedAimd = new AimdCtor({ enableHostPacing: true, nowFn: () => 60_000, randomFn: () => 0 });

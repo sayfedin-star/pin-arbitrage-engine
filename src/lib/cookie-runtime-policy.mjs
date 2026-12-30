@@ -25,14 +25,15 @@ export const WWW_AUTH_AIMD_PROFILE = Object.freeze({
 
 export const AIMD_RPS_POLICY = Object.freeze({
   minRps: 0.25,
+  latencyFloorRps: 1.0,
   defaultRps: 2.0,
   maxRps: 6.0,
   additiveStepRps: 0.15,
   healthyWindow: 20,
-  p95HealthyCeilingMs: 900,
-  p95RecoveryMaxMs: 1200,
+  p95HealthyCeilingMs: 3500,
+  p95RecoveryMaxMs: 4500,
   latencyWindow: 20,
-  p95StepDownMs: 1800,
+  p95StepDownMs: 5000,
   proactiveFactor: 0.75,
   backoffFactor: 0.5,
   strikeDecayHealthyWindow: 60
@@ -41,12 +42,20 @@ export const AIMD_RPS_POLICY = Object.freeze({
 export const GRADUATED_429_COOLDOWN_LADDER_SEC = Object.freeze([15, 45, 120, 300]);
 export const SOFT_BLOCK_COOLDOWN_LADDER_SEC = Object.freeze([180, 360, 600]);
 
+export function parseStrictFiniteNumber(raw) {
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : null;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (trimmed === '') return null;
+    const n = Number(trimmed);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+}
+
 function isValidManualShardCap(raw) {
-  if (raw === '' || raw === null || raw === undefined || typeof raw === 'boolean') return false;
-  if (typeof raw !== 'number' && typeof raw !== 'string') return false;
-  if (typeof raw === 'string' && raw.trim() === '') return false;
-  const n = Number(raw);
-  return Number.isInteger(n) && n >= MANUAL_SHARDS_PER_COOKIE_MIN && n <= MANUAL_SHARDS_PER_COOKIE_MAX;
+  const n = parseStrictFiniteNumber(raw);
+  return n !== null && Number.isInteger(n) && n >= MANUAL_SHARDS_PER_COOKIE_MIN && n <= MANUAL_SHARDS_PER_COOKIE_MAX;
 }
 
 /**
@@ -56,15 +65,15 @@ function isValidManualShardCap(raw) {
  */
 export function normalizeManualShardsPerCookie(raw, fallback = AUTO_ADAPTIVE_SHARDS_PER_COOKIE) {
   if (raw === null) return AUTO_ADAPTIVE_SHARDS_PER_COOKIE;
-  if (isValidManualShardCap(raw)) return Number(raw);
+  if (isValidManualShardCap(raw)) return parseStrictFiniteNumber(raw);
   if (fallback === null) return AUTO_ADAPTIVE_SHARDS_PER_COOKIE;
-  return isValidManualShardCap(fallback) ? Number(fallback) : AUTO_ADAPTIVE_SHARDS_PER_COOKIE;
+  return isValidManualShardCap(fallback) ? parseStrictFiniteNumber(fallback) : AUTO_ADAPTIVE_SHARDS_PER_COOKIE;
 }
 
 /**
  * Computes the adaptive per-cookie concurrent shard allowance when manual override is `null`:
  * - `K <= 0`: returns `20` (guest / uncapped fallback)
- * - `K === 1`: returns `4` on deep queues (`queueDepth > 200`) with healthy AIMD (`minTargetRps >= 3.0`), else `2`
+ * - `K === 1`: returns `4` on deep queues (`queueDepth > 200`) with healthy AIMD (`minTargetRps >= 2.0`), else `2`
  * - `K >= 2`: returns `3` when constrained (`minTargetRps < 1.25`), else `4`
  */
 export function computeAutoAdaptiveShardsPerCookie({
@@ -72,14 +81,13 @@ export function computeAutoAdaptiveShardsPerCookie({
   queueDepth = 0,
   minTargetRps = AIMD_RPS_POLICY.defaultRps
 } = {}) {
-  const k = Number.isFinite(Number(healthyCookieCount)) ? Math.floor(Number(healthyCookieCount)) : 0;
+  const rawK = parseStrictFiniteNumber(healthyCookieCount);
+  const k = rawK !== null ? Math.floor(rawK) : 0;
   if (k <= 0) return MANUAL_SHARDS_PER_COOKIE_MAX;
-  const q = Number.isFinite(Number(queueDepth)) ? Math.max(0, Math.floor(Number(queueDepth))) : 0;
-  const rawRps = (minTargetRps === null || minTargetRps === undefined || minTargetRps === '' || typeof minTargetRps === 'boolean')
-    ? AIMD_RPS_POLICY.defaultRps
-    : Number(minTargetRps);
-  const rps = Number.isFinite(rawRps) ? rawRps : AIMD_RPS_POLICY.defaultRps;
-  if (k === 1) return (q > 200 && rps >= 3.0) ? 4 : 2;
+  const rawQ = parseStrictFiniteNumber(queueDepth);
+  const q = rawQ !== null ? Math.max(0, Math.floor(rawQ)) : 0;
+  const rps = parseStrictFiniteNumber(minTargetRps) ?? AIMD_RPS_POLICY.defaultRps;
+  if (k === 1) return (q > 200 && rps >= 2.0) ? 4 : 2;
   return rps < 1.25 ? 3 : 4;
 }
 
@@ -99,14 +107,16 @@ export function resolveEffectiveZoneAShardCap({
   minTargetRps = AIMD_RPS_POLICY.defaultRps,
   repoCap = MANUAL_SHARDS_PER_COOKIE_MAX
 } = {}) {
-  const safeRepoCap = Number.isFinite(Number(repoCap)) && Number(repoCap) >= MANUAL_SHARDS_PER_COOKIE_MIN
-    ? Math.floor(Number(repoCap))
+  const rawRepoCap = parseStrictFiniteNumber(repoCap);
+  const safeRepoCap = rawRepoCap !== null && rawRepoCap >= MANUAL_SHARDS_PER_COOKIE_MIN
+    ? Math.floor(rawRepoCap)
     : MANUAL_SHARDS_PER_COOKIE_MAX;
-  const rawPlanned = Number(plannedShards);
-  const planned = Number.isFinite(rawPlanned)
+  const rawPlanned = parseStrictFiniteNumber(plannedShards);
+  const planned = rawPlanned !== null
     ? Math.max(MANUAL_SHARDS_PER_COOKIE_MIN, Math.min(safeRepoCap, Math.floor(rawPlanned)))
     : MANUAL_SHARDS_PER_COOKIE_MIN;
-  const k = Number.isFinite(Number(healthyCookieCount)) ? Math.max(0, Math.floor(Number(healthyCookieCount))) : 0;
+  const rawK = parseStrictFiniteNumber(healthyCookieCount);
+  const k = rawK !== null ? Math.max(0, Math.floor(rawK)) : 0;
   if (guestOnly === true || k <= 0) return planned;
   const manual = normalizeManualShardsPerCookie(manualShardsPerCookie, AUTO_ADAPTIVE_SHARDS_PER_COOKIE);
   const perCookie = manual ?? computeAutoAdaptiveShardsPerCookie({
@@ -127,5 +137,7 @@ export function shouldWarnManualShardCapAntiBan({
   recommendedMaxIps = ANTI_BAN_RECOMMENDED_MAX_IPS_PER_COOKIE
 } = {}) {
   const manual = normalizeManualShardsPerCookie(manualShardsPerCookie, AUTO_ADAPTIVE_SHARDS_PER_COOKIE);
-  return manual !== null && manual > recommendedMaxIps;
+  const rawMaxIps = parseStrictFiniteNumber(recommendedMaxIps);
+  const maxIps = rawMaxIps !== null && rawMaxIps >= 0 ? rawMaxIps : ANTI_BAN_RECOMMENDED_MAX_IPS_PER_COOKIE;
+  return manual !== null && manual > maxIps;
 }

@@ -13,6 +13,7 @@
 import { tombstoneMasterPins } from '../modules/pins/tombstone.mjs';
 import { buildPinDossierCacheKey, fetchUniversalPinDossier } from '../modules/pins/dossier-reader.mjs';
 import { pinDossierCache } from '../lib/cache-registry.mjs';
+import { getPinterestCircuitBreaker } from '../lib/circuit-breaker.mjs';
 import { syncPinAcrossAllFourPillars } from '../modules/pins/four-pillar-sync.mjs';
 import { resolvePinterestShortlink } from '../core/pinterest/index.mjs';
 import { sanitizeHttpUrl } from '../domain/wire-sanitizer.mjs';
@@ -104,8 +105,10 @@ export async function pinsRoutesPlugin(app) {
       const liveOutcome = await resolveLivePinForSync(pinId, { mode: syncMode });
       if (!liveOutcome.ok || !liveOutcome.pin) {
         if (liveOutcome.rate_limited || Number(liveOutcome.status) === 429) {
-          const retryAfter = Math.max(1, Number(liveOutcome.retry_after) || 60);
-          await tripPinterestCircuitBreaker(env, `Rate limit in POST /api/pins/${pinId}/sync (${cbHost})`, retryAfter, cbHost).catch(() => {});
+          const retryAfter = Math.max(1, Number(liveOutcome.retry_after) || (isRepinsMode ? 600 : 60));
+          if (!getPinterestCircuitBreaker(cbHost).isOpen()) {
+            await tripPinterestCircuitBreaker(env, `Rate limit in POST /api/pins/${pinId}/sync (${cbHost})`, retryAfter, cbHost).catch(() => {});
+          }
           return sendRateLimitedResponse(reply, { remaining_seconds: retryAfter, host: cbHost }, {
             message: redactSecrets(liveOutcome.error || `Pinterest rate-limited sync for pin ${pinId}. Retry after ${retryAfter}s.`),
             extra: { pin_id: pinId }

@@ -31,19 +31,15 @@ import { buildActiveNonDismissedDiscoveryHandlesSql } from '../../src/modules/wo
 import {
   buildValidCreatorHandleWhereSql,
   buildCreatorProfileDueWhereSql,
+  deleteCreatorNonBusinessCacheBatch,
   deleteCreatorProfileNegCacheBatch
 } from '../../src/modules/workspaces/creator-metrics-due-sql.mjs';
 import { clampInt, resolveOptionAShardCount, toPositiveIntOrNull } from './fleet-matrix.mjs';
 import { resolveFleetLaneBudget } from '../../src/lib/fleet-lane-budget.mjs';
 
 import { toCanonicalFleetProfileFields } from './creator-profile-metrics-record.mjs';
-import {
-  markExistingCreatorsPersonalChurn,
-  autoLinkSerpCreatorsToFoldersBatch
-} from './creator-profile-metrics-links.mjs';
 
 export { buildCreatorProfileMetricRecord } from './creator-profile-metrics-record.mjs';
-export { markExistingCreatorsPersonalChurn };
 
 export const MAX_CREATOR_METRICS_SHARDS = 20;
 const CREATOR_METRICS_PER_SHARD = 200;
@@ -378,11 +374,8 @@ export async function upsertCreatorProfileMetricsBatch(sql, records = [], { forc
     await upsertCompetitorHistorySnapshotsBatchSql(sql, snapRows);
   }
 
-  await deleteCreatorProfileNegCacheBatch(sql, sorted.map((r) => r.username));
-  const statusByUser = new Map(sorted.map((r) => [String(r.username || '').toLowerCase(), r.profile_status || 'active']));
-  const activeLinkRows = (Array.isArray(upsertedRows) ? upsertedRows : [])
-    .filter((row) => String(row?.profile_status ?? statusByUser.get(String(row?.username || '').toLowerCase()) ?? 'active').toLowerCase() === 'active')
-    .map((row) => ({ competitor_id: Number(row.id), username: row.username }));
-  if (activeLinkRows.length > 0) await autoLinkSerpCreatorsToFoldersBatch(sql, activeLinkRows);
+  const usernames = sorted.map((r) => r.username);
+  await deleteCreatorProfileNegCacheBatch(sql, usernames);
+  await deleteCreatorNonBusinessCacheBatch(sql, usernames);
   return snapRows.length;
 }

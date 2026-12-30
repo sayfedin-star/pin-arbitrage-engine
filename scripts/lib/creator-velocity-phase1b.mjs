@@ -228,9 +228,9 @@ export async function runModeACreatorSweep(
 
   // PHASE 1B: Watchlisted Full Sweep (100% zero-cookie; incremental 7d + weekly boards)
   const phase1aExcludedIds = new Set([
-    ...(phase1aRes?.deadIds || []),
+    ...(phase1aRes?.deadPurgedIds ?? phase1aRes?.deadIds ?? []),
     ...(phase1aRes?.tombstonedIds || []),
-    ...(phase1aRes?.personalIds || [])
+    ...(phase1aRes?.personalChurnedIds ?? phase1aRes?.personalIds ?? [])
   ]);
   const phase1bRes = await runPhase1BWatchlistFullSweepFn(dbSql, myAccounts, watchlistContext, {
     workspaceId: cfg.workspaceIdInput,

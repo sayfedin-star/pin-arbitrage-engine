@@ -142,7 +142,7 @@ describe('253.1 [P0-1] End-to-End Stage-0 -> GHA Env -> keyword-velocity-crawler
                 { workspace_id: 2, queue_depth: Math.ceil(kwCount / 2), auth_max_concurrent_shards_per_cookie: null, healthy_count: 5, min_target_rps: 2.0 }
               ];
             }
-            if (/WITH\s+claimed\s+AS/i.test(q)) {
+            if (/\bclaimed\s+AS\s*\(/i.test(q)) {
               const eligible = Array.isArray(vals[0]) ? vals[0].map(Number) : [];
               if (eligible.includes(1)) workersClaimingWs1.add(task.worker_index);
               if (eligible.includes(2)) workersClaimingWs2.add(task.worker_index);
@@ -151,7 +151,7 @@ describe('253.1 [P0-1] End-to-End Stage-0 -> GHA Env -> keyword-velocity-crawler
             return [];
           });
           await runKeywordVelocityWorker({ sql: workerSql });
-          assert.ok(workerSql.calls.some((c) => /WITH\s+claimed\s+AS/i.test(c.sql)), `kwCount=${kwCount} worker=${task.worker_index} must enter work-stealing claim SQL`);
+          assert.ok(workerSql.calls.some((c) => /\bclaimed\s+AS\s*\(/i.test(c.sql)), `kwCount=${kwCount} worker=${task.worker_index} must enter work-stealing claim SQL`);
           assert.equal(workerSql.calls.some((c) => /SELECT\s+tk\.id\s+FROM\s+tracked_keywords\s+tk/i.test(c.sql)), false, 'Work-stealing worker must never fall back to static queryModeAKeywordIds');
         });
       }
@@ -292,7 +292,7 @@ describe('253.3 [P1-1] Non-Starvation (>12 Soft-Blocked), Mid-Batch skip_lease_r
     const seenSqls = [];
     const queueSql = createMockSql((q, vals) => {
       seenSqls.push(q);
-      if (/WITH\s+claimed\s+AS/i.test(q)) {
+      if (/\bclaimed\s+AS\s*\(/i.test(q)) {
         const wids = new Set((vals[0] || []).map(Number));
         const hasEx = /UNNEST\(/i.test(q);
         const exPairs = new Set();

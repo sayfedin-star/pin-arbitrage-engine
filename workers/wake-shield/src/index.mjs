@@ -19,6 +19,7 @@ import {
   AUTH_COOKIE_NAME,
   COOKIE_MAX_AGE,
   WAKE_SHIELD_REV_HEADER,
+  WAKE_SHIELD_CRON_READY_HEADER,
   WAKE_SHIELD_PROTOCOL_REV,
   SECURITY_HEADERS,
   withWakeShieldRevHeader,
@@ -54,11 +55,12 @@ import {
   isWebSocketUpgradeRequest,
   forwardAuthorizedOriginRequest
 } from './origin-proxy.mjs';
-import { handleScheduledOvernightTrigger } from './scheduled-cron.mjs';
+import { handleScheduledOvernightTrigger, isScheduledCronReady } from './scheduled-cron.mjs';
 
 export {
   ShieldRateLimiter,
   WAKE_SHIELD_REV_HEADER,
+  WAKE_SHIELD_CRON_READY_HEADER,
   WAKE_SHIELD_PROTOCOL_REV,
   issueShieldCookieToken,
   verifyShieldCookieToken,
@@ -306,7 +308,9 @@ export default {
       apiKey,
       secretKeyToInject,
       ctx
-    }));
+    }), {
+      cronReady: authSource === 'header' ? (isScheduledCronReady(env) ? '1' : '0') : undefined
+    });
   },
 
   async scheduled(controller, env, ctx) {

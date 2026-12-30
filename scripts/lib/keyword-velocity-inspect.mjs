@@ -11,9 +11,9 @@ import {
   fetchPinFromPinterest,
   fetchPinFromPinResource,
   fetchPinHybrid,
-  fetchPinsBatchFromPidgets,
-  globalPinterestCircuitBreaker
+  fetchPinsBatchFromPidgets
 } from '../../src/core/pinterest/index.mjs';
+import { globalPidgetsCircuitBreaker, globalPinterestCircuitBreaker } from '../../src/lib/circuit-breaker.mjs';
 import { Semaphore } from '../../src/utils.mjs';
 import {
   parseIntEnv,
@@ -250,11 +250,13 @@ export async function inspectPinsConcurrently(pins, kw, label = 'Worker', option
   let pidgetsMap = new Map();
   let pidgetsTransientSkipCount = 0, deepTransientSkipCount = 0;
   let pidgetsRateLimited = false, pidgetsWafBlocked = false, deepRateLimited = false;
-  let pidgetsBreakerOpen = Boolean(options.circuitBreaker?.isOpen?.());
+  const activePidgetsBreaker = options.circuitBreaker !== undefined ? options.circuitBreaker : globalPidgetsCircuitBreaker;
+  let pidgetsBreakerOpen = Boolean(activePidgetsBreaker?.isOpen?.());
   let wwwBreakerOpen = Boolean(globalPinterestCircuitBreaker.isOpen());
   if (pidgetsCandidateIds.length > 0 && !options.signal?.aborted && !isPastDeadline()) {
     try {
       const batchRes = await batchPidgetsFn(pidgetsCandidateIds, {
+        concurrency: 1,
         ...(options.signal ? { signal: options.signal } : {}),
         ...(deadlineMs !== null ? { deadlineMs } : {}),
         ...(options.circuitBreaker !== undefined ? { circuitBreaker: options.circuitBreaker } : {})
@@ -274,7 +276,7 @@ export async function inspectPinsConcurrently(pins, kw, label = 'Worker', option
           }
         }
       }
-      if (options.circuitBreaker?.isOpen?.()) pidgetsBreakerOpen = true;
+      if (activePidgetsBreaker?.isOpen?.()) pidgetsBreakerOpen = true;
     } catch (pErr) {
       // Strict Pidgets purity: NEVER fall through to www.pinterest.com PinResource on Pidgets 429 or batch failure.
       console.warn(`  [!] ${label}: Stage-1 Pidgets 50x pre-pass transient failure (deferring ${pidgetsCandidateIds.length} candidate(s) with 0 PinResource fallback): ${pErr.message}`);
@@ -283,7 +285,7 @@ export async function inspectPinsConcurrently(pins, kw, label = 'Worker', option
       const errRateLimited = errStatus === 429 || errBreakerOpen;
       if (errRateLimited) pidgetsRateLimited = true;
       if (errStatus === 403) pidgetsWafBlocked = true;
-      if (errBreakerOpen || options.circuitBreaker?.isOpen?.()) pidgetsBreakerOpen = true;
+      if (errBreakerOpen || activePidgetsBreaker?.isOpen?.()) pidgetsBreakerOpen = true;
       for (const cid of pidgetsCandidateIds) {
         if (!pidgetsMap.has(cid)) {
           pidgetsMap.set(cid, { pin_id: cid, is_missing: false, is_transient_error: true, rate_limited: errRateLimited, status: errStatus });
@@ -381,7 +383,7 @@ export async function inspectPinsConcurrently(pins, kw, label = 'Worker', option
 
   await Promise.allSettled(pool);
   if (globalPinterestCircuitBreaker.isOpen()) wwwBreakerOpen = true;
-  if (options.circuitBreaker?.isOpen?.()) pidgetsBreakerOpen = true;
+  if (activePidgetsBreaker?.isOpen?.()) pidgetsBreakerOpen = true;
   if (options.statsOut && typeof options.statsOut === 'object') {
     const orderedDeferred = [];
     const seenDeferred = new Set();

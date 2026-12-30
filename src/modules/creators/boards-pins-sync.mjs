@@ -7,6 +7,7 @@
 
 import { Semaphore } from '../../utils.mjs';
 import { isPidgetsHostAlias } from '../../lib/pinterest-hosts.mjs';
+import { getPinterestCircuitBreaker } from '../../lib/circuit-breaker.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import {
   fetchBoardFeedResource,
@@ -343,7 +344,10 @@ export async function syncAllCompetitorBoardPins(
         const isPidgetsHost = isPidgetsHostAlias(rawHost);
         const isIsolatedPidgets403 = isPidgetsHost && !isPidgetsRateLimited(err?.status, err?.message, err?.rate_limited);
         if (!isIsolatedPidgets403) {
-          await tripBreakerSafe(env, `Board sync exception (@${cleanUsername}): ${safeMsg}`, 900, isPidgetsHost ? 'pidgets' : rawHost, 'syncAllCompetitorBoardPins');
+          const targetHost = isPidgetsHost ? 'pidgets' : rawHost;
+          if (!getPinterestCircuitBreaker(targetHost).isOpen()) {
+            await tripBreakerSafe(env, `Board sync exception (@${cleanUsername}): ${safeMsg}`, isPidgetsHost ? 600 : 900, targetHost, 'syncAllCompetitorBoardPins');
+          }
           truncatedByBudget = true; stoppedReason = 'rate_limited'; abortFanout = true;
         }
       }

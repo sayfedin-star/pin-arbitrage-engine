@@ -275,9 +275,14 @@ export async function runPhase1BDynamicQueueWorker({
           batchSettled = true;
         } else if (Number(wb.requeue_count || 0) + 1 < MAX_PHASE1B_BATCH_REQUEUES) {
           const errTag = resolveRequeueErrorTag({ pidgetsOpen, wwwOpen, batchRes, signal });
-          const nextBackoffMs = shouldStopWorker
+          const isPidgetsBlocked = Boolean(pidgetsOpen || batchRes?.pidgetsRateLimited || batchRes?.pidgetsWafBlocked);
+          const nextBackoffMs = (batchRes?.softWallClockHit || signal?.aborted)
             ? 0
-            : Math.min(15_000, baseBackoffMs * (2 ** Math.min(4, Math.max(0, Math.trunc(Number(wb.requeue_count) || 0)))));
+            : (isPidgetsBlocked
+                ? (5_000 + Math.floor(Math.random() * 10_001))
+                : (shouldStopWorker
+                    ? 0
+                    : Math.min(15_000, baseBackoffMs * (2 ** Math.min(4, Math.max(0, Math.trunc(Number(wb.requeue_count) || 0)))))));
           transitionOk = await requeuePhase1BWorkBatch(sql, {
             batchId: wb.batch_id, leaseToken: wb.lease_token, remainingPinIds, lastError: errTag, backoffMs: nextBackoffMs
           });

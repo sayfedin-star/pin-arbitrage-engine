@@ -210,26 +210,55 @@ jobs:
           CONCURRENCY: '6'
           WORKER_INDEX: ${{ matrix.worker_index }}
           WORKER_TOTAL: ${{ matrix.worker_total }}
-        run: node scripts/creator-profile-metrics.mjs --worker-index="${WORKER_INDEX}" --worker-total="${WORKER_TOTAL}"
+        run: node scripts/creator-profile-metrics.mjs --skip-autolink --worker-index="${WORKER_INDEX}" --worker-total="${WORKER_TOTAL}"
 
   # ============================================================================
-  # STAGE 2: Notify VPS Server Cache Refresh (Creators Scope)
+  # STAGE 2: Consolidated Campaign Creator Auto-Link & Global VPS Cache Refresh
   # ============================================================================
-  notify-cache:
-    name: Stage 2 - Notify VPS Cache (Creators)
+  finalize-and-notify:
+    name: Stage 2 - Finalize Creator Links & Notify VPS Cache
     needs: [plan-metrics, sync-metrics]
     if: always() && !cancelled() && needs.plan-metrics.result == 'success' && needs.plan-metrics.outputs.has_due == 'true'
-    runs-on: ubuntu-slim
-    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
-      - name: 1. Checkout notify action
+      - name: 1. Checkout repository
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           fetch-depth: 1
           persist-credentials: false
-          sparse-checkout: .github/actions/notify-fanout
 
-      - name: 2. Invalidate VPS Creators Cache
+      - name: 2. Setup Node.js 22 & restore dependencies
+        uses: ./.github/actions/setup-pae-node
+        with:
+          omit-dev: 'true'
+
+      - name: 3. Setup Database Bridge
+        uses: ./.github/actions/setup-db-bridge
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        with:
+          instabox-api-key: ${{ secrets.INSTABOX_API_KEY }}
+          machine-id: ${{ secrets.INSTABOX_MACHINE_ID || vars.INSTABOX_MACHINE_ID }}
+          db-hostname: ${{ vars.DB_HOSTNAME || '' }}
+          cf-access-client-id: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          cf-access-client-secret: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+          app-public-url: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
+          api-secret-key: ${{ secrets.API_SECRET_KEY }}
+          skip-wakeup: 'true'
+
+      - name: 4. Run Consolidated Campaign Creator Auto-Link
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          MANIFEST_KEY: ${{ needs.plan-metrics.outputs.manifest_key }}
+          WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
+          FOLDER_ID: ${{ inputs.folder_id || '' }}
+          TRIGGER_SOURCE: ${{ inputs.trigger_source || 'manual' }}
+          PG_POOL_MAX: '1'
+        run: node scripts/creator-profile-metrics.mjs --finalize
+
+      - name: 5. Invalidate VPS Creators Cache
+        if: always() && !cancelled()
         uses: ./.github/actions/notify-fanout
         with:
           app-public-url: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
@@ -246,8 +275,8 @@ jobs:
   # ============================================================================
   finalize-gate:
     name: Stage 3 - Fail-Closed Terminal Gate
-    needs: [plan-metrics, sync-metrics, notify-cache]
-    if: always() && !cancelled() && ((needs.plan-metrics.result != 'success' && needs.plan-metrics.result != 'skipped') || (needs.sync-metrics.result != 'success' && needs.sync-metrics.result != 'skipped') || (needs.notify-cache.result != 'success' && needs.notify-cache.result != 'skipped'))
+    needs: [plan-metrics, sync-metrics, finalize-and-notify]
+    if: always() && !cancelled() && ((needs.plan-metrics.result != 'success' && needs.plan-metrics.result != 'skipped') || (needs.sync-metrics.result != 'success' && needs.sync-metrics.result != 'skipped') || (needs.finalize-and-notify.result != 'success' && needs.finalize-and-notify.result != 'skipped'))
     runs-on: ubuntu-slim
     timeout-minutes: 5
     steps:
@@ -255,7 +284,7 @@ jobs:
         env:
           PLAN_METRICS_RESULT: ${{ needs.plan-metrics.result }}
           SYNC_METRICS_RESULT: ${{ needs.sync-metrics.result }}
-          NOTIFY_CACHE_RESULT: ${{ needs.notify-cache.result }}
+          FINALIZE_AND_NOTIFY_RESULT: ${{ needs.finalize-and-notify.result }}
         run: |
-          echo "Creator Profile Metrics finalize-gate failed: plan-metrics=${PLAN_METRICS_RESULT}, sync-metrics=${SYNC_METRICS_RESULT}, notify-cache=${NOTIFY_CACHE_RESULT}"
+          echo "Creator Profile Metrics finalize-gate failed: plan-metrics=${PLAN_METRICS_RESULT}, sync-metrics=${SYNC_METRICS_RESULT}, finalize-and-notify=${FINALIZE_AND_NOTIFY_RESULT}"
           exit 1

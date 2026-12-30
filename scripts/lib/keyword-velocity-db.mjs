@@ -14,7 +14,7 @@ import { fetchSerpSearchPages } from '../../src/modules/keywords/serp-crawler-fe
 import { createShardWorkspaceContextCache } from '../../src/modules/keywords/serp-crawler-shard-ctx.mjs';
 import { getWorkspaceSettingsBundle } from '../../src/modules/workspaces/context.mjs';
 import { getWorkspaceAuthGuardState } from '../../src/modules/workspaces/auth-session-guard.mjs';
-import { activeSerpCampaignFilterSql, effectiveSerpTopNSql } from '../../src/lib/sql-guards.mjs';
+import { activeNewbornCampaignFilterSql, activeSerpCampaignFilterSql, effectiveSerpTopNSql } from '../../src/lib/sql-guards.mjs';
 import { toPositiveIntOrNull } from './fleet-matrix.mjs';
 
 const UNHEALTHY_COOKIE_STATES = new Set(['expired', 'missing', 'decrypt_failed']);
@@ -194,7 +194,7 @@ export async function preloadPhase1AShardData(targetSql, keywordIds, {
             COALESCE((SELECT MAX(${folderTopNSql}) FROM keyword_folder_items kfi JOIN keyword_folders kf ON kf.id = kfi.folder_id WHERE kfi.keyword_id = tk.id AND kf.workspace_id = ${wid}), ws.default_serp_top_n, 25)::int AS target_pin_count,
             COALESCE(ws.capture_promoted_ads, FALSE) AS capture_promoted_ads,
             (SELECT kfi_n.folder_id FROM keyword_folder_items kfi_n JOIN keyword_folders kf_n ON kf_n.id = kfi_n.folder_id AND kf_n.workspace_id = kfi_n.workspace_id
-             WHERE kfi_n.keyword_id = tk.id AND kfi_n.workspace_id = ${wid} AND kfi_n.is_active = TRUE AND kf_n.newborn_crawl_enabled = TRUE
+             WHERE kfi_n.keyword_id = tk.id AND kfi_n.workspace_id = ${wid} AND kfi_n.is_active = TRUE AND ${activeNewbornCampaignFilterSql(targetSql, 'kf_n')}
                AND (${fid}::int IS NULL OR kfi_n.folder_id = ${fid}::int) ORDER BY kfi_n.folder_id ASC LIMIT 1) AS newborn_enabled_folder_id,
             EXISTS (SELECT 1 FROM keyword_folder_items kfi_any WHERE kfi_any.keyword_id = tk.id AND kfi_any.workspace_id = ${wid}) AS has_any_campaign_folder,
             COALESCE(wk.metadata, tk.metadata, '{}'::jsonb) AS metadata,

@@ -82,7 +82,7 @@ function resolveRetryDelayMs(explicitRetryDelayMs, randomFn) {
  */
 export async function fetchPinsBatchFromPidgets(pinIds = [], options = {}) {
   const timeoutMs = options.timeoutMs || 12000;
-  const concurrency = Math.max(1, Math.min(8, Number(options.concurrency) || 2));
+  const concurrency = Math.max(1, Math.min(8, Number(options.concurrency) || 1));
   const explicitSleepMs = options.sleepMs !== undefined ? Math.max(0, Number(options.sleepMs) || 0) : null;
   const pidgetsBreaker = options.circuitBreaker !== undefined ? options.circuitBreaker : globalPidgetsCircuitBreaker;
   const aimdController = options.aimdController !== undefined ? options.aimdController : globalPinterestAimdController;

@@ -70,7 +70,7 @@ function buildEligibleAutolinkCtesSql(db, { workspaceId = null, folderId = null,
   const surfacePinsSql = buildCampaignFiveSurfacePinsSql(db, { foldersCteAlias: 'eligible_folders', keywordIds: cleanKwIds });
   const livePinSql = liveMasterPinPredicateSql(db, 'ump');
   const pinHandlesSql = buildPinCreatorRawHandlesLateralSql(db, { umpAlias: 'ump', lateralAlias: 'h' });
-  const validHandleSql = buildValidCreatorHandleWhereSql(db, 'ph.username');
+  const validHandleMpcSql = buildValidCreatorHandleWhereSql(db, 'mpc.username');
   const notDismissedSql = buildFolderNotDismissedCreatorSql(db, {
     workspaceIdExpr: 'sfp.workspace_id',
     folderIdExpr: 'sfp.folder_id',
@@ -94,7 +94,7 @@ function buildEligibleAutolinkCtesSql(db, { workspaceId = null, folderId = null,
         AND tc_nb.country = ${CREATOR_NON_BUSINESS_CACHE_COUNTRY}
         AND tc_nb.expires_at > NOW()
     ),
-    pin_handles AS (
+    pin_handles AS MATERIALIZED (
       SELECT DISTINCT dsp.pin_id, LOWER(TRIM(BOTH FROM REPLACE(COALESCE(h.raw_username, ''), '@', ''))) AS username
       FROM distinct_surface_pins dsp
       JOIN universal_master_pins ump ON ump.pin_id = dsp.pin_id
@@ -108,7 +108,6 @@ function buildEligibleAutolinkCtesSql(db, { workspaceId = null, folderId = null,
       JOIN competitor_profiles cp ON cp.username = ph.username
       LEFT JOIN non_biz_handles nbh ON nbh.username = cp.username
       WHERE ph.username <> ''
-        AND ${validHandleSql}
         AND COALESCE(cp.profile_status, 'active') NOT IN ('removed_404', 'personal')
         AND cp.deleted_at IS NULL
         AND nbh.username IS NULL
@@ -123,7 +122,8 @@ function buildEligibleAutolinkCtesSql(db, { workspaceId = null, folderId = null,
       FROM matched_pin_creators mpc
       JOIN surface_folder_pins sfp ON sfp.pin_id = mpc.pin_id
       JOIN eligible_folders ef ON ef.folder_id = sfp.folder_id AND ef.workspace_id = sfp.workspace_id
-      WHERE ${notDismissedSql}
+      WHERE ${validHandleMpcSql}
+        AND ${notDismissedSql}
     )
   `;
 }
@@ -171,51 +171,74 @@ export async function linkEligibleCampaignCreatorsToFoldersSql(sql, {
   const rows = await runInTx(sql, async (tx) => {
     const pendingRows = await tx`
       ${buildEligibleAutolinkCtesSql(tx, { workspaceId, folderId, cleanKwIds })}
-      SELECT DISTINCT cl.workspace_id, cl.username
+      SELECT DISTINCT cl.folder_id, cl.workspace_id, cl.competitor_id, cl.username, cl.custom_label
       FROM candidate_links cl
       WHERE NOT EXISTS (
         SELECT 1 FROM folder_competitor_items fci_ex
         WHERE fci_ex.folder_id = cl.folder_id AND fci_ex.competitor_id = cl.competitor_id
       )
-      ORDER BY cl.workspace_id ASC, cl.username ASC;
+      ORDER BY cl.workspace_id ASC, cl.username ASC, cl.folder_id ASC;
     `;
     if (!Array.isArray(pendingRows) || pendingRows.length === 0) return [];
 
     const byWorkspace = new Map();
-    const lockedPairs = [];
-    const seenPairs = new Set();
+    const pendingCandidates = [];
+    const seenLinks = new Set();
     for (const r of pendingRows) {
       const wid = parseOptionalPositiveIntId(r?.workspace_id);
+      const fid = parseOptionalPositiveIntId(r?.folder_id);
+      const cid = parseOptionalPositiveIntId(r?.competitor_id);
       const uname = normalizePinterestUsername(r?.username);
       if (!wid || !uname) continue;
       if (!byWorkspace.has(wid)) byWorkspace.set(wid, new Set());
       byWorkspace.get(wid).add(uname);
-      const key = `${wid}:${uname}`;
-      if (!seenPairs.has(key)) {
-        seenPairs.add(key);
-        lockedPairs.push({ workspace_id: wid, username: uname });
+      if (!fid || !cid) continue;
+      const key = `${fid}:${cid}`;
+      if (!seenLinks.has(key)) {
+        seenLinks.add(key);
+        pendingCandidates.push({
+          folder_id: fid,
+          workspace_id: wid,
+          competitor_id: cid,
+          username: uname,
+          custom_label: typeof r?.custom_label === 'string' && r.custom_label.trim()
+            ? r.custom_label.trim()
+            : `SERP Auto • Folder ${fid}`
+        });
       }
     }
+    if (pendingCandidates.length === 0) return [];
     if (byWorkspace.size > 0) {
       await lockWorkspaceUsernamesMapTx(tx, byWorkspace);
     }
 
-    const lockedGuardSql = lockedPairs.length > 0
-      ? tx`AND EXISTS (
-          SELECT 1
-          FROM jsonb_to_recordset(${jsonbParam(tx, lockedPairs)}) AS lk(workspace_id int, username text)
-          WHERE lk.workspace_id = cl.workspace_id AND lk.username = cl.username
-        )`
-      : tx``;
+    const notDismissedSql = buildFolderNotDismissedCreatorSql(tx, {
+      workspaceIdExpr: 'p.workspace_id',
+      folderIdExpr: 'p.folder_id',
+      usernameExpr: 'cp.username',
+      alias: 'wdc'
+    });
 
     return await tx`
-      ${buildEligibleAutolinkCtesSql(tx, { workspaceId, folderId, cleanKwIds })}
+      WITH candidate_links AS (
+        SELECT p.folder_id, p.workspace_id, cp.id AS competitor_id, cp.username, p.custom_label
+        FROM jsonb_to_recordset(${jsonbParam(tx, pendingCandidates)}) AS p(
+          folder_id int, workspace_id int, competitor_id int, username text, custom_label text
+        )
+        JOIN competitor_profiles cp ON cp.id = p.competitor_id AND cp.username = p.username
+        JOIN keyword_folders kf ON kf.id = p.folder_id AND kf.workspace_id = p.workspace_id
+        LEFT JOIN workspace_settings ws ON ws.workspace_id = kf.workspace_id
+        WHERE COALESCE(cp.profile_status, 'active') NOT IN ('removed_404', 'personal')
+          AND cp.deleted_at IS NULL
+          AND COALESCE(kf.auto_track_serp_creators, ws.auto_track_serp_creators, TRUE) = TRUE
+          AND ${activeCreatorFolderFilterSql(tx, 'kf')}
+          AND ${notDismissedSql}
+      )
       INSERT INTO folder_competitor_items (
         folder_id, workspace_id, competitor_id, tracking_mode, custom_label, is_active, source, added_at
       )
       SELECT cl.folder_id, cl.workspace_id, cl.competitor_id, 'metrics_only', cl.custom_label, TRUE, 'serp_auto', NOW()
       FROM candidate_links cl
-      WHERE TRUE ${lockedGuardSql}
       ORDER BY cl.username ASC, cl.folder_id ASC
       ON CONFLICT (folder_id, competitor_id) DO NOTHING
       RETURNING folder_id, workspace_id, competitor_id;
@@ -322,15 +345,18 @@ export async function linkSpecificCreatorsToEligibleFoldersSql(sql, activeRows =
       distinct_surface_pins AS MATERIALIZED (
         SELECT DISTINCT sp.pin_id FROM surface_folder_pins sp
       ),
-      matched_pin_creators AS MATERIALIZED (
-        SELECT DISTINCT dsp.pin_id, inc.competitor_id, inc.username
+      pin_handles AS MATERIALIZED (
+        SELECT DISTINCT dsp.pin_id, LOWER(TRIM(BOTH FROM REPLACE(COALESCE(h.raw_username, ''), '@', ''))) AS username
         FROM distinct_surface_pins dsp
         JOIN universal_master_pins ump ON ump.pin_id = dsp.pin_id
         ${pinHandlesSql}
-        JOIN eligible_incoming inc
-          ON inc.username = LOWER(TRIM(BOTH FROM REPLACE(COALESCE(h.raw_username, ''), '@', '')))
         WHERE ${livePinSql}
           AND h.raw_username IS NOT NULL AND BTRIM(h.raw_username) <> ''
+      ),
+      matched_pin_creators AS MATERIALIZED (
+        SELECT DISTINCT ph.pin_id, inc.competitor_id, inc.username
+        FROM pin_handles ph
+        JOIN eligible_incoming inc ON inc.username = ph.username
       ),
       candidate_links AS (
         SELECT DISTINCT

@@ -65,10 +65,13 @@ export async function runDeadCreatorPurgeTests() {
   assert.ok(protectUpdate && /last_synced_at\s*=\s*NOW\(\)/i.test(protectUpdate.sql), 'Protected watchlisted creator must stamp last_synced_at = NOW() + dead_shell_reason');
   assert.equal(protectUpdate.values[0], 'inactive');
 
-  // 1b. Confirmed 404/410 on enrolled business creators is strictly non-destructive (Removed · 404 tombstone, 0 DELETEs)
+  // 1b. Confirmed 404/410 on enrolled business creators is strictly non-destructive (Removed · 404 Strike-3 tombstone, 0 DELETEs)
   const tombSql = createMockSql((q, vals) => {
+    if (/FOR NO KEY UPDATE/i.test(q)) {
+      return (vals.find((v) => Array.isArray(v)) || []).map((id) => ({ id, username: `c_${id}`, profile_status: 'active', dead_strike_count: 2, dead_strike_last_date: '2026-01-01', effective_strike_count: 3, is_new_utc_day: true }));
+    }
     if (/UPDATE competitor_profiles AS cp/i.test(q) && /profile_status\s*=\s*'removed_404'/i.test(q)) {
-      return (Array.isArray(vals[0]) ? vals[0] : []).map((id) => ({ id, username: `c_${id}`, removed_at: '2026-12-13T00:00:00.000Z' }));
+      return (vals.find((v) => Array.isArray(v)) || []).map((id) => ({ id, username: `c_${id}`, removed_at: '2026-12-13T00:00:00.000Z' }));
     }
     return [];
   });

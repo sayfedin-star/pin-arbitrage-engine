@@ -41,7 +41,7 @@ import {
 } from '../src/modules/keywords/folders-crud-helpers.mjs';
 import { formatFolderRow } from '../src/modules/keywords/folders-read-format.mjs';
 import { deleteCompetitor, enrollCreatorWorkspaceLink } from '../src/modules/creators/competitors-seeds-and-admin.mjs';
-import { markCompetitorRemoved404, pruneDeadZeroOneCreators } from '../src/modules/creators/competitors-seeds-repo.mjs';
+import { markCompetitorRemoved404, markExistingCreatorsPersonalChurn, pruneDeadZeroOneCreators } from '../src/modules/creators/competitors-seeds-repo.mjs';
 import { upsertCompetitorHistorySnapshotsBatchSql } from '../src/modules/creators/competitors-snapshot-upsert-sql.mjs';
 import { autoEnrollCreatorTrackedPinsBatch } from '../src/modules/creators/tracked-pins-repo.mjs';
 import { upsertCompetitorBoardPinsBatch } from '../src/modules/pins/batch-writer-joins.mjs';
@@ -52,7 +52,6 @@ import { creatorIsPersonalProfileHandleSql } from '../src/modules/workspaces/ent
 import { reapOrphanedCreatorsAfterUnlink } from '../src/modules/workspaces/creator-orphan-reaper.mjs';
 import { assertFullSweepOrUpgrade } from '../src/routes/creators-dispatch-helpers.mjs';
 import { flushCreatorProfilesChunk } from '../scripts/lib/creator-velocity-profile-flush.mjs';
-import { markExistingCreatorsPersonalChurn } from '../scripts/lib/creator-profile-metrics-links.mjs';
 import { healCreatorCeilings } from '../scripts/lib/creator-fleet-helpers.mjs';
 import {
   deleteInactivePromotedPinsBatch,
@@ -138,7 +137,7 @@ describe('206.2 [P1-1 & P1-2] Deadlock-Free Lock Alignment & Watchlist FOR KEY S
 
     // 3. All 6 multi-row child FK batch INSERTs align to username ASC
     const fkSql = createMockSql((q) => {
-      if (/SELECT DISTINCT cl\.workspace_id, cl\.username/i.test(q)) return [{ workspace_id: 2, username: 'alpha' }];
+      if (/SELECT DISTINCT cl\.folder_id, cl\.workspace_id/i.test(q)) return [{ folder_id: 10, workspace_id: 2, competitor_id: 50, username: 'alpha', custom_label: 'SERP Auto • Camp' }];
       if (/SELECT DISTINCT ef\.workspace_id/i.test(q)) return [{ workspace_id: 2 }];
       if (/FROM keyword_folder_items kfi[\s\S]*JOIN keyword_folders f/i.test(q)) {
         return [{ id: 10, workspace_id: 2, name: 'Camp', auto_track_serp_creators: true, serp_crawl_enabled: true, newborn_crawl_enabled: true, velocity_tracking_enabled: true }];

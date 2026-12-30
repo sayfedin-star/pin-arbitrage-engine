@@ -171,7 +171,7 @@ describe('200.2 — P1-3 (Orphan Reap Short-Circuit & Batched Reap) & P2-6 (Back
 
   it('P1-3 + P2-6: batches orphan reaping once across workspaces, guards manual_filter wctp, and marks folder_summary_stats dirty', async () => {
     const sql = createMockSql((q) => {
-      if (/SELECT DISTINCT cl\.workspace_id, cl\.username/i.test(q)) return [{ workspace_id: 1, username: 'backfill_alpha' }];
+      if (/SELECT DISTINCT cl\.folder_id, cl\.workspace_id/i.test(q)) return [{ folder_id: 5, workspace_id: 1, competitor_id: 501, username: 'backfill_alpha', custom_label: 'SERP Auto • F5' }];
       if (/INSERT INTO folder_competitor_items/i.test(q)) return [{ folder_id: 5, workspace_id: 1, competitor_id: 501 }];
       if (/DELETE FROM folder_competitor_items fci/i.test(q)) {
         return [

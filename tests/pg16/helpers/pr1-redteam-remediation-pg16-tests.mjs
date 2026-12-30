@@ -29,14 +29,13 @@ import {
 import { buildFolderFiveSurfaceCreatorHandlesSql } from '../../../src/modules/workspaces/campaign-creators-surface-sql.mjs';
 import { linkSpecificCreatorsToEligibleFoldersSql } from '../../../src/modules/keywords/campaign-creators-autolink-sql.mjs';
 import { deleteCompetitor, enrollCreatorWorkspaceLink } from '../../../src/modules/creators/competitors-seeds-and-admin.mjs';
-import { markCompetitorRemoved404 } from '../../../src/modules/creators/competitors-seeds-repo.mjs';
+import { markCompetitorRemoved404, markExistingCreatorsPersonalChurn } from '../../../src/modules/creators/competitors-seeds-repo.mjs';
 import { upsertCompetitorHistorySnapshotsBatchSql } from '../../../src/modules/creators/competitors-snapshot-upsert-sql.mjs';
 import { stampCreatorProfileAttemptedBatch } from '../../../src/modules/workspaces/creator-metrics-due-sql.mjs';
 import { upsertWatchlistItem } from '../../../src/modules/workspaces/watchlist-service.mjs';
 import { lockCreatorDismissalTx } from '../../../src/modules/workspaces/creator-dismissals-sql.mjs';
 import { reapOrphanedCreatorsAfterUnlink, sweepOrphanedCreatorsBatch } from '../../../src/modules/workspaces/creator-orphan-reaper.mjs';
 import { flushCreatorProfilesChunk } from '../../../scripts/lib/creator-velocity-profile-flush.mjs';
-import { markExistingCreatorsPersonalChurn } from '../../../scripts/lib/creator-profile-metrics-links.mjs';
 import { healCreatorCeilings } from '../../../scripts/lib/creator-fleet-helpers.mjs';
 import {
   deleteInactivePromotedPinsBatch, deleteDisplacedGuestUnresolvedBatch

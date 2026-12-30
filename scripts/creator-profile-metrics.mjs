@@ -14,7 +14,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isFatalPgSqlError } from '../src/db/retry.mjs';
 import { fetchUserResource, globalPinterestCircuitBreaker, randomJitterMs, sleep } from '../src/core/pinterest/index.mjs';
-import { markCompetitorRemoved404, pruneDeadZeroOneCreators } from '../src/modules/creators/competitors-crud.mjs';
+import { markCompetitorRemoved404, markExistingCreatorsPersonalChurn, pruneDeadZeroOneCreators } from '../src/modules/creators/competitors-crud.mjs';
 import { Semaphore, sliceItemsForShard } from '../src/utils.mjs';
 import { redactSecrets } from '../src/http/security-and-response.mjs';
 import { redactCreator } from '../src/lib/ci-redaction.mjs';
@@ -28,32 +28,26 @@ import { parseCliFlags, runFleetLifecycle, runSettledFatalSafe, writeGitHubOutpu
 import { resolveFleetLaneBudget } from '../src/lib/fleet-lane-budget.mjs';
 import { syncStage0OvernightHeartbeatOrCap } from '../src/modules/overnight/overnight-collision-guard.mjs';
 import {
-  CREATOR_METRICS_MANIFEST_CACHE_KIND,
-  CREATOR_METRICS_SOFT_WALL_CLOCK_MS,
-  buildCreatorMetricsManifestKey,
-  saveCreatorMetricsManifestSnapshot,
-  loadCreatorMetricsManifestSnapshot
+  CREATOR_METRICS_MANIFEST_CACHE_KIND, CREATOR_METRICS_SOFT_WALL_CLOCK_MS,
+  buildCreatorMetricsManifestKey, saveCreatorMetricsManifestSnapshot, loadCreatorMetricsManifestSnapshot
 } from './lib/creator-profile-metrics-manifest.mjs';
 import { finalizeSingleShardManifestSafe } from './lib/trends-cache-manifest-ssot.mjs';
+import { runCreatorMetricsFinalize } from './lib/creator-profile-metrics-links.mjs';
 import {
-  MAX_CREATOR_METRICS_SHARDS,
-  buildCreatorProfileMetricRecord,
-  computeCreatorMetricsShardCount,
-  collectDueCreatorMetricsUsernames,
-  loadCreatorMetricsTargetsByUsernames,
-  loadDueCreatorMetricsTargets,
-  loadCreatorHistoryBaselinesBatch,
-  markExistingCreatorsPersonalChurn,
-  upsertCreatorProfileMetricsBatch
+  MAX_CREATOR_METRICS_SHARDS, buildCreatorProfileMetricRecord, computeCreatorMetricsShardCount,
+  collectDueCreatorMetricsUsernames, loadCreatorMetricsTargetsByUsernames, loadDueCreatorMetricsTargets,
+  loadCreatorHistoryBaselinesBatch, upsertCreatorProfileMetricsBatch
 } from './lib/creator-profile-metrics-queries.mjs';
 
 const VALID_MODES = new Set(['due_only', 'workspace_sync', 'force_all']);
 
 function parseCliArgs(argv = process.argv.slice(2), env = process.env) {
-  const { flags } = parseCliFlags(argv, { booleanFlags: ['plan', 'force', 'force-refresh'] });
+  const { flags } = parseCliFlags(argv, { booleanFlags: ['plan', 'finalize', 'skip-autolink', 'force', 'force-refresh'] });
   const rawMode = String(flags.mode ?? env.CREATOR_METRICS_MODE ?? 'due_only').trim().toLowerCase();
   const mode = VALID_MODES.has(rawMode) ? rawMode : 'due_only';
   const plan = parseBoolFlag(flags.plan, false);
+  const finalize = parseBoolFlag(flags.finalize, false);
+  const skipAutoLink = parseBoolFlag(flags['skip-autolink'] ?? flags.skip_autolink ?? env.SKIP_AUTOLINK, false);
   const workspaceId = parseOptionalWorkspaceId(flags['workspace-id'] ?? flags.workspace_id ?? env.WORKSPACE_ID);
   const folderId = parseOptionalPositiveInt(flags['folder-id'] ?? flags.folder_id ?? env.FOLDER_ID, 'FOLDER_ID');
   const forceRefresh = parseBoolFlag(flags['force-refresh'] ?? flags.force ?? env.FORCE_REFRESH, false) || mode === 'force_all';
@@ -69,7 +63,7 @@ function parseCliArgs(argv = process.argv.slice(2), env = process.env) {
   const concurrency = clampInt(flags.concurrency ?? env.CONCURRENCY, 6, 1, 10);
 
   return {
-    plan, mode, workspaceId, folderId, forceRefresh,
+    plan, finalize, skipAutoLink, mode, workspaceId, folderId, forceRefresh,
     triggerSource, manifestKey, softWallClockMs, workerIndex, workerTotal, concurrency, env
   };
 }
@@ -229,13 +223,9 @@ async function runWorker(sql, cfg, { fetchUserResourceFn = fetchUserResource, ci
     }
 
     const batchTargets = targets.slice(offset, offset + BATCH_SIZE);
-    const batchPositive = [];
-    const batchDeadExisting = [];
-    const batchTombstone404 = [];
-    const batchPersonalIds = [];
-    const batchNonBiz = [];
-    const batchNeg = [];
-    const batchTransientIds = [];
+    const [batchPositive, batchDeadExisting, batchTombstone404, batchPersonalIds] = [[], [], [], []];
+    const [batchNonBiz, batchNeg, batchTransientIds] = [[], [], []];
+    const batchPersonalMeta = new Map();
     const recordNeg = (username, status, ttlSeconds) => batchNeg.push({ username, status, ttlSeconds });
 
     await runSettledFatalSafe(batchTargets.map((acc) => sem.run(async () => {
@@ -252,7 +242,7 @@ async function runWorker(sql, cfg, { fetchUserResourceFn = fetchUserResource, ci
           if (res?.notFound === true || rawStatus === 404 || rawStatus === 410) {
             const httpStatus = rawStatus === 410 ? 410 : 404;
             if (acc.id) {
-              batchTombstone404.push({ id: acc.id, username: acc.username, httpStatus });
+              batchTombstone404.push({ id: acc.id, username: acc.username, httpStatus, source: res?.source || 'unknown' });
             } else {
               deadNewSkipped += 1;
               batchNonBiz.push({ handle: acc.username, classification: 'not_found', is_personal_account: false, httpStatus });
@@ -273,10 +263,15 @@ async function runWorker(sql, cfg, { fetchUserResourceFn = fetchUserResource, ci
         const isExistingBiz = isExistingBusinessProfileRow(acc);
         const classified = classifyFetchedCreatorProfile(res, acc.username, { isExistingBusinessProfile: isExistingBiz });
         if (classified.classification === 'personal') {
-          if (acc.id) batchPersonalIds.push(acc.id);
-          else deadNewSkipped += 1;
-          batchNonBiz.push(classified);
-          recordNeg(acc.username, 'personal', CREATOR_PROFILE_NEG_DEAD_TTL_SECONDS);
+          if (acc.id) {
+            batchPersonalIds.push(acc.id);
+            if (isExistingBiz) batchPersonalMeta.set(acc.id, { username: acc.username, classified });
+            else { batchNonBiz.push(classified); recordNeg(acc.username, 'personal', CREATOR_PROFILE_NEG_DEAD_TTL_SECONDS); }
+          } else {
+            deadNewSkipped += 1;
+            batchNonBiz.push(classified);
+            recordNeg(acc.username, 'personal', CREATOR_PROFILE_NEG_DEAD_TTL_SECONDS);
+          }
           return;
         }
         if (classified.classification === 'dead_shell' || (!acc.id && !classified.eligible)) {
@@ -310,34 +305,39 @@ async function runWorker(sql, cfg, { fetchUserResourceFn = fetchUserResource, ci
         hardErrors += 1;
         if (acc.id) batchTransientIds.push(acc.id);
         else recordNeg(acc.username, 'transient_error', CREATOR_PROFILE_NEG_TRANSIENT_TTL_SECONDS);
-        console.warn(
-          `[CreatorProfileMetrics] Warning for ${redactCreator(acc.username, { id: acc.id })}:`,
-          redactSecrets(err?.message || String(err))
-        );
+        console.warn(`[CreatorProfileMetrics] Warning for ${redactCreator(acc.username, { id: acc.id })}:`, redactSecrets(err?.message || String(err)));
       } finally {
         if (!skipJitter && !signal?.aborted && !circuitOpenStopped && !isCircuitOpen()) await sleep(randomJitterMs(100, 220));
       }
     })));
 
     // Flush ALL positive records AND negative/personal/404/dead/transient cooldowns INSIDE every 75-row batch
-    if (batchPositive.length > 0) hydrated += await upsertCreatorProfileMetricsBatch(sql, batchPositive);
+    if (batchPositive.length > 0) hydrated += await upsertCreatorProfileMetricsBatch(sql, batchPositive, { forceRefresh: cfg.forceRefresh });
     if (batchPersonalIds.length > 0) {
       const churnStats = await markExistingCreatorsPersonalChurn(sql, batchPersonalIds);
-      personalChurned += churnStats.churned_count;
-      personalUnlinked += churnStats.unlinked_count;
+      personalChurned += Number(churnStats?.churned_count || 0);
+      personalUnlinked += Number(churnStats?.unlinked_count || 0);
+      strikeRecorded += Number(churnStats?.strike_recorded_count || 0);
+      for (const cid of (churnStats?.churned_ids || [])) {
+        const meta = batchPersonalMeta.get(cid);
+        if (meta) { batchNonBiz.push(meta.classified); recordNeg(meta.username, 'personal', CREATOR_PROFILE_NEG_DEAD_TTL_SECONDS); }
+      }
     }
     if (batchTombstone404.length > 0) {
       const tombStats = await markCompetitorRemoved404(sql, { entries: batchTombstone404 });
       tombstoned404 += Number(tombStats?.tombstoned_count || 0);
+      strikeRecorded += Number(tombStats?.strike_recorded_count || 0);
+      const [tombSet, sameDaySet] = [new Set(tombStats?.tombstoned_ids || []), new Set(tombStats?.same_day_skipped_ids || [])];
+      for (const e of batchTombstone404) {
+        console.log(`[CreatorProfileMetrics] 404/410 Creator #${e.id} httpStatus=${e.httpStatus} source=${e.source} outcome=${tombSet.has(e.id) ? 'removed_404' : (sameDaySet.has(e.id) ? 'same_day_skipped' : 'strike_recorded')}`);
+      }
     }
     if (batchDeadExisting.length > 0) {
       const pruneStats = await pruneDeadEntriesWatchlistSafe(sql, batchDeadExisting);
       deadPruned += pruneStats.deletedCount;
       watchlistProtected += pruneStats.protectedCount;
       strikeRecorded += pruneStats.strikeRecordedCount;
-      for (const pruned of pruneStats.deletedHandles) {
-        recordNeg(pruned.username, pruned.status || 'inactive', CREATOR_PROFILE_NEG_DEAD_TTL_SECONDS);
-      }
+      for (const pruned of pruneStats.deletedHandles) recordNeg(pruned.username, pruned.status || 'inactive', CREATOR_PROFILE_NEG_DEAD_TTL_SECONDS);
     }
     if (batchTransientIds.length > 0) attemptedStamped += await stampCreatorProfileAttemptedBatch(sql, batchTransientIds);
     if (batchNonBiz.length > 0) nonBizCached += await upsertCreatorNonBusinessCacheBatch(sql, batchNonBiz);
@@ -345,27 +345,28 @@ async function runWorker(sql, cfg, { fetchUserResourceFn = fetchUserResource, ci
     batchesFlushed += 1;
   }
 
+  let autoLinked = 0;
+  if (!cfg.skipAutoLink && !cfg.manifestKey && hydrated > 0 && !signal?.aborted) {
+    autoLinked = Number((await runCreatorMetricsFinalize(sql, cfg))?.linked || 0);
+  }
   console.log(
     `[CreatorProfileMetrics] Done shard ${cfg.workerIndex + 1}/${cfg.workerTotal}: ` +
-    `hydrated=${hydrated}, ceilingGuarded=${ceilingGuardHits}, tombstoned404=${tombstoned404}, deadPruned=${deadPruned}, ` +
-    `watchlistProtected=${watchlistProtected}, personalChurned=${personalChurned}, personalUnlinked=${personalUnlinked}, deadNewSkipped=${deadNewSkipped}, ` +
+    `hydrated=${hydrated}, autoLinked=${autoLinked}, ceilingGuarded=${ceilingGuardHits}, tombstoned404=${tombstoned404}, deadPruned=${deadPruned}, ` +
+    `strikeRecorded=${strikeRecorded}, watchlistProtected=${watchlistProtected}, personalChurned=${personalChurned}, personalUnlinked=${personalUnlinked}, deadNewSkipped=${deadNewSkipped}, ` +
     `nonBizCached=${nonBizCached}, negCached=${negCached}, attemptedStamped=${attemptedStamped}, circuitDeferred=${circuitBreakerDeferred}, errors=${errors}, batches=${batchesFlushed}` +
     `${softWallClockHit ? ' [soft-wall-clock]' : ''}${circuitOpenStopped ? ' [circuit-breaker-open]' : ''}`
   );
   const hasHardFailure = circuitOpenStopped ? (hardErrors > 0) : (errors > 0);
   const hasProgress = hydrated > 0 || tombstoned404 > 0 || deadPruned > 0 || watchlistProtected > 0 || strikeRecorded > 0 || personalChurned > 0 || deadNewSkipped > 0 || nonBizCached > 0;
   if (hasHardFailure && !hasProgress && !signal?.aborted) {
-    throw new Error(
-      `Creator profile metrics shard ${cfg.workerIndex + 1}/${cfg.workerTotal} failed 100% of targets ` +
-      `(0 hydrated, errors=${errors}, targets=${targets.length})`
-    );
+    throw new Error(`Creator profile metrics shard ${cfg.workerIndex + 1}/${cfg.workerTotal} failed 100% of targets (0 hydrated, errors=${errors}, targets=${targets.length})`);
   }
   await finalizeSingleShardManifestSafe(sql, {
     cacheKind: CREATOR_METRICS_MANIFEST_CACHE_KIND,
     key: cfg.manifestKey, workerTotal: cfg.workerTotal, usedManifest, signal, logTag: 'CreatorProfileMetrics'
   });
   return {
-    hydrated, batchesFlushed, softWallClockHit, circuitBreakerOpen: circuitOpenStopped, circuitBreakerDeferred,
+    hydrated, autoLinked, batchesFlushed, softWallClockHit, circuitBreakerOpen: circuitOpenStopped, circuitBreakerDeferred,
     negCached, nonBizCached, personalChurned, tombstoned404, deadPruned, watchlistProtected, strikeRecorded, deadNewSkipped, errors
   };
 }
@@ -373,7 +374,8 @@ async function runWorker(sql, cfg, { fetchUserResourceFn = fetchUserResource, ci
 export {
   parseCliArgs as parseCliArgsForTest,
   runPlan as runPlanForTest,
-  runWorker as runWorkerForTest
+  runWorker as runWorkerForTest,
+  runCreatorMetricsFinalize as runFinalizeForTest
 };
 
 const isDirectRun = Boolean(
@@ -389,18 +391,19 @@ if (isDirectRun) {
     'creator-profile-metrics',
     async ({ sql, signal }) => {
       if (cliCfg.plan) await runPlan(sql, cliCfg);
+      else if (cliCfg.finalize) await runCreatorMetricsFinalize(sql, cliCfg);
       else await runWorker(sql, cliCfg, { signal });
     },
     {
       sqlOptions: {
-        ...(cliCfg.plan ? { applicationName: 'creator-profile-metrics-plan' } : {}),
+        ...(cliCfg.plan ? { applicationName: 'creator-profile-metrics-plan' } : (cliCfg.finalize ? { applicationName: 'creator-profile-metrics-finalize' } : {})),
         max: clampInt(process.env.PG_POOL_MAX, 1, 1, 4),
         connection: { statement_timeout: 120000 }
       },
       worker: { workerIndex: cliCfg.workerIndex, workerTotal: cliCfg.workerTotal, defaultTotal: 1 },
-      overnightHeartbeat: { triggerSource: cliCfg.triggerSource, workspaceScope: cliCfg.workspaceId ?? 'all', immediate: !cliCfg.plan },
+      overnightHeartbeat: { triggerSource: cliCfg.triggerSource, workspaceScope: cliCfg.workspaceId ?? 'all', immediate: !cliCfg.plan && !cliCfg.finalize },
       leaseReadyTimeoutMs: 4000,
-      skipStartupJitter: cliCfg.plan
+      skipStartupJitter: cliCfg.plan || cliCfg.finalize
     }
   ).catch((err) => {
     console.error('[CreatorProfileMetrics] Fatal:', redactSecrets(err?.message || String(err)));

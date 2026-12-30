@@ -146,8 +146,7 @@ export async function runLayer1Pidgets403IsolationTests() {
     if (u.includes('widgets.pinterest.com')) return new Response('Too Many Requests', { status: 429 });
     return new Response('Forbidden', { status: 403 });
   }, async () => {
-    const [initW, initWww, initApi] = [
-      globalPinterestAimdController.getLimit('widgets'),
+    const [initWww, initApi] = [
       globalPinterestAimdController.getLimit('www'),
       globalPinterestAimdController.getLimit('api')
     ];
@@ -170,7 +169,8 @@ export async function runLayer1Pidgets403IsolationTests() {
     assert.equal(globalPidgetsCircuitBreaker.getState().state, 'OPEN', 'widgets 429 must trip pidgets breaker');
     assert.equal(globalPinterestCircuitBreaker.getState().state, 'OPEN', 'www 403 must trip www breaker');
     assert.equal(globalPinterestApiCircuitBreaker.getState().state, 'OPEN', 'api 403 must trip api breaker');
-    assert.ok(globalPinterestAimdController.getLimit('widgets') < initW);
+    const wSnap = globalPinterestAimdController.getSnapshot()['widgets.pinterest.com'];
+    assert.deepEqual([wSnap.limit, wSnap.pacingDegraded, wSnap.totalThrottles >= 1], [1, true, true]);
     assert.ok(globalPinterestAimdController.getLimit('www') < initWww);
     assert.ok(globalPinterestAimdController.getLimit('api') < initApi);
   });

@@ -224,6 +224,8 @@ async function run({ sql: dbSql, signal = null, env = process.env, runModeACreat
   const phase1aPersonalChurned = Number(phase1aRes?.personalChurnedCount || 0);
   const phase1aPersonalIdsSize = countCollection(phase1aRes?.personalIds);
   const phase1aDeadIdsSize = countCollection(phase1aRes?.deadIds);
+  const phase1aPruned = Number(phase1aRes?.prunedCount || 0);
+  const phase1aStrikeRecorded = Number(phase1aRes?.strikeRecordedCount || 0);
   const phase1bAttempted = Number(phase1bRes?.attemptedCount ?? phase1bRes?.eligibleCount ?? 0);
   const phase1bSwept = Number(phase1bRes?.sweptCount || 0);
   const phase1bErrors = Array.isArray(phase1bRes?.errors) ? phase1bRes.errors : [];
@@ -238,7 +240,9 @@ async function run({ sql: dbSql, signal = null, env = process.env, runModeACreat
     phase1aTombstonedIdsSize === 0 &&
     phase1aPersonalChurned === 0 &&
     phase1aPersonalIdsSize === 0 &&
-    phase1aDeadIdsSize === 0
+    phase1aDeadIdsSize === 0 &&
+    phase1aPruned === 0 &&
+    phase1aStrikeRecorded === 0
   ) {
     failureReasons.push(`Phase 1A failed 100% of creator pulses (0 flushed, httpErrors=${phase1aHttpErrors})`);
   }

@@ -18,6 +18,7 @@ import {
   readLatestPreviousOvernightDigest
 } from '../../src/modules/overnight/overnight-state-store.mjs';
 import { collectPhase1AAuthTelemetry } from './overnight-digest-phase1a-sql.mjs';
+import { countDueVelocityPins } from './keyword-fleet-resume.mjs';
 
 export { collectPhase1AAuthTelemetry };
 
@@ -31,13 +32,30 @@ function normalizeStageResult(raw) {
 }
 
 function toNonNegInt(val) {
+  if (typeof val === 'boolean') return 0;
   const n = Number(val);
   return Number.isFinite(n) && n > 0 ? Math.trunc(n) : 0;
 }
 
 function toSafeBigIntNumber(val) {
+  if (typeof val === 'boolean') return 0;
   const n = Number(val);
   return Number.isFinite(n) && n >= 0 ? Math.trunc(n) : 0;
+}
+
+function extractResumePayloadRemainingDue(resumePayload, workspaceId) {
+  if (!resumePayload) return 0;
+  const byScope = (resumePayload.last_remaining_by_scope && typeof resumePayload.last_remaining_by_scope === 'object')
+    ? resumePayload.last_remaining_by_scope : {};
+  if (workspaceId !== null) {
+    const prefix = `w${workspaceId}:`;
+    const scopedVals = Object.entries(byScope).filter(([k]) => k.startsWith(prefix)).map(([, v]) => toNonNegInt(v));
+    const fallbackTop = String(resumePayload.scope_key || '').startsWith(prefix)
+      ? Math.max(toNonNegInt(resumePayload.remaining_due), toNonNegInt(resumePayload.last_remaining_due)) : 0;
+    return Math.max(fallbackTop, ...scopedVals, 0);
+  }
+  const allScopeVals = Object.values(byScope).map((v) => toNonNegInt(v));
+  return Math.max(toNonNegInt(resumePayload.remaining_due), toNonNegInt(resumePayload.last_remaining_due), ...allScopeVals, 0);
 }
 
 function parseExplicitNonNegIntOrNull(val) {
@@ -66,6 +84,8 @@ export async function collectPhase1BTelemetry(sql, { utcDate, workspaceId, env, 
     { result: normalizeStageResult(env?.STAGE1P3_RESULT), needsResume: parseExplicitBoolOrNull(env?.STAGE1P3_NEEDS_RESUME), remDue: parseExplicitNonNegIntOrNull(env?.STAGE1P3_REMAINING_DUE) }
   ];
   const executedPasses = stagePasses.filter((p) => p.result === 'success' || p.result === 'failure');
+  const preflightFailed = normalizeStageResult(env?.STAGE0_RESULT) === 'failure';
+  const stage1Ran = !preflightFailed && stagePasses[0].result !== 'skipped' && executedPasses.length > 0;
   const terminalPass = executedPasses.length > 0 ? executedPasses[executedPasses.length - 1] : null;
   const terminalNeedsResumeExplicit = terminalPass ? terminalPass.needsResume : null;
   const terminalNeedsResume = terminalNeedsResumeExplicit === true;
@@ -97,31 +117,43 @@ export async function collectPhase1BTelemetry(sql, { utcDate, workspaceId, env, 
   }
   try {
     const resumeKey = `daily_pulse_resume_count:${utcDate}`;
+    const expectedScopeKey = workspaceId !== null ? `w${workspaceId}:global` : 'wall:global';
     const keySuffixPattern = `%:${utcDate}`;
     const keyInfixPattern = `%:${utcDate}:%`;
     const rows = await sql`
-      SELECT cache_kind, filter_key, payload, updated_at
-      FROM public.trends_cache
-      WHERE country = 'GL'
-        AND (
-          (
-            cache_kind = 'daily_pulse_manifest'
-            AND (
-              NULLIF(BTRIM(COALESCE(payload->>'target_utc_date', '')), '') = ${utcDate}
-              OR (
-                NULLIF(BTRIM(COALESCE(payload->>'target_utc_date', '')), '') IS NULL
-                AND (
-                  filter_key LIKE ${keySuffixPattern}
-                  OR filter_key LIKE ${keyInfixPattern}
-                  OR (updated_at AT TIME ZONE 'UTC')::date = ${utcDate}::date
-                )
-              )
+      (
+        SELECT cache_kind, filter_key, payload, updated_at
+        FROM public.trends_cache
+        WHERE country = 'GL' AND expires_at > NOW()
+          AND cache_kind = 'daily_pulse_manifest'
+          AND (NULLIF(BTRIM(COALESCE(payload->>'trigger_source', '')), '') IS NULL
+               OR LOWER(BTRIM(COALESCE(payload->>'trigger_source', ''))) = 'overnight')
+          AND (NULLIF(BTRIM(COALESCE(payload->>'scope_key', '')), '') IS NULL
+               OR BTRIM(COALESCE(payload->>'scope_key', '')) = ${expectedScopeKey})
+          AND (
+            CASE WHEN ${workspaceId}::int IS NULL
+              THEN NULLIF(BTRIM(COALESCE(payload->>'workspace_id', '')), '') IS NULL
+              ELSE BTRIM(COALESCE(payload->>'workspace_id', '')) = (${workspaceId}::int)::text
+            END
+          )
+          AND (
+            NULLIF(BTRIM(COALESCE(payload->>'target_utc_date', '')), '') = ${utcDate}
+            OR (
+              NULLIF(BTRIM(COALESCE(payload->>'target_utc_date', '')), '') IS NULL
+              AND (filter_key LIKE ${keySuffixPattern} OR filter_key LIKE ${keyInfixPattern}
+                   OR (updated_at AT TIME ZONE 'UTC')::date = ${utcDate}::date)
             )
           )
-          OR (cache_kind = 'daily_pulse_resume_count' AND filter_key = ${resumeKey})
-        )
-      ORDER BY updated_at DESC
-      LIMIT 25;
+        ORDER BY updated_at DESC LIMIT 25
+      )
+      UNION ALL
+      (
+        SELECT cache_kind, filter_key, payload, updated_at
+        FROM public.trends_cache
+        WHERE country = 'GL' AND expires_at > NOW()
+          AND cache_kind = 'daily_pulse_resume_count' AND filter_key = ${resumeKey}
+        LIMIT 1
+      );
     `;
     const manifests = [];
     let resumePayload = null;
@@ -131,8 +163,15 @@ export async function collectPhase1BTelemetry(sql, { utcDate, workspaceId, env, 
       if (row.cache_kind === 'daily_pulse_manifest') {
         const pTargetDate = String(payload.target_utc_date || '').trim();
         if (/^\d{4}-\d{2}-\d{2}$/.test(pTargetDate) && pTargetDate !== utcDate) continue;
-        const pWid = payload.workspace_id !== null && payload.workspace_id !== undefined ? Number(payload.workspace_id) : null;
-        if (workspaceId !== null && pWid !== null && pWid !== workspaceId) continue;
+        const pTrigger = payload.trigger_source !== undefined && payload.trigger_source !== null
+          ? String(payload.trigger_source).trim().toLowerCase() : '';
+        if (pTrigger && pTrigger !== 'overnight') continue;
+        const pScope = payload.scope_key !== undefined && payload.scope_key !== null
+          ? String(payload.scope_key).trim() : '';
+        if (pScope && pScope !== expectedScopeKey) continue;
+        const rawWid = payload.workspace_id !== null && payload.workspace_id !== undefined ? String(payload.workspace_id).trim() : '';
+        const pWid = rawWid !== '' ? Number(rawWid) : null;
+        if (pWid !== workspaceId) continue;
         manifests.push(payload);
       } else if (row.cache_kind === 'daily_pulse_resume_count' && !resumePayload) {
         resumePayload = payload;
@@ -150,19 +189,16 @@ export async function collectPhase1BTelemetry(sql, { utcDate, workspaceId, env, 
     }
     if (terminalEnvRemainingDue !== null) {
       base.remaining_due = terminalEnvRemainingDue;
-    } else if (resumePayload) {
-      const byScope = (resumePayload.last_remaining_by_scope && typeof resumePayload.last_remaining_by_scope === 'object')
-        ? resumePayload.last_remaining_by_scope : {};
-      if (workspaceId !== null) {
-        const prefix = `w${workspaceId}:`;
-        const scopedVals = Object.entries(byScope).filter(([k]) => k.startsWith(prefix)).map(([, v]) => toNonNegInt(v));
-        const fallbackTop = String(resumePayload.scope_key || '').startsWith(prefix)
-          ? Math.max(toNonNegInt(resumePayload.remaining_due), toNonNegInt(resumePayload.last_remaining_due)) : 0;
-        base.remaining_due = Math.max(fallbackTop, ...scopedVals, 0);
-      } else {
-        const allScopeVals = Object.values(byScope).map((v) => toNonNegInt(v));
-        base.remaining_due = Math.max(toNonNegInt(resumePayload.remaining_due), toNonNegInt(resumePayload.last_remaining_due), ...allScopeVals, 0);
+    } else if (stage1Ran) {
+      try {
+        base.remaining_due = toNonNegInt(await countDueVelocityPins(sql, { todayUtcIso: utcDate, workspaceId }));
+      } catch (liveErr) {
+        if (isFatalPgSqlError(liveErr)) throw liveErr;
+        warnings.push(`phase1b_live_remaining_due: ${redactSecrets(liveErr?.message || String(liveErr)).slice(0, 180)}`);
+        if (resumePayload) base.remaining_due = extractResumePayloadRemainingDue(resumePayload, workspaceId);
       }
+    } else if (resumePayload) {
+      base.remaining_due = extractResumePayloadRemainingDue(resumePayload, workspaceId);
     }
     const terminalManifestHasOwnDeferrals = manifests.length >= expectedPassCount && base.latest_transient_deferred > 0;
     const effectiveLatestDeferred = (terminalResumePassConfirmedZero && !terminalManifestHasOwnDeferrals)
@@ -253,29 +289,30 @@ export async function collectWakeShieldState(sql, { utcDate, triggerOrigin = 'ma
       LIMIT 1;
     `;
     const payload = parseJsonObject(rows?.[0]?.payload, { fallback: null });
-    if (!payload || payload.armed !== true) return base;
+    const armed = payload?.armed === true;
     const normDate = (v) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, 10) : null);
-    const lastFiredUtcDate = normDate(payload.last_fired_utc_date);
-    const lastFiredAt = typeof payload.last_fired_at === 'string' && payload.last_fired_at.trim() ? payload.last_fired_at.trim() : null;
-    let consecutiveMisses = toNonNegInt(payload.consecutive_misses);
-    let lastMissUtcDate = normDate(payload.last_miss_utc_date);
+    const lastFiredUtcDate = normDate(payload?.last_fired_utc_date);
+    const lastFiredAt = typeof payload?.last_fired_at === 'string' && payload.last_fired_at.trim() ? payload.last_fired_at.trim() : null;
+    let consecutiveMisses = toNonNegInt(payload?.consecutive_misses);
+    let lastMissUtcDate = normDate(payload?.last_miss_utc_date);
     const cleanOrigin = String(triggerOrigin || '').trim().toLowerCase();
     const cleanUtcDate = /^\d{4}-\d{2}-\d{2}$/.test(String(utcDate || '').trim()) ? String(utcDate).trim() : nowIso.slice(0, 10);
-    if (cleanOrigin === 'github_schedule' && lastMissUtcDate !== cleanUtcDate) {
+    if (cleanOrigin === 'github_schedule' && lastMissUtcDate !== cleanUtcDate && lastFiredUtcDate !== cleanUtcDate) {
       consecutiveMisses += 1;
       lastMissUtcDate = cleanUtcDate;
       const nextPayload = {
-        armed: true, last_fired_utc_date: lastFiredUtcDate, last_fired_at: lastFiredAt,
+        armed, last_fired_utc_date: lastFiredUtcDate, last_fired_at: lastFiredAt,
         consecutive_misses: consecutiveMisses, last_miss_utc_date: lastMissUtcDate
       };
       const expiresAtIso = new Date(effNowMs + WAKE_SHIELD_STATE_TTL_MS).toISOString();
       await sql`
-        UPDATE public.trends_cache
-        SET payload = ${jsonbParam(sql, nextPayload)}, expires_at = ${expiresAtIso}::timestamptz, updated_at = ${nowIso}::timestamptz
-        WHERE cache_kind = ${OVERNIGHT_STATE_CACHE_KIND} AND country = 'US' AND filter_key = ${WAKE_SHIELD_STATE_KEY};
+        INSERT INTO public.trends_cache (cache_kind, country, filter_key, payload, expires_at, updated_at)
+        VALUES (${OVERNIGHT_STATE_CACHE_KIND}, 'US', ${WAKE_SHIELD_STATE_KEY}, ${jsonbParam(sql, nextPayload)}, ${expiresAtIso}::timestamptz, ${nowIso}::timestamptz)
+        ON CONFLICT (cache_kind, country, filter_key) DO UPDATE SET
+          payload = EXCLUDED.payload, expires_at = EXCLUDED.expires_at, updated_at = EXCLUDED.updated_at;
       `;
     }
-    return { armed: true, last_fired_utc_date: lastFiredUtcDate, last_fired_at: lastFiredAt, consecutive_misses: consecutiveMisses, last_miss_utc_date: lastMissUtcDate };
+    return { armed, last_fired_utc_date: lastFiredUtcDate, last_fired_at: lastFiredAt, consecutive_misses: consecutiveMisses, last_miss_utc_date: lastMissUtcDate };
   } catch (err) {
     if (isFatalPgSqlError(err)) throw err;
     warnings.push(`wake_shield_state: ${redactSecrets(err?.message || String(err)).slice(0, 180)}`);

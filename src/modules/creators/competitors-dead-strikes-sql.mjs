@@ -143,8 +143,8 @@ export async function executeDeadCreatorStrikesOrPurgeTx(sql, {
           UPDATE competitor_profiles AS cp
           SET dead_strike_count = CASE
                 WHEN cp.dead_strike_last_date IS NULL OR cp.dead_strike_last_date < (NOW() AT TIME ZONE 'UTC')::date
-                  THEN LEAST(3, COALESCE(cp.dead_strike_count, 0) + 1)::smallint
-                ELSE COALESCE(cp.dead_strike_count, 0)::smallint
+                  THEN LEAST(2, COALESCE(cp.dead_strike_count, 0) + 1)::smallint
+                ELSE LEAST(2, COALESCE(cp.dead_strike_count, 0))::smallint
               END,
               dead_strike_last_date = GREATEST(cp.dead_strike_last_date, (NOW() AT TIME ZONE 'UTC')::date),
               last_synced_at = NOW(),
