@@ -68,7 +68,8 @@ function parseWranglerRuntimeFields(tomlText) {
   for (let i = 0; i < lines.length; i++) {
     const clean = stripTomlComment(lines[i]).trim();
     if (!clean) continue;
-    if (/^\[[^\]]+\]$/.test(clean)) { section = clean.slice(1, -1).trim(); continue; }
+    if (clean.startsWith('[[') && clean.endsWith(']]') && !clean.includes('=')) { section = clean; continue; }
+    if (clean.startsWith('[') && clean.endsWith(']') && !clean.includes('=')) { section = clean.slice(1, -1).trim(); continue; }
     const eqIdx = clean.indexOf('=');
     if (eqIdx === -1) continue;
     const key = clean.slice(0, eqIdx).trim();

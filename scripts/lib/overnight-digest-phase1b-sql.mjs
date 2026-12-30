@@ -20,7 +20,7 @@ const normalizeStageResult = (raw) => { const c = String(raw ?? '').trim().toLow
 const toNonNegInt = (v) => (typeof v === 'boolean' ? 0 : (Number.isFinite(Number(v)) && Number(v) > 0 ? Math.trunc(Number(v)) : 0));
 const toSafeBigIntNumber = (v) => (typeof v === 'boolean' ? 0 : (Number.isFinite(Number(v)) && Number(v) >= 0 ? Math.trunc(Number(v)) : 0));
 const parseExplicitBoolOrNull = (v) => (typeof v === 'boolean' ? v : (String(v ?? '').trim().toLowerCase() === 'true' ? true : (String(v ?? '').trim().toLowerCase() === 'false' ? false : null)));
-const hasCanonicalManifestMetadata = (p) => (p.version !== undefined || p.mode !== undefined || p.target_utc_date !== undefined || p.trigger_source !== undefined || p.scope_key !== undefined || p.workspace_id !== undefined || p.phase1b_pin_count !== undefined);
+const hasCanonicalManifestMetadata = (p) => (p.version !== undefined || p.mode !== undefined || p.target_utc_date !== undefined || p.trigger_source !== undefined || p.scope_key !== undefined || p.workspace_id !== undefined || p.phase1b_pin_count !== undefined || p.github_run_id !== undefined);
 
 function parseExplicitNonNegIntOrNull(val) {
   if (val === undefined || val === null || typeof val === 'boolean') return null;
@@ -86,12 +86,15 @@ export async function collectPhase1BTelemetry(sql, { utcDate, workspaceId, githu
     const resumeKey = `daily_pulse_resume_count:${utcDate}`;
     const expectedScopeKey = workspaceId !== null ? `w${workspaceId}:global` : 'wall:global';
     const [keySuffixPattern, keyInfixPattern] = [`%:${utcDate}`, `%:${utcDate}:%`];
-    const runFenceSql = cleanRunStartedIso !== null
-      ? sql`AND (CASE WHEN NULLIF(BTRIM(COALESCE(payload->>'github_run_id', '')), '') IS NOT NULL
-          THEN (${cleanRunId}::text = '' OR BTRIM(payload->>'github_run_id') = ${cleanRunId}::text)
-          ELSE (COALESCE(CASE WHEN COALESCE(payload->>'created_at', '') ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T' THEN (payload->>'created_at')::timestamptz ELSE NULL END, updated_at) >= (${cleanRunStartedIso}::timestamptz - INTERVAL '60 seconds'))
+    const tsFenceSql = cleanRunStartedIso !== null
+      ? sql`(COALESCE(CASE WHEN COALESCE(payload->>'created_at', '') ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T' THEN (payload->>'created_at')::timestamptz ELSE NULL END, updated_at) >= (${cleanRunStartedIso}::timestamptz - INTERVAL '60 seconds'))`
+      : sql`TRUE`;
+    const runFenceSql = (cleanRunStartedIso !== null || cleanRunId !== '')
+      ? sql`AND (CASE WHEN ${cleanRunId}::text <> '' AND NULLIF(BTRIM(COALESCE(payload->>'github_run_id', '')), '') IS NOT NULL
+          THEN BTRIM(payload->>'github_run_id') = ${cleanRunId}::text
+          ELSE ${tsFenceSql}
         END)`
-      : (cleanRunId ? sql`AND (NULLIF(BTRIM(COALESCE(payload->>'github_run_id', '')), '') IS NULL OR BTRIM(payload->>'github_run_id') = ${cleanRunId}::text)` : sql``);
+      : sql``;
 
     const rows = await sql`
       (
@@ -126,8 +129,8 @@ export async function collectPhase1BTelemetry(sql, { utcDate, workspaceId, githu
         const rawWid = payload.workspace_id !== null && payload.workspace_id !== undefined ? String(payload.workspace_id).trim() : '';
         if ((rawWid !== '' ? Number(rawWid) : null) !== workspaceId) continue;
         const pRunId = payload.github_run_id !== null && payload.github_run_id !== undefined ? String(payload.github_run_id).trim() : '';
-        if (pRunId) {
-          if (cleanRunId && pRunId !== cleanRunId) continue;
+        if (pRunId && cleanRunId) {
+          if (pRunId !== cleanRunId) continue;
         } else if (runCutoffMs !== null) {
           const payloadTsMs = firstFiniteTimestampMs(payload.created_at, payload.transient_deferred_at, payload.soft_wall_clock_at);
           const effectiveTsMs = Number.isFinite(payloadTsMs) ? payloadTsMs : (hasCanonicalManifestMetadata(payload) ? toTimestampMs(row?.updated_at) : Number.NaN);

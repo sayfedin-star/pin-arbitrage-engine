@@ -30,9 +30,10 @@ import {
 } from '../scripts/verify-live-readonly.mjs';
 import { inspectStaticImportClosure } from '../scripts/check-module-dag.mjs';
 import { verifyWakeShieldRuntimeHygiene } from '../scripts/lib/workflow-hygiene-wake-shield.mjs';
+import { verifyWorkflowVaultAndDualModeHygiene } from '../scripts/lib/workflow-hygiene-check.mjs';
 import { checkCiWorkflow } from '../scripts/lib/workflow-hygiene-ci.mjs';
 import { checkStageFailClosedGatesAndFanoutSplit } from '../scripts/lib/workflow-hygiene-gates.mjs';
-import { splitWorkflowJobs } from '../scripts/lib/workflow-hygiene-rules.mjs';
+import { EXPECTED_WORKFLOWS, splitWorkflowJobs } from '../scripts/lib/workflow-hygiene-rules.mjs';
 import { loadWorkflowText, withTempSyntheticRepo } from './helpers/mock-harness.mjs';
 
 async function captureConsole(fn) {
@@ -311,7 +312,9 @@ describe('270.3 verifyWakeShieldRuntimeHygiene — Wrangler Compatibility & Cron
       ['invalid calendar date', validToml.replace('2026-12-22', '2026-02-30'), /compatibility_date must be >= "2026-12-22"/],
       ['missing fetch_redirect_error flag', validToml.replace('"fetch_redirect_error",', '"nodejs_compat",'), /compatibility_flags must include "fetch_redirect_error".*scheduled-cron\.mjs/],
       ['missing compatibility_flags key', validToml.replace(/compatibility_flags = \[[\s\S]*?\]\n/, ''), /compatibility_flags must include "fetch_redirect_error"/],
-      ['wrong cron schedule', validToml.replace('17 1 * * *', '17 3 * * *'), /\[triggers\] crons must include "17 1 \* \* \*"/]
+      ['wrong cron schedule', validToml.replace('17 1 * * *', '17 3 * * *'), /\[triggers\] crons must include "17 1 \* \* \*"/],
+      ['[[routes]] before top-level compat keys (P0-1)', 'name = "pae-wake-shield"\n[[routes]]\ncompatibility_date = "2026-12-22"\ncompatibility_flags = ["fetch_redirect_error"]\n[triggers]\ncrons = ["17 1 * * *"]\n', /compatibility_date must be >= "2026-12-22"[\s\S]*compatibility_flags must include "fetch_redirect_error"/],
+      ['[[durable_objects.bindings]] splitting [triggers] crons (P0-1)', 'name = "pae-wake-shield"\ncompatibility_date = "2026-12-22"\ncompatibility_flags = ["fetch_redirect_error"]\n[triggers]\n[[durable_objects.bindings]]\ncrons = ["17 1 * * *"]\n', /\[triggers\] crons must include "17 1 \* \* \*"/]
     ];
     for (const [label, toml, pattern] of cases) {
       const sink = [];
@@ -320,6 +323,11 @@ describe('270.3 verifyWakeShieldRuntimeHygiene — Wrangler Compatibility & Cron
       assert.match(res.errors.join('\n'), pattern, `Expected pattern ${pattern} for ${label}`);
       assert.deepEqual(sink, res.errors);
     }
+    const combinedArrayBypass = verifyWakeShieldRuntimeHygiene({
+      wranglerTomlText: '[[routes]]\ncompatibility_date = "2026-12-22"\ncompatibility_flags = ["fetch_redirect_error"]\n[triggers]\n[[durable_objects.bindings]]\ncrons = ["17 1 * * *"]\n',
+      workerSources: srcWithRedirect
+    });
+    assert.deepEqual([combinedArrayBypass.ok, combinedArrayBypass.errors.length], [false, 3]);
   });
 });
 
@@ -352,6 +360,27 @@ describe('270.4 Gate G4 Synthetic YAML Locks — checkCiWorkflow & Stage 6 Step 
       checkCiWorkflow(splitWorkflowJobs(ciText), ciText, errs, { strictHardening: true, rootDir: badRoot });
       assert.ok(errs.some((e) => /compatibility_date must be >= "2026-12-22"/.test(e)));
       assert.ok(errs.some((e) => /compatibility_flags must include "fetch_redirect_error"/.test(e)));
+    });
+
+    // P1-1: verifyWorkflowVaultAndDualModeHygiene(rootDir) threads rootDir to wrangler.toml hygiene
+    const wfEntries = await Promise.all(EXPECTED_WORKFLOWS.map(async (n) => [`.github/workflows/${n}`, await loadWorkflowText(n)]));
+    const synthRepoBase = {
+      ...Object.fromEntries(wfEntries),
+      '.github/actions/setup-db-bridge/action.yml': "inputs:\n  machine-id:\n    default: ''\n  db-hostname:\n    default: ''\n  shard-index:\n    default: ''\nruns:\n  using: 'node24'\n  main: 'main.mjs'\n  post: 'post.mjs'\n  post-if: 'always()'\n",
+      '.github/actions/setup-db-bridge/main.mjs': 'export {};\n',
+      '.github/actions/setup-db-bridge/post.mjs': 'export {};\n',
+      '.github/actions/setup-pae-node/action.yml': "runs:\n  using: 'composite'\n  steps:\n    - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444\n    - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25\n      with:\n        path: node_modules\n        key: ${{ hashFiles('package.json', 'package-lock.json', 'scripts/patch-postgres.mjs') }}\n    - shell: bash\n      run: npm ci --omit=dev\n",
+      '.github/actions/notify-fanout/action.yml': "inputs:\n  app-public-url:\n    required: true\n  api-secret-key:\n    required: true\n  scopes:\n    required: true\nruns:\n  using: 'node24'\n  main: 'main.mjs'\n",
+      '.github/actions/notify-fanout/main.mjs': 'export {};\n'
+    };
+    await withTempSyntheticRepo('pae-270-vault-bad-wrangler-', {
+      ...synthRepoBase,
+      'workers/wake-shield/wrangler.toml': 'name = "pae-wake-shield"\ncompatibility_date = "2024-09-23"\n[triggers]\ncrons = ["17 3 * * *"]\n'
+    }, (badRoot) => {
+      assert.throws(
+        () => verifyWorkflowVaultAndDualModeHygiene(badRoot),
+        /compatibility_date must be >= "2026-12-22"[\s\S]*compatibility_flags must include "fetch_redirect_error"[\s\S]*\[triggers\] crons must include "17 1 \* \* \*"/
+      );
     });
 
     // Contract C1 on overnight-orchestrator.yml Stage 6 Step 5

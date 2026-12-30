@@ -160,6 +160,9 @@ describe('272.1 phase1a-due-sql.mjs SSOT Validation, Builders & Runtime Wiring',
       () => isPhase1aCompletedFreshSql(mockSql, { utcDate: '2026-12-29; DROP TABLE workspaces' }),
       () => isPhase1aCompletedFreshSql(mockSql, { utcDate: 20261229 }),
       () => isPhase1aCompletedFreshSql(mockSql, { staleBeforeIso: '2026-02-30T00:00:00Z' }),
+      () => isPhase1aCompletedFreshSql(mockSql, { staleBeforeIso: '2026-12-29T01:17:00+19:00' }),
+      () => isPhase1aCompletedFreshSql(mockSql, { staleBeforeIso: '2026-12-29T01:17:00-19:00' }),
+      () => isPhase1aCompletedFreshSql(mockSql, { staleBeforeIso: '2026-12-29T01:17:00+15:00' }),
       () => isPhase1aCompletedFreshSql(mockSql, { staleBeforeIso: '2026-12-29 01:00:00Z' }),
       () => isPhase1aCompletedFreshSql(mockSql, { staleBeforeIso: 'not-a-timestamp' }),
       () => isPhase1aCompletedFreshSql(mockSql, { utcDate: '2026-12-29', claimMode: 'invalid' }),
@@ -290,6 +293,23 @@ describe('272.2 Exact Train #9 Fail-Closed Reproduction & Stage 1A / Phase 1B Or
       phase1b_batches: { current_unfinished_batches: 0, current_unfinished_pins: 0, current_seeding_incomplete: 1, current_run_keys: ['dp:seeding'] }
     });
     assert.deepEqual([seedInc.severity, shouldFailClosedOvernightDigest(seedInc), seedInc.anomalies.map((a) => `${a.severity}:${a.code}`)], ['critical', true, ['critical:phase1b_orphaned_batches']]);
+
+    // 6. P1-3: phase1b_orphaned_batches suppressed on cancelled / preflight-failed / daily-pulse skipped trains (preserving critical when daily-pulse ran)
+    const orphanBatch = { current_unfinished_batches: 5, current_unfinished_pins: 400, current_seeding_incomplete: 1, current_run_keys: ['dp:cancel'] };
+    for (const [label, stages, expSev] of [
+      ['daily-pulse cancelled', [{ id: 'preflight-guard', label: 'Stage 0', result: 'success' }, { id: 'daily-pulse', label: 'Stage 1', result: 'cancelled' }], 'warning'],
+      ['preflight failed', [{ id: 'preflight-guard', label: 'Stage 0', result: 'failure' }, { id: 'daily-pulse', label: 'Stage 1', result: 'skipped' }], 'critical'],
+      ['daily-pulse skipped', [{ id: 'preflight-guard', label: 'Stage 0', result: 'success' }, { id: 'daily-pulse', label: 'Stage 1', result: 'skipped' }], 'ok']
+    ]) {
+      const sup = evaluateOvernightAnomalies({ stages, phase1b_batches: orphanBatch });
+      assert.equal(sup.anomalies.some((a) => a.code === 'phase1b_orphaned_batches'), false, `Must suppress phase1b_orphaned_batches on ${label}`);
+      assert.equal(sup.severity, expSev, label);
+    }
+    const ranOrphan = evaluateOvernightAnomalies({
+      stages: [{ id: 'preflight-guard', label: 'Stage 0', result: 'success' }, { id: 'daily-pulse', label: 'Stage 1', result: 'success' }],
+      phase1b_batches: orphanBatch
+    });
+    assert.deepEqual([ranOrphan.severity, ranOrphan.anomalies.map((a) => `${a.severity}:${a.code}`)], ['critical', ['critical:phase1b_orphaned_batches']]);
   });
 });
 
@@ -380,15 +400,21 @@ describe('272.3 Exact Train #10 Cross-Train Bleed Isolation & Fatal PG Propagati
       (e) => e === fatalErr
     );
 
-    // Direct collectPhase1BTelemetry unit check: drops metadata-tagged row with stale updated_at even without created_at
+    // Direct collectPhase1BTelemetry unit check: drops metadata-tagged row with stale updated_at AND drops prior github_run_id row when current githubRunId is null (P1-2)
     const staleUpdatedSql = createMockSql(() => ([
-      { cache_kind: 'daily_pulse_manifest', filter_key: 'm_old', payload: { target_utc_date: '2026-12-29', trigger_source: 'overnight', transient_deferred_count: 555 }, updated_at: '2026-12-29T01:56:00.000Z' }
+      { cache_kind: 'daily_pulse_manifest', filter_key: 'm_old', payload: { target_utc_date: '2026-12-29', trigger_source: 'overnight', transient_deferred_count: 555 }, updated_at: '2026-12-29T01:56:00.000Z' },
+      { cache_kind: 'daily_pulse_manifest', filter_key: 'm_old_rid', payload: { github_run_id: 'train9_run_id', created_at: '2026-12-29T01:56:00.000Z', transient_deferred_count: 1724 }, updated_at: '2026-12-29T01:56:00.000Z' },
+      { cache_kind: 'daily_pulse_manifest', filter_key: 'm_old_rid_nocreated', payload: { github_run_id: 'train9_run_id', transient_deferred_count: 888 }, updated_at: '2026-12-29T01:56:00.000Z' }
     ]));
     const fenced = await collectPhase1BTelemetry(staleUpdatedSql, {
       utcDate: '2026-12-29', workspaceId: null, githubRunId: 'train10_run_id', runStartedAt: '2026-12-29T10:53:00.000Z',
       env: { STAGE1_RESULT: 'success', STAGE1_REMAINING_DUE: '0' }, warnings: []
     });
-    assert.deepEqual([fenced.manifest_count, fenced.pidgets_deferred], [0, 0]);
+    const fencedNoRunId = await collectPhase1BTelemetry(staleUpdatedSql, {
+      utcDate: '2026-12-29', workspaceId: null, githubRunId: null, runStartedAt: '2026-12-29T10:53:00.000Z',
+      env: { STAGE1_RESULT: 'success', STAGE1_REMAINING_DUE: '0' }, warnings: []
+    });
+    assert.deepEqual([fenced.manifest_count, fenced.pidgets_deferred, fencedNoRunId.manifest_count, fencedNoRunId.pidgets_deferred], [0, 0, 0, 0]);
   });
 });
 

@@ -47,6 +47,8 @@ export function evaluateOvernightAnomalies(telemetry, { env = process.env } = {}
   const stages = Array.isArray(telemetry?.stages) ? telemetry.stages : [];
   const preflightFailed = stages.find((s) => s.id === 'preflight-guard')?.result === 'failure';
   const anyStageCancelled = stages.some((s) => s.result === 'cancelled');
+  const dailyPulseStage = stages.find((s) => s.id === 'daily-pulse');
+  const stage1ActiveExpected = !preflightFailed && !anyStageCancelled && dailyPulseStage?.result !== 'skipped' && dailyPulseStage?.result !== 'cancelled';
 
   const p1b = telemetry?.phase1b || {};
   const [pidgetsDeferredCount, remainingDueCount, terminalNeedsResume] = [toNonNegInt(p1b.pidgets_deferred), toNonNegInt(p1b.remaining_due), p1b.terminal_needs_resume === true];
@@ -102,7 +104,7 @@ export function evaluateOvernightAnomalies(telemetry, { env = process.env } = {}
     toNonNegInt(p1bBatches.current_unfinished_batches), toNonNegInt(p1bBatches.current_unfinished_pins),
     toNonNegInt(p1bBatches.current_seeding_incomplete), toNonNegInt(p1bBatches.stale_unfinished_batches), toNonNegInt(p1bBatches.stale_unfinished_pins)
   ];
-  if (curUnfinBatches > 0 || curSeedingInc > 0) {
+  if (stage1ActiveExpected && (curUnfinBatches > 0 || curSeedingInc > 0)) {
     anomalies.push({
       code: 'phase1b_orphaned_batches', severity: 'critical', current_unfinished_batches: curUnfinBatches, current_unfinished_pins: curUnfinPins,
       current_seeding_incomplete: curSeedingInc, current_run_keys: Array.isArray(p1bBatches.current_run_keys) ? p1bBatches.current_run_keys.slice(0, 5) : [],
@@ -134,8 +136,7 @@ export function evaluateOvernightAnomalies(telemetry, { env = process.env } = {}
   }
 
   const p1a = telemetry?.phase1a_auth || {};
-  const dailyPulseStage = stages.find((s) => s.id === 'daily-pulse');
-  const phase1aCoverageExpected = !preflightFailed && !anyStageCancelled && dailyPulseStage?.result !== 'skipped' && dailyPulseStage?.result !== 'cancelled';
+  const phase1aCoverageExpected = stage1ActiveExpected;
   const envP1a = parseTerminalStage1AEnvSignals(env);
   const terminalRemainingPhase1aDue = p1a.terminal_remaining_phase1a_due !== undefined ? parseExplicitNonNegIntOrNull(p1a.terminal_remaining_phase1a_due) : envP1a.terminalRemainingPhase1aDue;
   const terminalNeedsPhase1aResume = typeof p1a.terminal_needs_phase1a_resume === 'boolean' ? p1a.terminal_needs_phase1a_resume : envP1a.terminalNeedsPhase1aResume;

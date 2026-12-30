@@ -207,14 +207,24 @@ async function provePhase1BWorkBatchOrphansAndManifestFencePg16(sql, tag) {
     const orphT10 = await collectPhase1BWorkBatchOrphans(sql, { utcDate, workspaceId: widA, runStartedAt: runStartIso, warnings: [] });
     assert.deepEqual([orphT10.current_unfinished_batches, orphT10.current_seeding_incomplete, orphT10.stale_unfinished_batches, orphT10.stale_unfinished_pins], [0, 0, 1, 3]);
 
-    // Cross-train daily_pulse_manifest SQL fencing (timestamp + github_run_id, incl. bare row without created_at)
-    const [mkOldTs, mkBareOld, mkForeignRun, mkCurrRun] = [`pr16b:m_old:${tag}`, `pr16b:m_bare:${tag}`, `pr16b:m_for:${tag}`, `pr16b:m_cur:${tag}`];
-    createdManifestKeys.push(mkOldTs, mkBareOld, mkForeignRun, mkCurrRun);
+    // Cross-train daily_pulse_manifest SQL fencing (timestamp + github_run_id, incl. bare row & null current githubRunId P1-2 lock)
+    const [mkOldTs, mkBareOld, mkOldRunId, mkForeignRun, mkCurrRun] = [`pr16b:m_old:${tag}`, `pr16b:m_bare:${tag}`, `pr16b:m_oldrid:${tag}`, `pr16b:m_for:${tag}`, `pr16b:m_cur:${tag}`];
+    createdManifestKeys.push(mkOldTs, mkBareOld, mkOldRunId, mkForeignRun, mkCurrRun);
     await sql`
       INSERT INTO public.trends_cache (cache_kind, country, filter_key, payload, expires_at, updated_at)
       VALUES
         ('daily_pulse_manifest', 'GL', ${mkOldTs}, ${jsonbParam(sql, { workspace_id: widA, target_utc_date: utcDate, trigger_source: 'overnight', scope_key: `w${widA}:global`, created_at: '2026-12-29T01:56:00.000Z', transient_deferred_count: 1724 })}, NOW() + INTERVAL '24 hours', '2026-12-29T11:05:00Z'::timestamptz),
         ('daily_pulse_manifest', 'GL', ${mkBareOld}, ${jsonbParam(sql, { workspace_id: widA, target_utc_date: utcDate, trigger_source: 'overnight', scope_key: `w${widA}:global`, transient_deferred_count: 888 })}, NOW() + INTERVAL '24 hours', '2026-12-29T01:56:00Z'::timestamptz),
+        ('daily_pulse_manifest', 'GL', ${mkOldRunId}, ${jsonbParam(sql, { workspace_id: widA, target_utc_date: utcDate, trigger_source: 'overnight', scope_key: `w${widA}:global`, github_run_id: 'train9_run_id', created_at: '2026-12-29T01:56:00.000Z', transient_deferred_count: 1724 })}, NOW() + INTERVAL '24 hours', '2026-12-29T01:56:00Z'::timestamptz);`;
+    const telNoRunId = await collectPhase1BTelemetry(sql, {
+      utcDate, workspaceId: widA, githubRunId: null, runStartedAt: runStartIso,
+      env: { STAGE1_RESULT: 'success', STAGE1_REMAINING_DUE: '0' }, warnings: []
+    });
+    assert.deepEqual([telNoRunId.manifest_count, telNoRunId.pidgets_deferred], [0, 0], 'Null githubRunId must still apply runStartedAt timestamp fence to prior github_run_id manifests');
+
+    await sql`
+      INSERT INTO public.trends_cache (cache_kind, country, filter_key, payload, expires_at, updated_at)
+      VALUES
         ('daily_pulse_manifest', 'GL', ${mkForeignRun}, ${jsonbParam(sql, { workspace_id: widA, target_utc_date: utcDate, trigger_source: 'overnight', scope_key: `w${widA}:global`, github_run_id: 'train9_pg16', created_at: '2026-12-29T11:00:00.000Z', transient_deferred_count: 777 })}, NOW() + INTERVAL '24 hours', '2026-12-29T11:00:00Z'::timestamptz),
         ('daily_pulse_manifest', 'GL', ${mkCurrRun}, ${jsonbParam(sql, { workspace_id: widA, target_utc_date: utcDate, trigger_source: 'overnight', scope_key: `w${widA}:global`, github_run_id: 'train10_pg16', created_at: '2026-12-29T11:10:00.000Z', transient_deferred_count: 0 })}, NOW() + INTERVAL '24 hours', '2026-12-29T11:10:00Z'::timestamptz);`;
 

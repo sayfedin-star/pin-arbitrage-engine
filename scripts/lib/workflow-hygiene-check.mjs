@@ -103,7 +103,7 @@ function checkJobRedundantNpmCache(fileName, jobId, steps, errors) {
   }
 }
 
-function checkSingleWorkflow(fileName, yamlText, errors, stats, { strictHardening = false } = {}) {
+function checkSingleWorkflow(fileName, yamlText, errors, stats, { strictHardening = false, rootDir = process.cwd() } = {}) {
   const text = String(yamlText || '');
   const inputCount = countWorkflowDispatchInputs(text);
   if (inputCount > 10) errors.push(`${fileName}: declares ${inputCount} workflow_dispatch inputs (max 10).`);
@@ -209,7 +209,7 @@ function checkSingleWorkflow(fileName, yamlText, errors, stats, { strictHardenin
   if (strictHardening) checkWorkflowSecurityHardening(fileName, text, jobs, wfHeaderLines, errors);
   if (strictHardening && fileName === 'ci.yml') checkCiSecurityGates(jobs, text, errors);
   if (strictHardening) checkStageFailClosedGatesAndFanoutSplit(fileName, jobs, errors, wfHeaderLines);
-  if (fileName === 'ci.yml') checkCiWorkflow(jobs, text, errors, { strictHardening });
+  if (fileName === 'ci.yml') checkCiWorkflow(jobs, text, errors, { strictHardening, rootDir });
   if (fileName === 'overnight-orchestrator.yml') checkOvernightOrchestratorWorkflow(jobs, text, errors);
   if (WORKER_WORKFLOW_SET.has(fileName) && hasScheduleTrigger(text)) {
     errors.push(`${fileName}: worker workflow must have 0 schedule triggers (scheduled exclusively via overnight-orchestrator.yml).`);
@@ -301,7 +301,7 @@ function checkSingleWorkflow(fileName, yamlText, errors, stats, { strictHardenin
 
 function validateWorkflowHygieneSpecs({
   workflows = {}, actionYml = '', setupPaeNodeYml = '', notifyFanoutYml = '',
-  actionManifests = {}, hasNotifyFanoutMainMjs = false, strictHardening = false
+  actionManifests = {}, hasNotifyFanoutMainMjs = false, strictHardening = false, rootDir = process.cwd()
 } = {}) {
   const errors = [];
   const stats = { dbJobs: [], setupActionCount: 0 };
@@ -317,7 +317,7 @@ function validateWorkflowHygieneSpecs({
       checkActionManifestSecurity(manifestRel, manifestTxt, errors);
     }
   }
-  for (const name of names) checkSingleWorkflow(name, workflows[name], errors, stats, { strictHardening });
+  for (const name of names) checkSingleWorkflow(name, workflows[name], errors, stats, { strictHardening, rootDir });
   return { ok: errors.length === 0, workflowCount: names.length, dbJobCount: stats.dbJobs.length, setupActionCount: stats.setupActionCount, dbJobs: stats.dbJobs, errors };
 }
 
@@ -401,7 +401,7 @@ export function verifyWorkflowVaultAndDualModeHygiene(rootDir = process.cwd()) {
     hasMainMjs, hasPostMjs, hasNotifyFanoutMainMjs, hasLegacyAction
   } = loadWorkflowFiles(rootDir);
   const baseResult = validateWorkflowHygieneSpecs({
-    workflows, actionYml, setupPaeNodeYml, notifyFanoutYml, actionManifests, hasNotifyFanoutMainMjs, strictHardening: true
+    workflows, actionYml, setupPaeNodeYml, notifyFanoutYml, actionManifests, hasNotifyFanoutMainMjs, strictHardening: true, rootDir
   });
   const fleetResult = validateFleetParallelismSpecs({ workflows, actionYml });
   const errors = [...baseResult.errors, ...fleetResult.errors];

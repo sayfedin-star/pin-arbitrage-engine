@@ -12,7 +12,7 @@
 import { assertSafeTableAlias, makeRawSqlFragment } from '../../lib/sql-guards.mjs';
 
 const UTC_DATE_RE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
-const ISO_TS_RE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])T([01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,6})?(?:Z|[+-][01]\d:[0-5]\d)$/;
+const ISO_TS_RE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])T([01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,6})?(?:Z|[+-](?:0\d|1[0-4]):[0-5]\d)$/;
 const VALID_CLAIM_MODES = new Set(['all', 'dual', 'guest_only']);
 
 function assertValidCalendarDatePrefix(dateStr, label, rawInput) {
