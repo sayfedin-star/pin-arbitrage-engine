@@ -32,6 +32,7 @@ import {
   CAMPAIGN_SETTINGS_G1_MARKERS, evaluateCampaignHeaderRoomParity, evaluateExternalDomainDossierContract,
   evaluateWirePayloadCap, evaluateBannedLegacyDomTokens, evaluateZeroSelfRefPins
 } from './lib/verify-live-v6-parity.mjs';
+import { recordWakeShieldCronCheck } from './lib/verify-live-wake-shield.mjs';
 
 export {
   WAKE_SHIELD_PROTOCOL_REV, shaMatches, evaluateHtmlBudgetsAndSymbols, evaluatePulsePayload, evaluateTaxonomyPayload,
@@ -296,22 +297,11 @@ export async function runLiveReadOnlyVerification(env = process.env, { fetchImpl
     `HTTP ${health.status}, status=${health.json?.status || 'none'}, commit=${deployedCommit || 'none'}${expectedSha ? ` (expected ${expectedSha.slice(0, 7)})` : ''}`
   );
 
-  const cfProxyTrust = evaluateCloudflareProxyTrustConfig({
-    targetUrl: baseUrl,
-    cfRayHeader: health.cfRay,
-    trustCloudflareHeader: env.TRUST_CLOUDFLARE_HEADER
-  });
-  if (!cfProxyTrust.pass || cfProxyTrust.hasCfRay) {
-    addCheck('Cloudflare Loopback Proxy Trust (CF-Ray vs TRUST_CLOUDFLARE_HEADER=1)', cfProxyTrust.pass, cfProxyTrust.detail);
-  }
+  const cfProxyTrust = evaluateCloudflareProxyTrustConfig({ targetUrl: baseUrl, cfRayHeader: health.cfRay, trustCloudflareHeader: env.TRUST_CLOUDFLARE_HEADER });
+  if (!cfProxyTrust.pass || cfProxyTrust.hasCfRay) addCheck('Cloudflare Loopback Proxy Trust (CF-Ray vs TRUST_CLOUDFLARE_HEADER=1)', cfProxyTrust.pass, cfProxyTrust.detail);
   const wsRevEval = evaluateWakeShieldEdgeRevision({ cfRayHeader: health.cfRay, wakeShieldRevHeader: health.wakeShieldRev });
-  if (!wsRevEval.pass || wsRevEval.hasCfRay || wsRevEval.actualRev) {
-    addCheck('Cloudflare Wake-Shield Edge Protocol Revision (x-pae-wake-shield-rev)', wsRevEval.pass, wsRevEval.detail);
-  }
-  const wsCronEval = evaluateWakeShieldCronReadiness({ cfRayHeader: health.cfRay, wakeShieldRevHeader: health.wakeShieldRev, wakeShieldCronReadyHeader: health.wakeShieldCronReady });
-  if (wsCronEval.viaEdge) {
-    addCheck('Cloudflare Wake-Shield Cron Readiness (Diagnostic Telemetry)', wsCronEval.pass, wsCronEval.detail, { state: wsCronEval.state, cronReady: wsCronEval.cronReady, warning: wsCronEval.warning });
-  }
+  if (!wsRevEval.pass || wsRevEval.hasCfRay || wsRevEval.actualRev) addCheck('Cloudflare Wake-Shield Edge Protocol Revision (x-pae-wake-shield-rev)', wsRevEval.pass, wsRevEval.detail);
+  recordWakeShieldCronCheck({ health, env, addCheck, evaluateFn: evaluateWakeShieldCronReadiness });
 
   const vendorSpecs = [
     { path: '/vendor/tailwind.css', expectedType: 'text/css' },
@@ -333,18 +323,12 @@ export async function runLiveReadOnlyVerification(env = process.env, { fetchImpl
   const workspacesRes = await get('/api/workspaces');
   const activeWorkspaces = extractActiveWorkspaces(workspacesRes.json);
   const wsIds = activeWorkspaces.map((w) => w.id);
-  addCheck(
-    'GET /api/workspaces (Dynamic Active Workspaces Discovery)',
-    workspacesRes.status === 200 && workspacesRes.json?.success !== false && activeWorkspaces.length > 0,
-    `HTTP ${workspacesRes.status}, active=[${wsIds.join(',')}]`
-  );
+  addCheck('GET /api/workspaces (Dynamic Active Workspaces Discovery)', workspacesRes.status === 200 && workspacesRes.json?.success !== false && activeWorkspaces.length > 0, `HTTP ${workspacesRes.status}, active=[${wsIds.join(',')}]`);
   const sweepTargets = activeWorkspaces.length > 0 ? activeWorkspaces : [{ id: 1, name: 'Default Workspace', slug: 'default', is_default: true }];
 
   const workspaceSummaries = [];
   const ciRedact = isCiRedactionEnabled(env);
-  for (let i = 0; i < sweepTargets.length; i++) {
-    workspaceSummaries.push(await verifyWorkspaceSlice({ ws: sweepTargets[i], isPrimary: i === 0, get, addCheck, ciRedact }));
-  }
+  for (let i = 0; i < sweepTargets.length; i++) workspaceSummaries.push(await verifyWorkspaceSlice({ ws: sweepTargets[i], isPrimary: i === 0, get, addCheck, ciRedact }));
 
   const primarySummary = workspaceSummaries[0];
   const retiredPaths = [`/campaigns/${primarySummary?.targetFolderId ?? 1}/inbox`, '/pulse', '/pins/123456789012'];
@@ -368,27 +352,15 @@ export async function runLiveReadOnlyVerification(env = process.env, { fetchImpl
       if (!peer) continue;
       const candCrossWs = await get(`/api/newborn/candidates?folder_id=${src.targetFolderId}`, { workspaceId: peer.id });
       const taxCrossWs = await get(`/api/folders/${src.targetFolderId}/taxonomy?surface=all`, { workspaceId: peer.id });
-      addCheck(
-        `GET /api/newborn/candidates?folder_id=${src.targetFolderId} in WS${peer.id} (Cross-WS -> 404)`,
-        candCrossWs.status === 404 && taxCrossWs.status === 404,
-        `candidates=HTTP${candCrossWs.status}, taxonomy=HTTP${taxCrossWs.status} (expected 404, workspaces=[${wsIds.join(',')}])`
-      );
+      addCheck(`GET /api/newborn/candidates?folder_id=${src.targetFolderId} in WS${peer.id} (Cross-WS -> 404)`, candCrossWs.status === 404 && taxCrossWs.status === 404, `candidates=HTTP${candCrossWs.status}, taxonomy=HTTP${taxCrossWs.status} (expected 404, workspaces=[${wsIds.join(',')}])`);
     }
     const candAlt = await get('/api/newborn/candidates', { workspaceId: altWsId });
     const altList = Array.isArray(candAlt.json?.candidates) ? candAlt.json.candidates : null;
-    addCheck(
-      `GET /api/newborn/candidates (WS${altWsId} folder_id=null isolation)`,
-      candAlt.status === 200 && Array.isArray(altList) && altList.every((c) => Number(c?.workspace_id ?? altWsId) === altWsId),
-      `HTTP ${candAlt.status}, candidates=${altList ? altList.length : -1} (ws=${altWsId})`
-    );
+    addCheck(`GET /api/newborn/candidates (WS${altWsId} folder_id=null isolation)`, candAlt.status === 200 && Array.isArray(altList) && altList.every((c) => Number(c?.workspace_id ?? altWsId) === altWsId), `HTTP ${candAlt.status}, candidates=${altList ? altList.length : -1} (ws=${altWsId})`);
   } else {
     const staleFallbackRes = await get('/api/workspaces/settings', { workspaceId: 999999 });
     const resolvedWs = Number(staleFallbackRes.json?.workspace_id || 0);
-    addCheck(
-      'Cross-Workspace Isolation & Stale-ID Fallback (Single-WS DB)',
-      workspacesRes.status === 200 && staleFallbackRes.status === 200 && resolvedWs === (primarySummary?.id ?? 1),
-      `Only Workspace ${primarySummary?.id ?? 1} exists on live DB (ids=[${wsIds.join(',') || '1'}]); stale WS 999999 safely fell back to ws=${resolvedWs}`
-    );
+    addCheck('Cross-Workspace Isolation & Stale-ID Fallback (Single-WS DB)', workspacesRes.status === 200 && staleFallbackRes.status === 200 && resolvedWs === (primarySummary?.id ?? 1), `Only Workspace ${primarySummary?.id ?? 1} exists on live DB (ids=[${wsIds.join(',') || '1'}]); stale WS 999999 safely fell back to ws=${resolvedWs}`);
   }
 
   return {

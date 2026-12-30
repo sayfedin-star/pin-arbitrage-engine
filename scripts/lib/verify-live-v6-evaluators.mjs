@@ -11,6 +11,9 @@
  */
 
 import { byteLengthUtf8, formatKiB, evaluatePulsePayload } from './verify-live-evaluators.mjs';
+import { evaluateWakeShieldCronReadiness } from './verify-live-wake-shield.mjs';
+
+export { evaluateWakeShieldCronReadiness };
 
 export const V6_BUDGETS = Object.freeze({
   ssrBootstrapStandardMaxBytes: 3584,
@@ -386,30 +389,4 @@ export function evaluatePinDossierV6Contract(payload, { expectedMinAnnotations =
     annotationsValid, campaignsValid, personalIndicatorsValid, tombstoneIndicatorsValid,
     pass: Boolean(payload?.success === true && PIN_ID_RE.test(pinId) && annotationsValid && campaignsValid && personalIndicatorsValid && tombstoneIndicatorsValid)
   };
-}
-
-export function evaluateWakeShieldCronReadiness({
-  cfRayHeader = '', wakeShieldRevHeader = '', wakeShieldCronReadyHeader = '', responseHeaders = null
-} = {}) {
-  const readHdr = (name) => {
-    if (!responseHeaders) return '';
-    if (typeof responseHeaders.get === 'function') return String(responseHeaders.get(name) ?? '').trim();
-    const lower = name.toLowerCase();
-    const hit = Object.entries(responseHeaders).find(([k]) => String(k).toLowerCase() === lower);
-    return hit ? String(hit[1] ?? '').trim() : '';
-  };
-  const cfRay = String(cfRayHeader || readHdr('cf-ray') || '').trim();
-  const wakeShieldRev = String(wakeShieldRevHeader || readHdr('x-pae-wake-shield-rev') || '').trim();
-  const cronReady = String(wakeShieldCronReadyHeader || readHdr('x-pae-wake-shield-cron-ready') || '').trim();
-  const viaEdge = Boolean(cfRay || wakeShieldRev || cronReady);
-  if (cronReady === '1') {
-    return { pass: true, nonFatal: true, viaEdge, cronReady, state: 'ready', warning: null, detail: `x-pae-wake-shield-cron-ready=1 (GITHUB_TOKEN/GITHUB_PAT configured on Wake-Shield edge${cfRay ? `, cf-ray=${cfRay}` : ''}) [non-fatal]` };
-  }
-  if (cronReady === '0') {
-    return { pass: true, nonFatal: true, viaEdge, cronReady, state: 'not_ready', warning: 'wake_shield_cron_secret_missing', detail: `WARNING: x-pae-wake-shield-cron-ready=0 (GITHUB_TOKEN/GITHUB_PAT missing or invalid on Wake-Shield edge; 01:17 UTC cron will miss${cfRay ? `, cf-ray=${cfRay}` : ''}) [non-fatal]` };
-  }
-  if (viaEdge) {
-    return { pass: true, nonFatal: true, viaEdge, cronReady, state: 'header_absent', warning: 'wake_shield_cron_header_absent', detail: `x-pae-wake-shield-cron-ready absent on edge response${cfRay ? ` (cf-ray=${cfRay})` : ''} [non-fatal]` };
-  }
-  return { pass: true, nonFatal: true, viaEdge: false, cronReady: '', state: 'non_cloudflare_target', warning: null, detail: 'Direct/loopback target (no Wake-Shield edge headers observed) [non-fatal]' };
 }

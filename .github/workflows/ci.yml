@@ -261,6 +261,7 @@ jobs:
           API_SECRET_KEY: ${{ secrets.API_SECRET_KEY }}
           APP_PUBLIC_URL: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
           EXPECTED_SHA: ${{ (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'deploy_and_verify')) && github.sha || '' }}
+          REQUIRE_WAKE_SHIELD_CRON_READY: '1'
         run: |
           if [ -z "${API_SECRET_KEY}" ]; then
             echo "❌ API_SECRET_KEY secret is not configured — aborting live Read-Only HTTP verification (fail-closed)."

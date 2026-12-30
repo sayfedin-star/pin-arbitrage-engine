@@ -2,13 +2,13 @@
  * scripts/lib/keyword-fleet-phase1a-resume.mjs
  *
  * Shared Daily Pulse resume primitives & bounded Phase-1A SERP self-resume evaluator
- * (`trends_cache`: `daily_pulse_phase1a_resume_count:<YYYY-MM-DD>`, `maxResumes = 2`, `< 250 NL`, 0 SCCs).
+ * (`trends_cache`: `daily_pulse_phase1a_resume_count:<YYYY-MM-DD>`, `maxResumes = 2`, `<= 235/418 NL`, 0 SCCs).
  */
 
 import { jsonbParam } from '../../src/db/client.mjs';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { parseJsonObject } from '../../src/utils.mjs';
-import { activeSerpCampaignFilterSql } from '../../src/lib/sql-guards.mjs';
+import { activePhase1aKeywordScopeSql, isPhase1aDueSql } from '../../src/modules/keywords/phase1a-due-sql.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { splitCsv, toPositiveIntOrNull } from './fleet-matrix.mjs';
 
@@ -45,17 +45,11 @@ export async function clearScopeProgressLatchForKind(sql, cacheKind, counterKey,
   delete byScope[scopeKey];
   const next = { ...prev, last_remaining_by_scope: byScope, updated_at: new Date(nowMs).toISOString() };
   if (matchedTop) { delete next.last_remaining_due; next.remaining_due = 0; }
-  const nextTopCount = Number(next.resume_count || 0);
-  const nextTopRemaining = Number(next.remaining_due || 0);
-  if (Object.keys(countByScope).length === 0 && Object.keys(byScope).length === 0 && nextTopCount === 0 && nextTopRemaining === 0) {
-    await sql`
-      DELETE FROM trends_cache
-      WHERE cache_kind = ${cacheKind} AND country = 'GL' AND filter_key = ${counterKey};`;
+  if (Object.keys(countByScope).length === 0 && Object.keys(byScope).length === 0 && Number(next.resume_count || 0) === 0 && Number(next.remaining_due || 0) === 0) {
+    await sql`DELETE FROM trends_cache WHERE cache_kind = ${cacheKind} AND country = 'GL' AND filter_key = ${counterKey};`;
     return;
   }
-  await sql`
-    UPDATE trends_cache SET payload = ${jsonbParam(sql, next)}, updated_at = NOW()
-    WHERE cache_kind = ${cacheKind} AND country = 'GL' AND filter_key = ${counterKey};`;
+  await sql`UPDATE trends_cache SET payload = ${jsonbParam(sql, next)}, updated_at = NOW() WHERE cache_kind = ${cacheKind} AND country = 'GL' AND filter_key = ${counterKey};`;
 }
 
 export async function resetScopeResumeBudgetForKind(sql, cacheKind, {
@@ -87,17 +81,11 @@ export async function resetScopeResumeBudgetForKind(sql, cacheKind, {
   }
   const next = { ...prev, resume_count_by_scope: nextCountByScope, last_remaining_by_scope: nextRemByScope, updated_at: new Date(nowMs).toISOString() };
   if (isAllWsGlobal || prev.scope_key === scopeKey || !prev.scope_key) { next.resume_count = 0; next.remaining_due = 0; delete next.last_remaining_due; }
-  const nextTopCount = Number(next.resume_count || 0);
-  const nextTopRemaining = Number(next.remaining_due || 0);
-  if (Object.keys(nextCountByScope).length === 0 && Object.keys(nextRemByScope).length === 0 && nextTopCount === 0 && nextTopRemaining === 0) {
-    await sql`
-      DELETE FROM trends_cache
-      WHERE cache_kind = ${cacheKind} AND country = 'GL' AND filter_key = ${counterKey};`;
+  if (Object.keys(nextCountByScope).length === 0 && Object.keys(nextRemByScope).length === 0 && Number(next.resume_count || 0) === 0 && Number(next.remaining_due || 0) === 0) {
+    await sql`DELETE FROM trends_cache WHERE cache_kind = ${cacheKind} AND country = 'GL' AND filter_key = ${counterKey};`;
     return { reset: true, counter_key: counterKey, scope_key: scopeKey };
   }
-  await sql`
-    UPDATE trends_cache SET payload = ${jsonbParam(sql, next)}, updated_at = NOW()
-    WHERE cache_kind = ${cacheKind} AND country = 'GL' AND filter_key = ${counterKey};`;
+  await sql`UPDATE trends_cache SET payload = ${jsonbParam(sql, next)}, updated_at = NOW() WHERE cache_kind = ${cacheKind} AND country = 'GL' AND filter_key = ${counterKey};`;
   return { reset: true, counter_key: counterKey, scope_key: scopeKey };
 }
 
@@ -115,29 +103,16 @@ export async function readScopeResumeCounterForKind(sql, cacheKind, counterKey, 
     ? prevByScope[scopeKey] : (Object.keys(prevByScope).length === 0 && sameScopeOrUnscoped ? prevPayload.last_remaining_due : undefined);
   const prevRemainingDue = (rawPrevRem !== undefined && rawPrevRem !== null && Number.isFinite(Number(rawPrevRem)))
     ? Math.max(0, Math.trunc(Number(rawPrevRem))) : null;
-  return {
-    prevPayload,
-    prevCountByScope,
-    prevByScope,
-    currentCount: Math.max(0, Math.trunc(Number(rawCount || 0))),
-    prevRemainingDue
-  };
+  return { prevPayload, prevCountByScope, prevByScope, currentCount: Math.max(0, Math.trunc(Number(rawCount || 0))), prevRemainingDue };
 }
 
 export async function persistResumeStateForKind(sql, cacheKind, {
   counterKey, scopeKey, prevPayload, prevCountByScope, prevByScope, nextCount, safeMax, remainingDue, todayUtcIso, nowMs
 }) {
   const nextPayload = {
-    ...(prevPayload || {}),
-    resume_count: nextCount,
-    resume_count_by_scope: { ...prevCountByScope, [scopeKey]: nextCount },
-    max_resumes: safeMax,
-    remaining_due: remainingDue,
-    last_remaining_due: remainingDue,
-    scope_key: scopeKey,
-    last_remaining_by_scope: { ...prevByScope, [scopeKey]: remainingDue },
-    today_utc: todayUtcIso,
-    updated_at: new Date(nowMs).toISOString()
+    ...(prevPayload || {}), resume_count: nextCount, resume_count_by_scope: { ...prevCountByScope, [scopeKey]: nextCount },
+    max_resumes: safeMax, remaining_due: remainingDue, last_remaining_due: remainingDue, scope_key: scopeKey,
+    last_remaining_by_scope: { ...prevByScope, [scopeKey]: remainingDue }, today_utc: todayUtcIso, updated_at: new Date(nowMs).toISOString()
   };
   await sql`
     INSERT INTO trends_cache (cache_kind, country, filter_key, payload, expires_at, updated_at)
@@ -153,26 +128,21 @@ async function countDuePhase1AKeywords(sql, {
   const cleanDay = /^\d{4}-\d{2}-\d{2}$/.test(String(todayUtcIso || '')) ? String(todayUtcIso) : new Date().toISOString().slice(0, 10);
   const wid = toPositiveIntOrNull(workspaceId), fid = toPositiveIntOrNull(folderId);
   const cleanBatch = String(intakeBatchId || '').trim(), terms = splitCsv(String(targetKeyword || ''), { lower: true, unique: true });
+  const scopeSql = activePhase1aKeywordScopeSql(sql, { wkAlias: 'wk', folderId: fid });
+  const dueSql = isPhase1aDueSql(sql, { wkAlias: 'wk', utcDate: cleanDay });
   const rows = await sql`
-    WITH active_serp_pairs AS (
-      SELECT kfi.workspace_id, kfi.keyword_id FROM keyword_folder_items kfi
-      JOIN keyword_folders kf ON kf.id = kfi.folder_id AND kf.workspace_id = kfi.workspace_id
-      WHERE kfi.is_active = TRUE AND ${activeSerpCampaignFilterSql(sql, 'kf')}
-        AND (${wid}::int IS NULL OR kf.workspace_id = ${wid}) AND (${fid}::int IS NULL OR kfi.folder_id = ${fid})
-      UNION
-      SELECT wk_u.workspace_id, wk_u.keyword_id FROM workspace_keywords wk_u
-      WHERE ${fid}::int IS NULL AND wk_u.is_active = TRUE AND (${wid}::int IS NULL OR wk_u.workspace_id = ${wid})
-        AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi_u WHERE kfi_u.workspace_id = wk_u.workspace_id AND kfi_u.keyword_id = wk_u.keyword_id)
-    )
-    SELECT COUNT(*)::int AS phase1a_due_count FROM active_serp_pairs p
-    JOIN tracked_keywords tk ON tk.id = p.keyword_id
-    LEFT JOIN workspace_keywords wk ON wk.workspace_id = p.workspace_id AND wk.keyword_id = p.keyword_id
-    WHERE (${terms.length > 0}::boolean = FALSE OR LOWER(tk.keyword) = ANY(${terms}::text[]))
+    SELECT COUNT(*)::int AS phase1a_due_count
+    FROM public.workspace_keywords wk
+    JOIN public.tracked_keywords tk ON tk.id = wk.keyword_id
+    WHERE wk.is_active = TRUE
+      AND (${wid}::int IS NULL OR wk.workspace_id = ${wid})
+      AND ${scopeSql}
+      AND (${terms.length > 0}::boolean = FALSE OR LOWER(tk.keyword) = ANY(${terms}::text[]))
       AND (${Boolean(cleanBatch)}::boolean = FALSE OR (
         wk.metadata->>'intake_batch_id' = ${cleanBatch}
         OR (jsonb_typeof(wk.metadata->'intake_batches') = 'object' AND wk.metadata->'intake_batches' ? ${cleanBatch})
       ))
-      AND (wk.last_crawled_at IS NULL OR (wk.last_crawled_at AT TIME ZONE 'UTC')::date < ${cleanDay}::date OR COALESCE(wk.last_crawl_status, 'pending') <> 'ok');`;
+      AND ${dueSql};`;
   return Math.max(0, Math.trunc(Number(rows?.[0]?.phase1a_due_count ?? rows?.[0]?.remaining_phase1a_due ?? rows?.[0]?.cnt ?? 0) || 0));
 }
 

@@ -112,6 +112,7 @@ export function buildAnomalyWebhookPayload(digest) {
   const alertText = [header, ...bullets].join('\n').slice(0, 1900);
   const p1a = digest?.phase1a_auth || {};
   const p1b = digest?.phase1b || {};
+  const p1bBatches = digest?.phase1b_batches || {};
   const p1bStubs = digest?.phase1b_stamped_stubs || {};
 
   return {
@@ -124,6 +125,11 @@ export function buildAnomalyWebhookPayload(digest) {
       cron_drift_minutes: digest?.cron_drift?.drift_minutes ?? null,
       pidgets_deferred: Number(p1b.pidgets_deferred || 0),
       phase1b_remaining_due: Number(p1b.remaining_due || 0),
+      phase1b_current_unfinished_batches: toNonNegInt(p1bBatches.current_unfinished_batches),
+      phase1b_current_unfinished_pins: toNonNegInt(p1bBatches.current_unfinished_pins),
+      phase1b_current_seeding_incomplete: toNonNegInt(p1bBatches.current_seeding_incomplete),
+      phase1b_stale_unfinished_batches: toNonNegInt(p1bBatches.stale_unfinished_batches),
+      phase1b_stale_unfinished_pins: toNonNegInt(p1bBatches.stale_unfinished_pins),
       phase1b_stamped_stubs_total: Number(p1b.stamped_stubs_total ?? p1bStubs.stamped_stubs_total ?? p1bStubs.stamped_stubs_today_db ?? 0),
       phase1b_stamped_stubs_today_db: Number(p1bStubs.stamped_stubs_today_db ?? p1b.stamped_stubs_today_db ?? 0),
       phase1b_same_day_attempt_skipped_total: Number(p1b.same_day_attempt_skipped_total ?? p1bStubs.total_same_day_attempt_skipped ?? 0),
@@ -137,6 +143,8 @@ export function buildAnomalyWebhookPayload(digest) {
       phase1a_uncrawled_keywords_today: toNonNegInt(p1a.uncrawled_keywords_today),
       phase1a_coverage_ratio: typeof p1a.coverage_ratio === 'number' && Number.isFinite(p1a.coverage_ratio) ? p1a.coverage_ratio : 1,
       phase1a_stranded_leases_count: toNonNegInt(p1a.stranded_leases_count),
+      phase1a_terminal_remaining_due: p1a.terminal_remaining_phase1a_due ?? null,
+      phase1a_terminal_needs_resume: p1a.terminal_needs_phase1a_resume === true,
       stage7_stage: digest?.stage7?.tail_stage || '',
       stage7_http_status: Number(digest?.stage7?.http_status || 0),
       stage7_error_count: Number(digest?.stage7?.error_count || 0),
@@ -264,7 +272,7 @@ export function renderOvernightDigestMarkdown(digest) {
     ? (typeof p1a.uncrawled_keywords_today === 'number' && Number.isFinite(p1a.uncrawled_keywords_today)
       ? Math.min(p1aActiveTotal, toNonNegInt(p1a.uncrawled_keywords_today))
       : Math.max(0, p1aActiveTotal - p1aActiveCrawled))
-    : 0;
+    : toNonNegInt(p1a.uncrawled_keywords_today);
   const p1aCovRatio = p1aActiveTotal > 0
     ? (typeof p1a.coverage_ratio === 'number' && Number.isFinite(p1a.coverage_ratio)
       ? Math.min(1, Math.max(0, p1a.coverage_ratio))
@@ -273,13 +281,15 @@ export function renderOvernightDigestMarkdown(digest) {
   const p1aStrandedLeases = toNonNegInt(p1a.stranded_leases_count);
   const p1aCoverageStr = p1aActiveTotal > 0
     ? `${p1aActiveCrawled}/${p1aActiveTotal} crawled (${(p1aCovRatio * 100).toFixed(1)}%, uncrawled=${p1aUncrawled}, stranded_leases=${p1aStrandedLeases})`
-    : (p1aStrandedLeases > 0
-      ? `0/0 crawled (uncrawled=0, stranded_leases=${p1aStrandedLeases})`
+    : ((p1aStrandedLeases > 0 || p1aUncrawled > 0 || p1a.terminal_needs_phase1a_resume === true)
+      ? `0/0 crawled (uncrawled=${p1aUncrawled}, stranded_leases=${p1aStrandedLeases}${p1a.terminal_needs_phase1a_resume === true ? ', needs_resume=true' : ''})`
       : 'n/a (0 active keywords)');
   const p1aStr = Number(p1a.cookie_enabled_workspaces || 0) > 0
     ? `clean=${p1a.clean_auth_keywords_today || 0}/${p1a.crawled_keywords_today || 0} (degraded=${p1a.degraded_keywords_today || 0}, soft_blocked=${p1a.soft_blocked_today || 0}, partial=${p1a.partial_today || 0}, missing_auth=${p1a.missing_auth_today || 0}, cookie_ws=${p1a.cookie_enabled_workspaces})`
     : 'n/a (0 cookie-enabled workspaces)';
   const p1bStubs = digest?.phase1b_stamped_stubs || {};
+  const p1bBatches = digest?.phase1b_batches || {};
+  const p1bBatchesStr = `current_unfinished=${toNonNegInt(p1bBatches.current_unfinished_batches)} (${toNonNegInt(p1bBatches.current_unfinished_pins)} pins${toNonNegInt(p1bBatches.current_seeding_incomplete) > 0 ? `, seeding_incomplete=${toNonNegInt(p1bBatches.current_seeding_incomplete)}` : ''}) · stale_prior=${toNonNegInt(p1bBatches.stale_unfinished_batches)} (${toNonNegInt(p1bBatches.stale_unfinished_pins)} pins)`;
   const stampedTotal = Number(p1b.stamped_stubs_total ?? p1bStubs.stamped_stubs_total ?? p1bStubs.stamped_stubs_today_db ?? 0);
   const stampedDb = Number(p1bStubs.stamped_stubs_today_db ?? p1b.stamped_stubs_today_db ?? 0);
   const stampedManifest = Number(p1bStubs.total_stamped_stubs ?? p1b.total_stamped_stubs ?? 0);
@@ -292,6 +302,7 @@ export function renderOvernightDigestMarkdown(digest) {
       ['Phase 1A Active Coverage', p1aCoverageStr],
       ['Phase 1A Auth-SERP Coverage', p1aStr],
       ['Phase 1B PidgetsDeferred', `${p1b.pidgets_deferred || 0} (latest transient=${p1b.latest_transient_deferred || 0}, total=${p1b.total_transient_deferred || 0}, recovered=${p1b.recovered_transient_deferred || 0}, remaining_due=${p1b.remaining_due || 0})`],
+      ['Phase 1B Work Batches', p1bBatchesStr],
       ['Phase 1B Stamped Stubs', `${stampedTotal} distinct (db_today=${stampedDb}, manifest_stamped=${stampedManifest}, same_day_attempt_skipped=${attemptSkipped})`],
       ['Stage 7 Tail Drain', `result=${sanitizeMdCell(s7.result || 'unknown')} · http=${s7.http_status || 0} · stage=${sanitizeMdCell(s7.tail_stage || 'n/a')} · dispatched=${s7.dispatched_count || 0} · errors=${s7.error_count || 0}`],
       ['Cookie Pool Health', `healthy=${cp.healthy_count || 0}/${cp.total_cookies || 0} (enabled=${cp.enabled_cookies || 0}, cooldown=${cp.cooldown_count || 0}, expired=${cp.expired_count || 0}${toNonNegInt(cp.aimd_floor_latched_count) > 0 ? `, aimd_floor_latched=${toNonNegInt(cp.aimd_floor_latched_count)}` : ''})`],

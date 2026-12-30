@@ -23,6 +23,7 @@ import {
   unwrapParens,
   splitTopLevelOp
 } from './workflow-hygiene-rules.mjs';
+import { verifyWakeShieldRuntimeHygiene } from './workflow-hygiene-wake-shield.mjs';
 
 const PG16_DIGEST_RE = /^postgres:16-alpine@sha256:[0-9a-f]{64}$/;
 const IMAGE_DIGEST_RE = /@sha256:[0-9a-f]{64}$/;
@@ -93,8 +94,9 @@ export function checkCiSecurityGates(jobs, yamlText, errors) {
   }
 }
 
-export function checkCiWorkflow(jobs, fullText, errors, { strictHardening = false } = {}) {
-  const deployJob = (jobs.get('deploy_and_verify') || []).join('\n');
+export function checkCiWorkflow(jobs, fullText, errors, { strictHardening = false, rootDir = process.cwd() } = {}) {
+  const deployLines = jobs.get('deploy_and_verify') || [];
+  const deployJob = deployLines.join('\n');
   if (!deployJob) { errors.push('ci.yml: missing deploy_and_verify job.'); return; }
   if (/scripts\/instabox-boot-sync\.sh/.test(deployJob)) errors.push('ci.yml: references retired scripts/instabox-boot-sync.sh path.');
   if (/https:\/\/api\.instabox\.sh\/v1/.test(deployJob)) errors.push('ci.yml: inline InstaBox API deploy script must be replaced with file-gated cli.mjs calls.');
@@ -161,6 +163,13 @@ export function checkCiWorkflow(jobs, fullText, errors, { strictHardening = fals
     if (!wranglerOk) errors.push('ci.yml: Step 3b must execute semver-pinned `npx --yes wrangler@4.<x>.<y> deploy --config workers/wake-shield/wrangler.toml` (forbidding @latest and git diff).');
   }
   if (!/EXPECTED_SHA:.*inputs\.mode\s*==\s*'deploy_and_verify'/.test(step4)) errors.push('ci.yml: Step 4 EXPECTED_SHA must bind github.sha on both push and deploy_and_verify dispatch.');
+  const step4Lines = splitJobSteps(deployLines).steps.find((s) => s.join('\n').includes('4. Post-Deploy Live Read-Only Verification'));
+  const step4Norm = step4Lines ? normalizeStepLines(step4Lines) : [];
+  const step4Indent = step4Lines ? (step4Lines[0].match(/^(\s*)-\s/)?.[1]?.length ?? 6) + 2 : 8;
+  if (!step4Lines || !hasYamlKeyInSection(step4Norm, step4Indent, 'env', 'REQUIRE_WAKE_SHIELD_CRON_READY', /^['"]?(?:1|true)['"]?$/i)) {
+    errors.push("ci.yml: Step 4 must set REQUIRE_WAKE_SHIELD_CRON_READY: '1' (or 'true') in env: for fail-closed Wake-Shield cron readiness.");
+  }
+  verifyWakeShieldRuntimeHygiene({ rootDir, errors });
   if (!/APP_PUBLIC_URL:.*vars\.APP_PUBLIC_URL\s*\|\|\s*secrets\.APP_PUBLIC_URL\s*\|\|\s*'https:\/\/app\.hymum\.com'/.test(step5) || !/verify-live[^\n]*--app-public-url/.test(step5)) errors.push('ci.yml: Step 5 verify-live must inject canonical APP_PUBLIC_URL for live Wake-Shield revision drift detection.');
   if (!/EXPECTED_COMMIT_SHA:.*inputs\.mode\s*==\s*'deploy_and_verify'/.test(step5)) errors.push('ci.yml: Step 5 EXPECTED_COMMIT_SHA must bind github.sha on both push and deploy_and_verify dispatch.');
 }

@@ -15,6 +15,7 @@ import { parseBoolFlag, parseOptionalWorkspaceId } from './fleet-matrix.mjs';
 import {
   collectPhase1BTelemetry,
   collectPhase1BStampedStubTelemetry,
+  collectPhase1BWorkBatchOrphans,
   collectCookiePoolTelemetry,
   collectWakeShieldState,
   collectPhase1AAuthTelemetry,
@@ -45,8 +46,29 @@ function normalizeStageResult(raw) {
 }
 
 function toNonNegInt(val) {
+  if (typeof val === 'boolean') return 0;
   const n = Number(val);
   return Number.isFinite(n) && n > 0 ? Math.trunc(n) : 0;
+}
+
+function parseExplicitNonNegIntOrNull(val) {
+  if (val === undefined || val === null || typeof val === 'boolean') return null;
+  if (typeof val === 'number') return Number.isSafeInteger(val) && val >= 0 ? val : null;
+  const trimmed = String(val).trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const n = Number(trimmed);
+  return Number.isSafeInteger(n) && n >= 0 ? n : null;
+}
+
+export function parseTerminalStage1AEnvSignals(env) {
+  const p3Res = normalizeStageResult(env?.STAGE1A_P3_RESULT);
+  const p2Res = normalizeStageResult(env?.STAGE1A_P2_RESULT);
+  const prefix = (p3Res === 'success' || p3Res === 'failure')
+    ? 'STAGE1A_P3'
+    : ((p2Res === 'success' || p2Res === 'failure') ? 'STAGE1A_P2' : 'STAGE1');
+  const terminalRemainingPhase1aDue = parseExplicitNonNegIntOrNull(env?.[`${prefix}_REMAINING_PHASE1A_DUE`]);
+  const terminalNeedsPhase1aResume = String(env?.[`${prefix}_NEEDS_PHASE1A_RESUME`] ?? '').trim().toLowerCase() === 'true';
+  return { terminalRemainingPhase1aDue, terminalNeedsPhase1aResume };
 }
 
 export function formatBytes(bytes) {
@@ -134,14 +156,36 @@ export async function collectOvernightDigestTelemetry(sql, {
   const stages = collectStageOutcomes(env);
   const cronDrift = collectCronDrift(env, safeNowMs);
   const stage7 = collectStage7Status(env);
-  const [phase1bRaw, stampedStubDb, cookiePool, wakeShieldState, phase1aAuth, database] = await Promise.all([
-    collectPhase1BTelemetry(sql, { utcDate: resolvedUtcDate, workspaceId: resolvedWid, env, warnings: telemetryWarnings }),
+  const rawRunStartedAt = env?.PREFLIGHT_RUN_STARTED_AT || '';
+  const [phase1bRaw, stampedStubDb, phase1bBatches, cookiePool, wakeShieldState, phase1aAuthRaw, database] = await Promise.all([
+    collectPhase1BTelemetry(sql, { utcDate: resolvedUtcDate, workspaceId: resolvedWid, githubRunId: resolvedRunId, runStartedAt: rawRunStartedAt, env, warnings: telemetryWarnings }),
     collectPhase1BStampedStubTelemetry(sql, { utcDate: resolvedUtcDate, workspaceId: resolvedWid, warnings: telemetryWarnings }),
+    collectPhase1BWorkBatchOrphans(sql, { utcDate: resolvedUtcDate, workspaceId: resolvedWid, runStartedAt: rawRunStartedAt, warnings: telemetryWarnings }),
     collectCookiePoolTelemetry(sql, { utcDate: resolvedUtcDate, workspaceId: resolvedWid, warnings: telemetryWarnings }),
     collectWakeShieldState(sql, { utcDate: resolvedUtcDate, triggerOrigin: cronDrift.trigger_origin, nowMs: safeNowMs, warnings: telemetryWarnings }),
     collectPhase1AAuthTelemetry(sql, { utcDate: resolvedUtcDate, workspaceId: resolvedWid, warnings: telemetryWarnings }),
     collectDatabaseGrowthTelemetry(sql, { utcDate: resolvedUtcDate, githubRunId: resolvedRunId, warnings: telemetryWarnings })
   ]);
+  const { terminalRemainingPhase1aDue, terminalNeedsPhase1aResume } = parseTerminalStage1AEnvSignals(env);
+  const p1aActiveTotal = toNonNegInt(phase1aAuthRaw?.active_keywords_total);
+  const p1aBaseUncrawled = toNonNegInt(phase1aAuthRaw?.uncrawled_keywords_today);
+  const p1aReconciledUncrawled = terminalRemainingPhase1aDue !== null
+    ? Math.max(p1aBaseUncrawled, terminalRemainingPhase1aDue)
+    : p1aBaseUncrawled;
+  const p1aReconciledCrawled = p1aActiveTotal > 0
+    ? Math.max(0, Math.min(toNonNegInt(phase1aAuthRaw?.active_crawled_today), p1aActiveTotal - p1aReconciledUncrawled))
+    : toNonNegInt(phase1aAuthRaw?.active_crawled_today);
+  const p1aReconciledRatio = p1aActiveTotal > 0
+    ? roundTo(Math.max(0, p1aActiveTotal - p1aReconciledUncrawled) / p1aActiveTotal, 4)
+    : 1;
+  const phase1aAuth = {
+    ...phase1aAuthRaw,
+    active_crawled_today: p1aReconciledCrawled,
+    uncrawled_keywords_today: p1aReconciledUncrawled,
+    coverage_ratio: p1aReconciledRatio,
+    terminal_remaining_phase1a_due: terminalRemainingPhase1aDue,
+    terminal_needs_phase1a_resume: terminalNeedsPhase1aResume
+  };
   const stampedStubsTodayDb = toNonNegInt(stampedStubDb?.stamped_stubs_today);
   const totalStampedStubs = toNonNegInt(phase1bRaw?.total_stamped_stubs);
   const totalSameDayAttemptSkipped = toNonNegInt(phase1bRaw?.total_same_day_attempt_skipped);
@@ -173,6 +217,7 @@ export async function collectOvernightDigestTelemetry(sql, {
     stages,
     cron_drift: cronDrift,
     phase1b,
+    phase1b_batches: phase1bBatches,
     phase1b_stamped_stubs: phase1bStampedStubs,
     phase1a_auth: phase1aAuth,
     stage7,
