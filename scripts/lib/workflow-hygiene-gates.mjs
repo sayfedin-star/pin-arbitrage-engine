@@ -61,6 +61,25 @@ const NONZERO_EXIT_RE = /\bexit\s+[1-9]\d*\b/;
 const isEqStr = (c, l, r) => c === `${l} == '${r}'` || c === `${l} == "${r}"`;
 const isNeqStr = (c, l, r) => c === `${l} != '${r}'` || c === `${l} != "${r}"`;
 
+function isMaintFallbackIfValid(ifVal) {
+  if (splitTopLevelOp(ifVal, '|').length !== 1) return false;
+  const andClauses = splitTopLevelOp(ifVal, '&');
+  if (!andClauses.includes('success()')) return false;
+  return andClauses.some((clause) => {
+    const orBranches = splitTopLevelOp(clause, '|');
+    if (orBranches.length !== 2) return false;
+    const hasRollup = orBranches.some((b) => isEqStr(b, 'steps.maint.outputs.rollup_refreshed', 'true'));
+    const hasDeleted = orBranches.some((b) => {
+      if (splitTopLevelOp(b, '|').length !== 1) return false;
+      const subAnd = splitTopLevelOp(b, '&');
+      return subAnd.length === 2 &&
+        subAnd.some((c) => isNeqStr(c, 'steps.maint.outputs.total_deleted', '')) &&
+        subAnd.some((c) => isNeqStr(c, 'steps.maint.outputs.total_deleted', '0'));
+    });
+    return hasRollup && hasDeleted;
+  });
+}
+
 function extractNeedsSet(headerLines) {
   const out = new Set();
   for (let i = 0; i < headerLines.length; i++) {
@@ -251,14 +270,12 @@ function checkOvernightStageTogglesAndFallback(jobs, errors) {
       }
       if (NOTIFY_FANOUT_ACTION_RE.test(stepLines.join('\n'))) {
         const ifVal = collectMultilineKeyEntries(norm, IF_KEY_SET)[0]?.value || '';
-        const andClauses = splitTopLevelOp(ifVal, '&');
         const withMap = new Map(scanYamlSectionEntries(norm, secIndent, 'with'));
         const ep = withMap.get('endpoint') || '';
         const scopes = withMap.get('scopes') || '';
         const hasAllScopes = ['domains', 'pins', 'folders', 'pulse'].every((s) => new RegExp(`\\b${s}\\b`).test(scopes));
         if (
-          andClauses.includes('success()') &&
-          andClauses.some((c) => isEqStr(c, 'steps.maint.outputs.rollup_refreshed', 'true')) &&
+          isMaintFallbackIfValid(ifVal) &&
           ep.includes('/api/cache/invalidate') &&
           !withMap.has('workspace-id') &&
           hasAllScopes
@@ -268,7 +285,7 @@ function checkOvernightStageTogglesAndFallback(jobs, errors) {
       }
     }
     if (hasMaintStep && !hasFallbackNotify) {
-      errors.push("overnight-orchestrator.yml [job:maintenance-retention]: missing Step 5 global /api/cache/invalidate fallback gated on success() && steps.maint.outputs.rollup_refreshed == 'true'.");
+      errors.push("overnight-orchestrator.yml [job:maintenance-retention]: missing Step 5 global /api/cache/invalidate fallback gated on success() && (steps.maint.outputs.rollup_refreshed == 'true' || (steps.maint.outputs.total_deleted != '' && steps.maint.outputs.total_deleted != '0')).");
     }
   }
   const digLines = jobs.get('overnight-digest');

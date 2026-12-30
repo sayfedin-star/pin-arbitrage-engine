@@ -68,7 +68,7 @@ export const DECLARED_WORKFLOW_INPUTS = Object.freeze({
   'domain-intelligence.yml': new Set([
     'mode', 'workspace_id', 'folder_id', 'max_limit', 'force_refresh', 'skip_wakeup', 'trigger_source'
   ]),
-  'overnight-orchestrator.yml': new Set(['workspace_id', 'trigger_origin', 'scheduled_for_utc']),
+  'overnight-orchestrator.yml': new Set(['workspace_id', 'trigger_origin', 'scheduled_for_utc', 'claim_daily_guard']),
   'ci.yml': new Set(['mode'])
 });
 
@@ -79,5 +79,6 @@ export const BOOLEAN_WORKFLOW_INPUTS = Object.freeze({
   'related-pins-crawler.yml': new Set(['force_recrawl']),
   'taxonomy-harvester.yml': new Set(['force_refresh', 'skip_wakeup']),
   'creator-profile-metrics.yml': new Set(['force_refresh', 'skip_wakeup']),
-  'domain-intelligence.yml': new Set(['force_refresh', 'skip_wakeup'])
+  'domain-intelligence.yml': new Set(['force_refresh', 'skip_wakeup']),
+  'overnight-orchestrator.yml': new Set(['claim_daily_guard'])
 });

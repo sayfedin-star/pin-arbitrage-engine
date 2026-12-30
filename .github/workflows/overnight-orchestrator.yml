@@ -26,6 +26,11 @@ on:
         required: false
         type: string
         default: ''
+      claim_daily_guard:
+        description: 'Claim daily run_guard on manual all-workspace runs to suppress duplicate cron runs today (never blocks manual re-runs)'
+        required: false
+        default: true
+        type: boolean
 
 concurrency:
   group: overnight-turbo-train
@@ -92,6 +97,7 @@ jobs:
           WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
           INPUT_TRIGGER_ORIGIN: ${{ inputs.trigger_origin || '' }}
           INPUT_SCHEDULED_FOR_UTC: ${{ inputs.scheduled_for_utc || '' }}
+          INPUT_CLAIM_DAILY_GUARD: ${{ inputs.claim_daily_guard }}
           GITHUB_EVENT_NAME: ${{ github.event_name }}
           GITHUB_RUN_ID: ${{ github.run_id }}
         run: node scripts/overnight-preflight.mjs
@@ -395,8 +401,8 @@ jobs:
           STAGE5_ROLLUP_RAN: ${{ needs.domain-intelligence.outputs.rollup_ran }}
         run: node scripts/maintenance-retention.mjs
 
-      - name: 5. Invalidate VPS Domains Cache (Stage 6 Rollup Fallback)
-        if: success() && steps.maint.outputs.rollup_refreshed == 'true'
+      - name: 5. Invalidate VPS Domains Cache (Stage 6 Rollup Or Retention Fallback)
+        if: success() && (steps.maint.outputs.rollup_refreshed == 'true' || (steps.maint.outputs.total_deleted != '' && steps.maint.outputs.total_deleted != '0'))
         uses: ./.github/actions/notify-fanout
         with:
           app-public-url: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
@@ -406,7 +412,7 @@ jobs:
           scopes: '["domains", "pins", "folders", "pulse"]'
           timeout-seconds: '15'
           max-attempts: '3'
-          label: 'VPS global cache invalidation [domains,pins,folders,pulse] (Stage 6 rollup fallback)'
+          label: 'VPS global cache invalidation [domains,pins,folders,pulse] (Stage 6 rollup or retention fallback)'
 
   # ============================================================================
   # STAGE 7: Zero-Minute Handoff to Overnight Tail Drain (Newborn Re-Hunt)

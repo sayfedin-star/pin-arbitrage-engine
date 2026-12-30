@@ -10,6 +10,11 @@
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { roundTo } from '../../src/utils.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
+import {
+  activePhase1aKeywordScopeSql,
+  isPhase1aCompletedFreshSql,
+  isPhase1aDueSql
+} from '../../src/modules/keywords/phase1a-due-sql.mjs';
 
 function toNonNegInt(val) {
   const n = Number(val);
@@ -26,7 +31,11 @@ export async function collectPhase1AAuthTelemetry(sql, { utcDate, workspaceId, w
     workspaces: []
   };
   if (typeof sql !== 'function') return base;
+  const cleanUtcDate = String(utcDate || '').trim() || new Date().toISOString().slice(0, 10);
   try {
+    const scopeSql = activePhase1aKeywordScopeSql(sql, { wkAlias: 'wk' });
+    const completedFreshSql = isPhase1aCompletedFreshSql(sql, { wkAlias: 'wk', utcDate: cleanUtcDate });
+    const dueSql = isPhase1aDueSql(sql, { wkAlias: 'wk', utcDate: cleanUtcDate });
     const [rows, coverageRows] = await Promise.all([
       sql`
         WITH cookie_enabled_ws AS (
@@ -42,16 +51,16 @@ export async function collectPhase1AAuthTelemetry(sql, { utcDate, workspaceId, w
         today_kw AS (
           SELECT
             cew.workspace_id, cew.enabled_cookies, wk.keyword_id, wk.last_crawl_status,
-            ((wk.last_auth_crawled_at AT TIME ZONE 'UTC')::date = ${utcDate}::date) AS auth_crawled_today
+            ((wk.last_auth_crawled_at AT TIME ZONE 'UTC')::date = ${cleanUtcDate}::date) AS auth_crawled_today
           FROM cookie_enabled_ws cew
           LEFT JOIN public.workspace_keywords wk
             ON wk.workspace_id = cew.workspace_id
            AND wk.is_active = TRUE
            AND (
-             (wk.last_crawled_at AT TIME ZONE 'UTC')::date = ${utcDate}::date
-             OR (wk.last_auth_crawled_at AT TIME ZONE 'UTC')::date = ${utcDate}::date
-             OR (wk.last_guest_crawled_at AT TIME ZONE 'UTC')::date = ${utcDate}::date
-             OR (wk.last_crawl_status IN ('soft_blocked', 'partial', 'failed') AND (wk.updated_at AT TIME ZONE 'UTC')::date = ${utcDate}::date)
+             (wk.last_crawled_at AT TIME ZONE 'UTC')::date = ${cleanUtcDate}::date
+             OR (wk.last_auth_crawled_at AT TIME ZONE 'UTC')::date = ${cleanUtcDate}::date
+             OR (wk.last_guest_crawled_at AT TIME ZONE 'UTC')::date = ${cleanUtcDate}::date
+             OR (wk.last_crawl_status IN ('soft_blocked', 'partial', 'failed') AND (wk.updated_at AT TIME ZONE 'UTC')::date = ${cleanUtcDate}::date)
            )
         )
         SELECT
@@ -72,18 +81,15 @@ export async function collectPhase1AAuthTelemetry(sql, { utcDate, workspaceId, w
       sql`
         SELECT
           COUNT(*)::int AS active_keywords_total,
-          COUNT(*) FILTER (
-            WHERE (wk.last_crawled_at AT TIME ZONE 'UTC')::date = ${utcDate}::date
-               OR (wk.last_auth_crawled_at AT TIME ZONE 'UTC')::date = ${utcDate}::date
-               OR (wk.last_guest_crawled_at AT TIME ZONE 'UTC')::date = ${utcDate}::date
-               OR (wk.last_crawl_status IN ('soft_blocked', 'partial', 'failed') AND (wk.updated_at AT TIME ZONE 'UTC')::date = ${utcDate}::date)
-          )::int AS active_crawled_today,
+          COUNT(*) FILTER (WHERE ${completedFreshSql})::int AS active_crawled_today,
+          COUNT(*) FILTER (WHERE ${dueSql})::int AS uncrawled_due_today,
           COUNT(*) FILTER (
             WHERE wk.crawl_lease_token IS NOT NULL
           )::int AS stranded_leases_count
         FROM public.workspace_keywords wk
         WHERE wk.is_active = TRUE
-          AND (${workspaceId}::int IS NULL OR wk.workspace_id = ${workspaceId}::int);
+          AND (${workspaceId}::int IS NULL OR wk.workspace_id = ${workspaceId}::int)
+          AND ${scopeSql};
       `
     ]);
 
@@ -121,10 +127,14 @@ export async function collectPhase1AAuthTelemetry(sql, { utcDate, workspaceId, w
     if (covRow && typeof covRow === 'object') {
       const activeTotal = toNonNegInt(covRow.active_keywords_total);
       const activeCrawled = Math.min(activeTotal, toNonNegInt(covRow.active_crawled_today));
+      const hasExplicitDue = covRow.uncrawled_due_today !== undefined && covRow.uncrawled_due_today !== null && Number.isFinite(Number(covRow.uncrawled_due_today));
+      const uncrawledDue = activeTotal > 0
+        ? (hasExplicitDue ? Math.min(activeTotal, toNonNegInt(covRow.uncrawled_due_today)) : Math.max(0, activeTotal - activeCrawled))
+        : 0;
       base.active_keywords_total = activeTotal;
       base.active_crawled_today = activeCrawled;
-      base.uncrawled_keywords_today = Math.max(0, activeTotal - activeCrawled);
-      base.coverage_ratio = activeTotal > 0 ? roundTo(activeCrawled / activeTotal, 4) : 1;
+      base.uncrawled_keywords_today = uncrawledDue;
+      base.coverage_ratio = activeTotal > 0 ? roundTo(Math.max(0, activeTotal - uncrawledDue) / activeTotal, 4) : 1;
       base.stranded_leases_count = toNonNegInt(covRow.stranded_leases_count);
     }
     return base;

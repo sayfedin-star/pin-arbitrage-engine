@@ -49,6 +49,24 @@ function sanitizeSummaryCell(val, maxLen = 80) {
     .slice(0, maxLen);
 }
 
+function firstNonBlankWorkspaceInput(env) {
+  for (const candidate of [env?.WORKSPACE_ID, env?.INPUT_WORKSPACE_ID, env?.INPUT_WORKSPACE_SCOPE]) {
+    if (candidate !== undefined && candidate !== null && String(candidate).trim() !== '') {
+      return candidate;
+    }
+  }
+  return undefined;
+}
+
+function parseClaimDailyGuardInput(rawVal) {
+  if (rawVal === undefined || rawVal === null) return true;
+  if (typeof rawVal === 'boolean') return rawVal;
+  const norm = String(rawVal).trim().toLowerCase();
+  if (!norm || norm === 'true' || norm === '1' || norm === 'yes') return true;
+  if (norm === 'false' || norm === '0' || norm === 'no') return false;
+  throw new Error(`Invalid INPUT_CLAIM_DAILY_GUARD boolean value: ${sanitizeSummaryCell(rawVal, 64)}`);
+}
+
 /**
  * Resolves trigger origin, UTC date, run start timestamp, scheduled slot, and workspace scope.
  */
@@ -80,8 +98,9 @@ export function resolvePreflightTriggerContext(env = process.env, { nowMs = Date
     }
   }
 
-  const workspaceId = parseOptionalWorkspaceId(env?.WORKSPACE_ID);
+  const workspaceId = parseOptionalWorkspaceId(firstNonBlankWorkspaceInput(env));
   const workspaceScope = workspaceId !== null ? String(workspaceId) : 'all';
+  const claimDailyGuard = parseClaimDailyGuardInput(env?.INPUT_CLAIM_DAILY_GUARD);
   const githubRunId = String(env?.GITHUB_RUN_ID || '').trim() || null;
 
   return {
@@ -92,6 +111,7 @@ export function resolvePreflightTriggerContext(env = process.env, { nowMs = Date
     scheduledForUtc,
     workspaceId,
     workspaceScope,
+    claimDailyGuard,
     githubRunId
   };
 }
@@ -111,11 +131,14 @@ export async function runOvernightPreflight({
   const githubOutputPath = env?.GITHUB_OUTPUT || null;
   const stepSummaryPath = env?.GITHUB_STEP_SUMMARY || null;
 
+  const effectiveClaimDailyGuard = ctx.triggerOrigin === 'manual' && ctx.workspaceScope === 'all' && ctx.claimDailyGuard;
+
   const claim = await claimOvernightDailyRunGuard(sql, {
     utcDate: ctx.utcDate,
     githubRunId: ctx.githubRunId,
     triggerOrigin: ctx.triggerOrigin,
     workspaceScope: ctx.workspaceScope,
+    claimDailyGuard: effectiveClaimDailyGuard,
     nowMs: ctx.nowMs
   });
 
@@ -252,6 +275,7 @@ export async function runOvernightPreflight({
       ['Scheduled Slot (UTC)', ctx.scheduledForUtc || 'n/a (manual)'],
       ['Run Started (UTC)', ctx.runStartedAt],
       ['Workspace Scope', ctx.workspaceScope === 'all' ? 'All Workspaces' : `Workspace #${ctx.workspaceScope}`],
+      ['Claim Daily Guard', `${effectiveClaimDailyGuard ? 'true' : 'false'}${claim?.guard_claimed ? ' (`run_guard` claimed)' : ''}`],
       ['Overnight Stages', stagesSummary],
       ['Stage 2 Creator Due', shouldRun && overnightStages.stage2_creator_sync ? (stage2HasDue ? 'Yes' : 'No (0 due)') : 'Skipped']
     ];
@@ -272,12 +296,12 @@ export async function runOvernightPreflight({
   if (shouldRun) {
     console.log(
       `[overnight-preflight] Guard claimed for ${ctx.utcDate} ` +
-      `(origin=${ctx.triggerOrigin}, scope=${ctx.workspaceScope}, scheduled=${ctx.scheduledForUtc || 'manual'}, stage2_has_due=${stage2HasDue}).`
+      `(origin=${ctx.triggerOrigin}, scope=${ctx.workspaceScope}, claim_daily_guard=${effectiveClaimDailyGuard ? 'true' : 'false'}, scheduled=${ctx.scheduledForUtc || 'manual'}, stage2_has_due=${stage2HasDue}).`
     );
   } else {
     console.log(
       `[overnight-preflight] Skipping duplicate automated run for ${ctx.utcDate} ` +
-      `(origin=${ctx.triggerOrigin}, prior_run=${sanitizeSummaryCell(claim?.existing?.github_run_id || 'unknown')}).`
+      `(origin=${ctx.triggerOrigin}, claim_daily_guard=false, prior_run=${sanitizeSummaryCell(claim?.existing?.github_run_id || 'unknown')}).`
     );
   }
 
@@ -289,6 +313,7 @@ export async function runOvernightPreflight({
     trigger_origin: ctx.triggerOrigin,
     scheduled_for_utc: ctx.scheduledForUtc,
     workspace_scope: ctx.workspaceScope,
+    claim_daily_guard: effectiveClaimDailyGuard,
     github_run_id: ctx.githubRunId,
     overnight_stages: overnightStages,
     stage2_has_due: stage2HasDue,

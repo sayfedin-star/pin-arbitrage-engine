@@ -87,6 +87,7 @@ import { runMig017Pr13Phase1BWorkBatchesPg16Tests } from './helpers/mig017-pr13-
 import { runMig018Pr14StorageStrikesAndAutolinkPg16Tests } from './helpers/mig018-pr14-storage-strikes-and-autolink-pg16-tests.mjs';
 import { runConsolidateModesPg16Tests } from './helpers/consolidate-modes-pg16-tests.mjs';
 import { runL11StrikesAndAutolinkPg16Tests } from './helpers/l11-strikes-autolink-pg16-tests.mjs';
+import { runPr16bStage8DigestAndGuardPg16Tests } from './helpers/pr16b-stage8-digest-and-guard-pg16-tests.mjs';
 
 const DATABASE_URL = String(process.env.DATABASE_URL || '').trim();
 const REQUIRE_PG16 = process.env.PAE_REQUIRE_PG16 === '1';
@@ -380,5 +381,9 @@ describe('PG16 Real-Database Integration (001..014 Canonical Schema & Behavioral
 
   it('proves PR-A L11 unified 3-strike HOT updates, force_all self-heal, Stage-4 single-pass autolink EXPLAIN & WS1===WSN finalize isolation on real PG16', async () => {
     await runL11StrikesAndAutolinkPg16Tests(sql);
+  });
+
+  it('proves PR-16B Phase-1A due-SQL SSOT parity (K=0/K=1, paused/ungrouped), Phase-1B work-batch orphans & cross-train manifest fencing, and Contract C2 manual daily run_guard takeover on real PG16', async () => {
+    await runPr16bStage8DigestAndGuardPg16Tests(sql);
   });
 });
