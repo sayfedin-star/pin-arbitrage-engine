@@ -15,6 +15,7 @@ import { clampSerpQuota } from '../../src/modules/keywords/settings.mjs';
 import { validateIntakeBatchId } from '../../src/modules/keywords/intake-helpers.mjs';
 import { getWorkspaceSettings } from '../../src/modules/workspaces/context.mjs';
 import { isCiRedactionEnabled, formatOpaqueShardLabel } from '../../src/lib/ci-redaction.mjs';
+import { PHASE1B_ENVOY_MAX_SHARDS } from '../../src/lib/cookie-runtime-policy.mjs';
 import { isWildcardTarget, parseBoolFlag, resolveOptionAShardCount, splitCsv } from './fleet-matrix.mjs';
 import { emitFleetShardPlanOutputs, serializeFleetMatrixJson, writeGitHubOutput } from './fleet-runner.mjs';
 import { resolveFleetLaneBudget } from '../../src/lib/fleet-lane-budget.mjs';
@@ -110,9 +111,7 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
   let explicitEnvSerpPins = null;
   if (envSerpPins) {
     const parsedPins = Number(envSerpPins);
-    if (!Number.isFinite(parsedPins) || parsedPins <= 0) {
-      throw new RangeError(`Invalid MAX_SERP_PINS "${envSerpPins}": must be a positive number.`);
-    }
+    if (!Number.isFinite(parsedPins) || parsedPins <= 0) throw new RangeError(`Invalid MAX_SERP_PINS "${envSerpPins}": must be a positive number.`);
     explicitEnvSerpPins = clampSerpQuota(parsedPins);
   }
   const globalFallbackSerpPins = clampSerpTopN(wsSettings?.default_serp_top_n, 25);
@@ -122,9 +121,7 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
   let maxCatalogInspect = 0;
   if (envCatalogInspect !== undefined && envCatalogInspect !== '') {
     const parsedInspect = Number(envCatalogInspect);
-    if (!Number.isFinite(parsedInspect) || parsedInspect < 0) {
-      throw new RangeError(`Invalid MAX_CATALOG_INSPECT "${envCatalogInspect}": must be a non-negative integer.`);
-    }
+    if (!Number.isFinite(parsedInspect) || parsedInspect < 0) throw new RangeError(`Invalid MAX_CATALOG_INSPECT "${envCatalogInspect}": must be a non-negative integer.`);
     maxCatalogInspect = Math.floor(parsedInspect);
   }
 
@@ -133,9 +130,7 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
   const ciRedact = isCiRedactionEnabled(env);
   const targetInputLog = intakeBatchId
     ? `<INTAKE_BATCH:${intakeBatchId}>`
-    : (isSweepAll
-      ? (rawTargetKeyword || '<EMPTY: ALL ACTIVE KEYWORDS>')
-      : (ciRedact ? `[redacted: ${commaKeywords.length} keyword(s)]` : rawTargetKeyword));
+    : (isSweepAll ? (rawTargetKeyword || '<EMPTY: ALL ACTIVE KEYWORDS>') : (ciRedact ? `[redacted: ${commaKeywords.length} keyword(s)]` : rawTargetKeyword));
 
   console.log(`[Config] Target Input:       "${targetInputLog}"`);
   console.log(`[Config] Folder ID:          "${rawFolderId || '<NONE>'}"`);
@@ -232,15 +227,13 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
       }
     } else {
       [serpTargetRows, velocityTargetRows] = await Promise.all([
-        fetchActiveSerpKeywords(sql, { workspaceId, globalFallbackSerpPins, forceRefresh }),
+        fetchActiveSerpKeywords(sql, { workspaceId, globalFallbackSerpPins, forceRefresh, todayUtcIso }),
         fetchActiveVelocityKeywords(sql, { workspaceId })
       ]);
     }
 
     const hasExpansionTargets = expansionTargetRows.length > 0;
-    if (hasExpansionTargets) {
-      expansionSummary = { enabled: true, deferred_to_stage1: true, target_count: expansionTargetRows.length, country: expansionCountry };
-    }
+    if (hasExpansionTargets) expansionSummary = { enabled: true, deferred_to_stage1: true, target_count: expansionTargetRows.length, country: expansionCountry };
     if (!enableSerpHarvest) serpTargetRows = [];
 
     const shouldCountVelocityDue = isSweepAll || velocityTargetRows.length > 0;
@@ -267,7 +260,8 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
         : 0;
       const phase1bPlan = computePhase1BWorkloadPlan({
         existingDuePinsToday, enableSerpHarvest, serpTargetRows, velocityTargetRows,
-        explicitEnvSerpPins, fallbackTopN: globalFallbackSerpPins, maxShards: laneBudget.maxShards
+        explicitEnvSerpPins, fallbackTopN: globalFallbackSerpPins,
+        maxShards: Math.min(laneBudget.maxShards, PHASE1B_ENVOY_MAX_SHARDS)
       });
       const phase1bWorkerCount = phase1bPlan.shardCount;
       const topNExtra = `Top ${explicitEnvSerpPins ?? globalFallbackSerpPins}`;
@@ -336,9 +330,7 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
 
   let manifestKey = '';
   const hasSnapshotIds = Boolean(manifestPayload && (
-    manifestPayload.serpKeywordIds.length > 0 ||
-    manifestPayload.velocityKeywordIds.length > 0 ||
-    manifestPayload.expansionKeywordIds.length > 0
+    manifestPayload.serpKeywordIds.length > 0 || manifestPayload.velocityKeywordIds.length > 0 || manifestPayload.expansionKeywordIds.length > 0
   ));
   const hasDispatchedTasks = phase1aMatrixTasks.length > 0 || matrixTasks.length > 0;
   const isOvernightZeroTaskResume = triggerSource === 'overnight' && !hasDispatchedTasks && !enableSerpHarvest;
@@ -348,11 +340,8 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
     );
     if (isFreshOperatorManualRun) {
       await resetDailyPulseScopeResumeBudget(sql, {
-        todayUtcIso,
-        workspaceId: manifestPayload.workspaceId,
-        folderId: manifestPayload.folderId,
-        targetKeyword: isSweepAll ? '' : commaKeywords.join(','),
-        intakeBatchId: manifestPayload.intakeBatchId
+        todayUtcIso, workspaceId: manifestPayload.workspaceId, folderId: manifestPayload.folderId,
+        targetKeyword: isSweepAll ? '' : commaKeywords.join(','), intakeBatchId: manifestPayload.intakeBatchId
       }).catch((err) => {
         if (isFatalPgSqlError(err)) throw err;
         console.warn('[Stage 0] Resume counter reset warning:', redactSecrets(err?.message || String(err)));
@@ -360,11 +349,12 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
     }
     const manifestTriggerSource = triggerSource || 'manual';
     const manifestScopeKey = buildDailyPulseResumeScopeKey({
-      workspaceId: manifestPayload.workspaceId,
-      folderId: manifestPayload.folderId,
-      targetKeyword: isSweepAll ? '' : commaKeywords.join(','),
-      intakeBatchId: manifestPayload.intakeBatchId
+      workspaceId: manifestPayload.workspaceId, folderId: manifestPayload.folderId,
+      targetKeyword: isSweepAll ? '' : commaKeywords.join(','), intakeBatchId: manifestPayload.intakeBatchId
     });
+    const rawGithubRunId = env.GITHUB_RUN_ID ?? null;
+    const cleanGithubRunId = (rawGithubRunId !== null && rawGithubRunId !== undefined && typeof rawGithubRunId !== 'boolean' && String(rawGithubRunId).trim())
+      ? String(rawGithubRunId).trim().slice(0, 64) : null;
     manifestKey = buildDailyPulseManifestKey({
       mode, workspaceId: manifestPayload.workspaceId, folderId: manifestPayload.folderId, intakeBatchId: manifestPayload.intakeBatchId
     });
@@ -374,18 +364,17 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
         intake_batch_id: String(manifestPayload.intakeBatchId || '').trim(),
         serp_keyword_ids: [], velocity_keyword_ids: manifestPayload.velocityKeywordIds || [], expansion_keyword_ids: [],
         target_utc_date: todayUtcIso, trigger_source: manifestTriggerSource, scope_key: manifestScopeKey,
+        ...(cleanGithubRunId ? { github_run_id: cleanGithubRunId } : {}),
         transient_deferred_count: 0, zero_tasks: true, created_at: new Date().toISOString()
       };
       await sql`
         INSERT INTO trends_cache (cache_kind, country, filter_key, payload, expires_at, updated_at)
         VALUES (${'daily_pulse_manifest'}, 'GL', ${manifestKey}, ${jsonbParam(sql, zeroPayload)}, NOW() + INTERVAL '24 hours', NOW())
-        ON CONFLICT (cache_kind, country, filter_key) DO UPDATE SET
-          payload = EXCLUDED.payload, expires_at = EXCLUDED.expires_at, updated_at = NOW();
-      `;
+        ON CONFLICT (cache_kind, country, filter_key) DO UPDATE SET payload = EXCLUDED.payload, expires_at = EXCLUDED.expires_at, updated_at = NOW();`;
     } else {
       await saveDailyPulseManifestSnapshot(sql, {
         key: manifestKey, mode, ...manifestPayload, targetUtcDate: todayUtcIso,
-        triggerSource: manifestTriggerSource, scopeKey: manifestScopeKey
+        triggerSource: manifestTriggerSource, scopeKey: manifestScopeKey, githubRunId: env.GITHUB_RUN_ID || null
       });
     }
   }

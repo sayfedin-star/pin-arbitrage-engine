@@ -377,8 +377,8 @@ describe('253.4 [P1-2] Live summary.min_target_rps Auto Adaptive Scaling on Sing
     const kwIds250 = Array.from({ length: 250 }, (_, i) => i + 1);
     const seeds250 = kwIds250.map((i) => ({ pin_id: String(740000000000 + i), workspace_id: 1 }));
     await withPatchedEnv({ COOKIE_ENCRYPTION_KEY: KEY_HEX }, async () => {
-      assert.equal(await resolvePhase1ACookieAwareCap(mkSql({ cookies: 1, rps: 3.4 }), { plannedShards: 20, workspaceId: 1, serpKeywordIds: kwIds250 }), 4);
-      assert.equal(await resolvePhase1ACookieAwareCap(mkSql({ cookies: 2, rps: 0.9 }), { plannedShards: 20, workspaceId: 1, serpKeywordIds: kwIds250 }), 6);
+      assert.equal(await resolvePhase1ACookieAwareCap(mkSql({ cookies: 1, rps: 3.4 }), { plannedShards: 20, workspaceId: 1, serpKeywordIds: kwIds250 }), 2);
+      assert.equal(await resolvePhase1ACookieAwareCap(mkSql({ cookies: 2, rps: 0.9 }), { plannedShards: 20, workspaceId: 1, serpKeywordIds: kwIds250 }), 4);
       assert.equal(await resolveRelatedCrawlCookieCap(mkSql({ cookies: 1, rps: 3.4 }), { plannedMax: 20, workspaceFilterId: 1, seeds: seeds250 }), 4);
       assert.equal(await resolveRelatedCrawlCookieCap(mkSql({ cookies: 2, rps: 0.9 }), { plannedMax: 20, workspaceFilterId: 1, seeds: seeds250 }), 6);
     });

@@ -114,7 +114,15 @@ async function proveRealPg16SeedingLifecycle(sql) {
     assert.equal(zeroRows.length, 1);
     assert.deepEqual([Number(zeroRows[0].batch_no), zeroRows[0].status, zeroRows[0].pin_ids], [-1, 'seeded', []]);
 
-    // 3. Crashed-leader expired-lease takeover on batch_no = -1
+    // 3. GHA re-run re-seeding with identical runKey after cleanupPhase1BWorkBatchesForRun (before runTakeover purges incomplete prior runs on same folder scope)
+    const cleaned = await cleanupPhase1BWorkBatchesForRun(sql, runSeeded);
+    assert.ok(cleaned >= 2);
+    const reSeeded = await ensurePhase1BWorkBatchesSeededForTest(sql, {
+      runKey: runSeeded, mode: 'folder_pin_partition', workspaceId: wsId, folderId: Number(folder.id), workerTotal: 1
+    });
+    assert.deepEqual([reSeeded.seeded, reSeeded.pinCount, reSeeded.batchCount >= 1], [true, 2, true]);
+
+    // 4. Crashed-leader expired-lease takeover on batch_no = -1
     await sql`
       INSERT INTO public.phase1b_work_batches (run_key, mode, workspace_id, folder_id, batch_no, priority_tier, pin_ids, status, claimed_by, lease_token, claimed_at, lease_until)
       VALUES (${runTakeover}, 'folder_pin_partition', ${wsId}, ${Number(folder.id)}, -1, 1, ARRAY[]::text[], 'seeding', 'dead-w1', 'dead-seed-tok', NOW() - INTERVAL '5 minutes', NOW() - INTERVAL '10 seconds');
@@ -125,14 +133,6 @@ async function proveRealPg16SeedingLifecycle(sql) {
     assert.deepEqual([t1.seeded, t1.pinCount, t1.batchCount >= 1], [true, 2, true]);
     const [afterTakeover] = await sql`SELECT status, attempt_count, lease_token FROM public.phase1b_work_batches WHERE run_key = ${runTakeover} AND batch_no = -1;`;
     assert.deepEqual([afterTakeover?.status, Number(afterTakeover?.attempt_count), afterTakeover?.lease_token], ['seeded', 1, null]);
-
-    // 4. GHA re-run re-seeding with identical runKey after cleanupPhase1BWorkBatchesForRun
-    const cleaned = await cleanupPhase1BWorkBatchesForRun(sql, runSeeded);
-    assert.ok(cleaned >= 2);
-    const reSeeded = await ensurePhase1BWorkBatchesSeededForTest(sql, {
-      runKey: runSeeded, mode: 'folder_pin_partition', workspaceId: wsId, folderId: Number(folder.id), workerTotal: 1
-    });
-    assert.deepEqual([reSeeded.seeded, reSeeded.pinCount, reSeeded.batchCount >= 1], [true, 2, true]);
   } finally {
     await sql`DELETE FROM public.phase1b_work_batches WHERE run_key = ANY(${allKeys}::text[]);`;
     if (wsId) await sql`DELETE FROM public.workspaces WHERE id = ${wsId};`;

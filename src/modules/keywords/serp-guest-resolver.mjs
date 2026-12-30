@@ -203,8 +203,10 @@ export async function resolveGuestCandidatesWithMultiSignal(sql, {
   guestCandidates = [],
   authSignatureDict = new Map(),
   ignoredPinSet = new Set(),
-  excludeIgnoredPins = true
+  excludeIgnoredPins = true,
+  skipTier3Pidgets = false
 } = {}) {
+  const disableTier3Pidgets = Boolean(skipTier3Pidgets);
   const {
     resolvedPins,
     unresolvedPins,
@@ -218,7 +220,8 @@ export async function resolveGuestCandidatesWithMultiSignal(sql, {
     ignoredPinSet,
     excludeIgnoredPins,
     maxAgeDays: 0,
-    allowPidgetsWithoutRouter: true
+    allowPidgetsWithoutRouter: !disableTier3Pidgets,
+    ...(disableTier3Pidgets ? { maxPidgetsCreators: 0 } : {})
   });
 
   let directNumeric = 0;

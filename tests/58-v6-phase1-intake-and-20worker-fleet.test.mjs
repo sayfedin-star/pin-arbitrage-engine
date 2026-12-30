@@ -353,7 +353,7 @@ describe('58. V6 Phase 1A (Unified Intake SSOT) & Phase 1B (20-Worker Fleets)', 
       return [];
     });
     assert.equal((await runKeywordFleetDispatch({ sql: makeSingleKwSql(0), env: { TARGET_KEYWORD: 'mini lamp', WORKSPACE_ID: '1', MAX_SERP_PINS: '5', RUN_KEYWORD_EXPANSION: 'false', ...dynEnv } })).taskCount, 1);
-    assert.equal((await runKeywordFleetDispatch({ sql: makeSingleKwSql(12000), env: { TARGET_KEYWORD: 'mini lamp', WORKSPACE_ID: '1', MAX_SERP_PINS: '25', RUN_KEYWORD_EXPANSION: 'false', ...dynEnv } })).taskCount, 20);
+    assert.equal((await runKeywordFleetDispatch({ sql: makeSingleKwSql(12000), env: { TARGET_KEYWORD: 'mini lamp', WORKSPACE_ID: '1', MAX_SERP_PINS: '25', RUN_KEYWORD_EXPANSION: 'false', ...dynEnv } })).taskCount, 12);
 
     const nbPlanSingle = planNewbornFleetShards({ runType: 'discovery', keywords: ['ceramic mug'] });
     assert.deepEqual([nbPlanSingle.effectiveShards, nbPlanSingle.strategy, nbPlanSingle.units.length], [7, 'multi_dimensional', 7]);

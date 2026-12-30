@@ -416,7 +416,7 @@ describe('W3.4 Mode C Concurrency Cap (<= 2) & Campaign Related Pins 40P01 Retry
     await runFolderPinPartitionMode({ sql: folderSql, cfg: { ...baseCfg, serpKeywordIdsInput: [201] }, runPhase1ASerpBatchFn: recordBatch });
 
     assert.equal(seenBatchOpts.length, 2);
-    assert.equal(seenBatchOpts[0].concurrency, 2, 'Mode C Phase-1A must cap concurrency at 2 for >= 2 keywords');
+    assert.equal(seenBatchOpts[0].concurrency, 1, 'Mode C Phase-1A must cap concurrency at 1 (PR-16A Pareto)');
     assert.equal(seenBatchOpts[1].concurrency, 1, 'Mode C Phase-1A must use concurrency 1 for 1 keyword');
   });
 

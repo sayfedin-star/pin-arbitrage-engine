@@ -301,7 +301,7 @@ describe('252.4 Multi-Workspace Dispatch Cap Sum (Phase 1A & Cluster plan-crawl)
       { workspace_id: 1, queue_depth: 40, guest_only_discovery: false, auth_max_concurrent_shards_per_cookie: null, healthy_count: 1, min_target_rps: 2.0 },
       { workspace_id: 2, queue_depth: 120, guest_only_discovery: false, auth_max_concurrent_shards_per_cookie: null, healthy_count: 5, min_target_rps: 2.0 }
     ]), { plannedShards: 20, workspaceId: null, serpKeywordIds: [1, 2, 3, 4] });
-    assert.equal(capSum1And5, 20);
+    assert.equal(capSum1And5, 12);
 
     const capSum2And6 = await resolvePhase1ACookieAwareCap(mkMultiSql([
       { workspace_id: 1, queue_depth: 40, guest_only_discovery: false, auth_max_concurrent_shards_per_cookie: 2, healthy_count: 1, min_target_rps: 2.0 },
@@ -389,13 +389,13 @@ describe('252.5 Phase 1A Work-Stealing Lease Queue, Anti-IP-Churn Affinity & Unc
       { workspaceId: 2, healthyCookieCount: 2, queueDepth: 100, minTargetRps: 2.0 },
       { workspaceId: 3, healthyCookieCount: 0, queueDepth: 80, minTargetRps: 2.0 }
     ]);
-    assert.deepEqual([baseCounts.get(1), baseCounts.get(2), baseCounts.get(3)], [2, 8, 20]);
+    assert.deepEqual([baseCounts.get(1), baseCounts.get(2), baseCounts.get(3)], [2, 4, 20]);
 
     const rampCounts = countWorkers([
       { workspaceId: 1, healthyCookieCount: 1, queueDepth: 250, minTargetRps: 3.1 },
       { workspaceId: 2, healthyCookieCount: 0, queueDepth: 40 }
     ]);
-    assert.deepEqual([rampCounts.get(1), rampCounts.get(2)], [4, 20]);
+    assert.deepEqual([rampCounts.get(1), rampCounts.get(2)], [2, 20]);
 
     // Pre-claimed leaseToken pass-through into crawlFn via runPhase1ASerpHarvestForKeyword
     const preToken = '11111111-2222-4333-8444-555555555555';

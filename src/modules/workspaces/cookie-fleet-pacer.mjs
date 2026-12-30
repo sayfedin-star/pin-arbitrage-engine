@@ -73,7 +73,7 @@ export function recordSlotLatencyAndCheckStepDown(slot, latencyMs) {
 }
 
 /** Evaluates AIMD additive recovery (`+0.15` every `20` OKs) & `60`-OK strike decay from the existing wire-RTT window without re-pushing or re-triggering step-down. */
-export function evaluateAimdSuccessProposal(slot, { softBlockStrikes = 0 } = {}) {
+export function evaluateAimdSuccessProposal(slot, { softBlockStrikes = 0, maxRps = AIMD_RPS_POLICY.maxRps } = {}) {
   if (!slot || typeof slot !== 'object') return { action: 'none', shouldCas: false, p95Ms: 0 };
   const samples = Array.isArray(slot.recentLatenciesMs) ? slot.recentLatenciesMs : [];
   const hasFullWindow = samples.length >= AIMD_RPS_POLICY.latencyWindow;
@@ -82,6 +82,7 @@ export function evaluateAimdSuccessProposal(slot, { softBlockStrikes = 0 } = {})
     slot.consecutiveHealthyCount = 0;
     return { action: 'none', shouldCas: false, p95Ms };
   }
+  const effectiveMax = clampAimdRps(maxRps, AIMD_RPS_POLICY.maxRps);
   const curRps = clampAimdRps(slot.aimdTargetRps, AIMD_RPS_POLICY.defaultRps);
   const p95CeilingMs = curRps < AIMD_RPS_POLICY.defaultRps ? AIMD_RPS_POLICY.p95RecoveryMaxMs : AIMD_RPS_POLICY.p95HealthyCeilingMs;
   if (hasFullWindow && p95Ms >= p95CeilingMs) return { action: 'none', shouldCas: false, p95Ms };
@@ -93,9 +94,10 @@ export function evaluateAimdSuccessProposal(slot, { softBlockStrikes = 0 } = {})
     nextHealthy >= AIMD_RPS_POLICY.healthyWindow && (nextHealthy % AIMD_RPS_POLICY.healthyWindow === 0) &&
     hasFullWindow && p95Ms < p95CeilingMs
   );
-  const rawNextRps = canIncrease ? clampAimdRps(curRps + AIMD_RPS_POLICY.additiveStepRps, curRps) : curRps;
+  const uncappedNext = canIncrease ? clampAimdRps(curRps + AIMD_RPS_POLICY.additiveStepRps, curRps) : curRps;
+  const rawNextRps = Math.min(effectiveMax, uncappedNext);
   const nextTargetRps = (canIncrease && curRps < AIMD_RPS_POLICY.defaultRps && p95Ms >= AIMD_RPS_POLICY.p95HealthyCeilingMs)
-    ? Math.min(AIMD_RPS_POLICY.defaultRps, rawNextRps) : rawNextRps;
+    ? Math.min(effectiveMax, AIMD_RPS_POLICY.defaultRps, rawNextRps) : rawNextRps;
   const rpsIncreased = nextTargetRps > curRps;
   const canDecayLatency = samples.length === 0 || p95Ms < AIMD_RPS_POLICY.p95HealthyCeilingMs;
   const shouldDecay = curStrikes > 0 && nextHealthy >= AIMD_RPS_POLICY.strikeDecayHealthyWindow && canDecayLatency;
@@ -226,7 +228,11 @@ export function createCookieFleetPacer({
   const enabled = Boolean(cfg?.enabled === true);
   const cleanShard = toNonNegInt(shardIndex, 0);
   const activeShards = Math.max(1, Math.floor(clampNum(cfg?.activeShards, 1, 1, 1000)));
-  const baseSafeRps = clampAimdRps(cfg?.safeRpsPerCookie, AIMD_RPS_POLICY.defaultRps);
+  const rawMaxRps = parseStrictFiniteNumber(cfg?.maxRpsPerCookie);
+  const hasExplicitMaxRps = rawMaxRps !== null;
+  const effectiveMaxRps = hasExplicitMaxRps ? clampAimdRps(rawMaxRps, AIMD_RPS_POLICY.maxRps) : AIMD_RPS_POLICY.maxRps;
+  const capSlotRps = (rps) => (hasExplicitMaxRps ? Math.min(effectiveMaxRps, rps) : rps);
+  const baseSafeRps = Math.min(effectiveMaxRps, clampAimdRps(cfg?.safeRpsPerCookie, AIMD_RPS_POLICY.defaultRps));
   const maxCumulativeCooldownWaitMs = Math.floor(clampNum(cfg?.maxCumulativeCooldownWaitMs, DEFAULT_MAX_CUMULATIVE_COOLDOWN_WAIT_MS, 0, DEFAULT_MAX_CUMULATIVE_COOLDOWN_WAIT_MS));
   const effectiveNowFn = typeof nowFn === 'function' ? nowFn : Date.now;
   const effectiveRandomFn = typeof randomFn === 'function' ? randomFn : Math.random;
@@ -239,19 +245,20 @@ export function createCookieFleetPacer({
     const cid = parseStrictFiniteNumber(slot?.id ?? slot?.cookieId);
     if (cid === null || !Number.isInteger(cid) || cid <= 0) return null;
     let entry = stateById.get(cid);
-    const slotRps = slot?.aimdSyncedFromDb ? clampAimdRps(slot.aimdTargetRps, baseSafeRps) : clampAimdRps(cfg?.safeRpsPerCookie ?? slot?.aimdTargetRps, baseSafeRps);
+    const slotRps = capSlotRps(slot?.aimdSyncedFromDb ? clampAimdRps(slot.aimdTargetRps, baseSafeRps) : clampAimdRps(cfg?.safeRpsPerCookie ?? slot?.aimdTargetRps, baseSafeRps));
     if (!entry) {
       entry = { cookieId: cid, safeRps: slotRps, strikes: 0, escalations: 0, wasCooling: (parseStrictFiniteNumber(slot?.cooldownUntilMs) ?? 0) > initNow, needsWakeupStagger: false };
       stateById.set(cid, entry);
       if (slot && typeof slot === 'object') { slot.aimdTargetRps = entry.safeRps; slot.safeRps = entry.safeRps; }
     } else if (slot && parseStrictFiniteNumber(slot.aimdTargetRps) !== null) {
-      entry.safeRps = clampAimdRps(slot.aimdTargetRps, entry.safeRps);
+      entry.safeRps = capSlotRps(clampAimdRps(slot.aimdTargetRps, entry.safeRps));
+      if (hasExplicitMaxRps) slot.safeRps = entry.safeRps;
     }
     return entry;
   };
   for (const s of slotList) ensureSlotState(s);
 
-  const syncSlotAimd = (slot) => { const entry = ensureSlotState(slot); if (entry && slot) { entry.safeRps = clampAimdRps(slot.aimdTargetRps, entry.safeRps); slot.safeRps = entry.safeRps; } };
+  const syncSlotAimd = (slot) => { const entry = ensureSlotState(slot); if (entry && slot) { entry.safeRps = capSlotRps(clampAimdRps(slot.aimdTargetRps, entry.safeRps)); slot.safeRps = entry.safeRps; } };
   const getSoftBlockStrikes = (cookieId) => { const cid = parseStrictFiniteNumber(cookieId); return cid !== null ? (stateById.get(cid)?.strikes || 0) : 0; };
   const markSlotEnteredCooldown = (cookieId) => { const cid = parseStrictFiniteNumber(cookieId); const entry = cid !== null ? stateById.get(cid) : null; if (entry) { entry.wasCooling = true; entry.needsWakeupStagger = true; } };
 
@@ -367,7 +374,7 @@ export function createCookieFleetPacer({
   };
 
   return {
-    enabled, activeShards, baseSafeRps, maxCumulativeCooldownWaitMs,
+    enabled, activeShards, baseSafeRps, maxRpsPerCookie: effectiveMaxRps, maxCumulativeCooldownWaitMs,
     syncSlotAimd, getSoftBlockStrikes, getEffectiveCookieCount, syncCoolingStates,
     markSlotEnteredCooldown, computePhaseStaggerMs, getPacingConfig, evaluateGuestOracleOutcome
   };

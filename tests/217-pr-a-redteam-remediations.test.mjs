@@ -115,7 +115,7 @@ describe('217.1 [P0-1] Manual Phase-1B Catch-Up 20-Shard Scaling & Clean Same-Da
       sql: makeCatchupSql(),
       env: { WORKSPACE_ID: 'all', ENABLE_SERP_HARVEST: 'false', TRIGGER_SOURCE: 'manual' }
     });
-    assert.deepEqual([manualCatchup.phase1aTaskCount, manualCatchup.phase1bTaskCount, manualCatchup.laneBudget.maxShards], [0, 19, 20]);
+    assert.deepEqual([manualCatchup.phase1aTaskCount, manualCatchup.phase1bTaskCount, manualCatchup.laneBudget.maxShards], [0, 12, 20]);
     assert.equal(resumeRow, null);
 
     // 3. Active overnight collision STILL caps manual Phase-1B-only sweep to <= 4 shards
@@ -136,7 +136,7 @@ describe('217.1 [P0-1] Manual Phase-1B Catch-Up 20-Shard Scaling & Clean Same-Da
       sql: makeCatchupSql(),
       env: { WORKSPACE_ID: 'all', ENABLE_SERP_HARVEST: 'false', TRIGGER_SOURCE: 'self_resume' }
     });
-    assert.deepEqual([selfResumeDisp.phase1bTaskCount, resumeRow.resume_count, resumeRow.resume_count_by_scope['wall:global']], [19, 1, 1]);
+    assert.deepEqual([selfResumeDisp.phase1bTaskCount, resumeRow.resume_count, resumeRow.resume_count_by_scope['wall:global']], [12, 1, 1]);
 
     // 5. POST /api/keywords/dispatch-workflow forwards trigger_source='self_resume' for machine daily_pulse_self_resume callbacks
     const ghDispatches = [];

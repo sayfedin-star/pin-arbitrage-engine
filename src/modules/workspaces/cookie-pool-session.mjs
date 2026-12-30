@@ -1,14 +1,11 @@
 /**
- * src/modules/workspaces/cookie-pool-session.mjs
- *
- * Layer-3 Unified `CookieSessionRuntime` SSOT (`<= 418 NL`, 0 SCCs):
- * Single-cookie & multi-cookie pool runtime with `DEFAULT_GUARD_TTL_MS = 2_500`,
- * Generation-CAS AIMD RPS persistence, anti-stampede failover, and per-cookie telemetry flushes.
+ * src/modules/workspaces/cookie-pool-session.mjs — Layer-3 Unified `CookieSessionRuntime` SSOT
+ * (`<= 405 NL`, 0 SCCs): `DEFAULT_GUARD_TTL_MS = 2_500`, Generation-CAS AIMD RPS, failover & telemetry flushes.
  */
 
 import { parseStrictPositiveInt } from '../../lib/validators.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
-import { AIMD_RPS_POLICY } from '../../lib/cookie-runtime-policy.mjs';
+import { AIMD_RPS_POLICY, parseStrictFiniteNumber } from '../../lib/cookie-runtime-policy.mjs';
 import { AuthCookieUnavailableError, createPinterestAuthCircuitBreaker, globalPinterestAuthCircuitBreaker } from '../../core/pinterest/circuit-breaker-hosts.mjs';
 import {
   buildPoolCookieSource, toAuthTsMs, toAuthIsoOrNull, fetchPoolHealthRowsSql, fetchSingleCookieHealthSql,
@@ -30,11 +27,9 @@ import {
 import { orderPoolForShard } from './cookie-pool.mjs';
 
 const DEFAULT_MAX_COOLDOWN_WAIT_MS = 125_000;
+const parseOptionalMaxWaitMs = (raw) => { const n = parseStrictFiniteNumber(raw); return n !== null && n >= 0 ? Math.floor(n) : null; };
 
-/**
- * Unified single-cookie & multi-cookie `CookieSessionRuntime`.
- * Accepts `(sql, workspaceId, opts)` or single-object `({ sql, workspaceId, ... })`.
- */
+/** Unified single-cookie & multi-cookie `CookieSessionRuntime` (`(sql, workspaceId, opts)` or `({ sql, ... })`). */
 export function createCookiePoolSession(sqlOrOpts = null, workspaceIdArg = null, optsArg = {}) {
   const isObjArg = Boolean(sqlOrOpts && typeof sqlOrOpts === 'object' && typeof sqlOrOpts !== 'function');
   const isSecondObj = !isObjArg && Boolean(workspaceIdArg && typeof workspaceIdArg === 'object' && !Array.isArray(workspaceIdArg));
@@ -269,7 +264,7 @@ export function createCookiePoolSession(sqlOrOpts = null, workspaceIdArg = null,
           else if (lat.brownoutActive) latTriggered = true;
         }
         if (!latTriggered) {
-          const aimdProp = evaluateAimdSuccessProposal(slot, { softBlockStrikes: pacer.getSoftBlockStrikes(slot.id) });
+          const aimdProp = evaluateAimdSuccessProposal(slot, { softBlockStrikes: pacer.getSoftBlockStrikes(slot.id), maxRps: pacer.maxRpsPerCookie });
           if (aimdProp.shouldCas) await persistAimdCas(slot, aimdProp, { nowMs: now, reason: aimdProp.reason });
         }
         if (res.shouldFlushTelemetry) await flushTelemetry();
@@ -317,7 +312,8 @@ export function createCookiePoolSession(sqlOrOpts = null, workspaceIdArg = null,
     const blocked = classifyAt(hasExplicitNow ? now : resolveNow());
     if (!blocked.soonest) return blocked.blockedResult;
     const { soonest, minCooldownUntilMs, waitMs } = blocked;
-    const requestedCap = (maxCooldownWaitMs !== undefined && maxCooldownWaitMs !== null) ? Math.max(0, Math.floor(Number(maxCooldownWaitMs) || 0)) : (pacer.enabled ? maxCumulativeWaitMs : DEFAULT_MAX_COOLDOWN_WAIT_MS);
+    const explicitCap = parseOptionalMaxWaitMs(maxCooldownWaitMs);
+    const requestedCap = explicitCap !== null ? explicitCap : (pacer.enabled ? maxCumulativeWaitMs : DEFAULT_MAX_COOLDOWN_WAIT_MS);
     const releaseCooledSlot = (wakeNow) => {
       if (soonest.cooldownUntilMs <= minCooldownUntilMs) soonest.cooldownUntilMs = 0;
       if (soonest.cooldownUntilMs <= wakeNow && soonest.circuitBreaker?.isOpen?.(wakeNow) && /429|403/i.test(String(soonest.circuitBreaker.lastTripReason || ''))) soonest.circuitBreaker.reset();
@@ -340,6 +336,7 @@ export function createCookiePoolSession(sqlOrOpts = null, workspaceIdArg = null,
   };
 
   const runWithCookieFailover = async (fn, { allowSleepWhenAllCooling = true, maxCooldownWaitMs = undefined, signal = null } = {}) => {
+    const explicitCap = parseOptionalMaxWaitMs(maxCooldownWaitMs);
     const excludeIds = new Set();
     let [sleptForCooldown, lastResult] = [false, null];
     const maxRounds = Math.max(1, slots.length + 1);
@@ -350,7 +347,7 @@ export function createCookiePoolSession(sqlOrOpts = null, workspaceIdArg = null,
         sleptForCooldown = true;
         const sleepNow = resolveNow();
         for (const id of excludeIds) if ((slotById.get(id)?.cooldownUntilMs || 0) > sleepNow) excludeIds.delete(id);
-        sel = await selectActiveCookie({ allowSleepWhenAllCooling: true, maxCooldownWaitMs, excludeIds, signal });
+        sel = await selectActiveCookie({ allowSleepWhenAllCooling: true, ...(explicitCap !== null ? { maxCooldownWaitMs: explicitCap } : {}), excludeIds, signal });
       }
       if (!sel.ok) {
         return {
@@ -382,8 +379,7 @@ export function createCookiePoolSession(sqlOrOpts = null, workspaceIdArg = null,
     get size() { return slots.length; },
     get cumulativeCooldownWaitMs() { return cooldownCoordinator.cumulativeWaitMs; },
     hasEligibleSlot: () => slots.some((s) => s.isEnabled && !s.expired && !s.degraded),
-    getSlotById: (id) => slotById.get(Number(id)) || null,
-    getActiveSlot,
+    getSlotById: (id) => slotById.get(Number(id)) || null, getActiveSlot,
     getActiveCookie: ({ nowMs = undefined } = {}) => { const s = pickReadySlot(resolveNow(nowMs)); return s ? buildSelectedSlot(s) : null; },
     getActiveAimdTargetRps: ({ cookieId: cidArg = null, nowMs = undefined } = {}) => {
       const s = cidArg != null ? slotById.get(Number(cidArg)) : getActiveSlot({ nowMs });
@@ -395,12 +391,10 @@ export function createCookiePoolSession(sqlOrOpts = null, workspaceIdArg = null,
     recordSoftBlockStrike, recordSerpGuestOracleOutcome: (opts = {}) => recordSoftBlockStrike(opts),
     notifyCookieSwitch, syncFromDb, refreshPoolHealth: syncFromDb, selectActiveCookie, runWithCookieFailover, flushTelemetry,
     getTelemetry: ({ nowMs = undefined } = {}) => {
-      const now = resolveNow(nowMs);
-      const active = getActiveSlot({ nowMs: now });
+      const now = resolveNow(nowMs), active = getActiveSlot({ nowMs: now });
       const activeRps = active ? Number(active.aimdTargetRps || AIMD_RPS_POLICY.defaultRps) : AIMD_RPS_POLICY.defaultRps;
       return buildPoolSessionTelemetry({
-        workspaceId: wid, shardIndex: cleanShard, slots, activeCookieId: active?.cookieId ?? active?.id ?? null,
-        activeAimdTargetRps: activeRps,
+        workspaceId: wid, shardIndex: cleanShard, slots, activeCookieId: active?.cookieId ?? active?.id ?? null, activeAimdTargetRps: activeRps,
         workerPacingRps: computePerWorkerPacingRps(activeRps, Math.ceil(pacer.activeShards / Math.max(1, pacer.getEffectiveCookieCount(now)))),
         cumulativeCooldownWaitMs: cooldownCoordinator.cumulativeWaitMs, nowMs: now
       });
@@ -408,6 +402,4 @@ export function createCookiePoolSession(sqlOrOpts = null, workspaceIdArg = null,
   };
 }
 
-export function createShardCookiePoolSession(opts = {}) {
-  return createCookiePoolSession(opts);
-}
+export const createShardCookiePoolSession = (opts = {}) => createCookiePoolSession(opts);

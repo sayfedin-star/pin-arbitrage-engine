@@ -1,9 +1,6 @@
 /**
- * src/core/pinterest/client.mjs
- *
- * Canonical Core Pinterest Two-Zone Client, 4-Host Isolated Circuit Breakers,
- * Live AIMD Concurrency Gating, Undici-ABI-Safe Per-Origin Dispatcher Resolver,
- * and Unified `pinterestFetch` / `pinterestRequestJson` (`< 420 LOC`, zero SQL / `src/modules/`).
+ * src/core/pinterest/client.mjs — Layer-2 Core Pinterest Two-Zone Client, 4-Host Isolated Circuit Breakers,
+ * Live AIMD Concurrency Gating, Per-Origin Dispatcher Resolver & Unified `pinterestFetch`/`pinterestRequestJson`.
  */
 
 import { redactSecrets } from '../../http/security-and-response.mjs';
@@ -127,11 +124,7 @@ function buildTimeoutControl(effectiveTimeoutMs, callerSignal) {
 const LOCAL_CLIENT_TYPE_ERROR_RE = /ByteString|Invalid URL|invalid header|Header name|Failed to parse URL|ERR_INVALID_URL|not a valid HTTP method|cannot have body/i;
 const NETWORK_CAUSE_CODE_RE = /^(?:E[A-Z0-9_]+|UND_ERR_|ERR_TLS_|ERR_SSL_|HPE_)/i;
 
-/**
- * Returns true strictly for local client-side `TypeError`s (invalid URL, WebIDL `ByteString`,
- * malformed header/RequestInit) and strictly false for actual network `TypeError('fetch failed')`
- * or socket/DNS/TLS failures so host circuit breakers are never poisoned by local request bugs.
- */
+/** True strictly for local client request TypeErrors (never network `fetch failed` or socket/DNS/TLS errors). */
 export function isLocalClientRequestTypeError(err) {
   if (!err || (!(err instanceof TypeError) && err?.name !== 'TypeError')) return false;
   if (err?.code === 'ERR_INVALID_URL') return true;
@@ -273,12 +266,12 @@ export async function pinterestFetch(url, options = {}) {
 
   let res;
   try {
+    assertPreWireReady();
     const hookPacing = hasAuthCookieHeader ? authHooks?.getPacingConfig?.() : null;
     const paceOpts = {
       ...(hookPacing?.pacingKey ? { pacingKey: hookPacing.pacingKey } : {}),
       ...(hookPacing?.minMs !== undefined ? { minMs: hookPacing.minMs } : {}),
-      ...(hookPacing?.maxMs !== undefined ? { maxMs: hookPacing.maxMs } : {}),
-      signal: callerSignal
+      ...(hookPacing?.maxMs !== undefined ? { maxMs: hookPacing.maxMs } : {}), signal: callerSignal
     };
     if (aimdController?.paceHostRequest) await aimdController.paceHostRequest(aimdLane, paceOpts);
     else if (aimdLane === PINTEREST_HOSTS.WWW_AUTH && aimdController?.paceAuthRequest) await aimdController.paceAuthRequest(aimdLane, paceOpts);

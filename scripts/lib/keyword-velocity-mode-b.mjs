@@ -7,6 +7,7 @@
  */
 
 import { sleepAbortable } from '../../src/utils.mjs';
+import { PHASE1A_PARETO_POLICY } from '../../src/lib/cookie-runtime-policy.mjs';
 import { redactKeyword } from '../../src/lib/ci-redaction.mjs';
 import { appendStepSummary } from './fleet-runner.mjs';
 import { resolveKeywordCampaignSwitches } from './keyword-fleet-dispatch-queries.mjs';
@@ -17,6 +18,8 @@ import {
 import { shouldFailVelocitySliceExit } from './keyword-velocity-phase1b.mjs';
 import { runPhase1BDynamicQueueWorker } from './phase1b-work-batches.mjs';
 import { resolvePhase1BEmptyAnnotationRetryConfig } from './keyword-velocity-hydrate.mjs';
+
+const isTestEnv = () => process.env.NODE_ENV === 'test' || Boolean(process.env.NODE_TEST_CONTEXT);
 
 export async function runSingleKeywordPartitionMode({ sql, signal = null, cfg }) {
   const {
@@ -79,7 +82,7 @@ export async function runSingleKeywordPartitionMode({ sql, signal = null, cfg })
   if (runPhase1A && effectiveSerpHarvest && !signal?.aborted) {
     if (workerIndex === 0) {
       const batchRes = await runPhase1ASerpBatch(sql, [kwRow.id], {
-        concurrency: 1, cookie, explicitMaxSerpPins,
+        concurrency: PHASE1A_PARETO_POLICY.concurrency, cookie, explicitMaxSerpPins,
         explicitWorkspaceId: workspaceIdInput, redactCtx: kwRedactCtx, signal,
         workerIndex: 0, workerTotal: 1
       });
@@ -109,8 +112,8 @@ export async function runSingleKeywordPartitionMode({ sql, signal = null, cfg })
     console.log(`[Phase 1B] Velocity tracking disabled for ${redactKeyword(kwRow.keyword, { id: kwRow.id })}. Skipping Phase 1B.`);
     return;
   }
-  if (workerTotal > 1 && workerIndex > 0) {
-    await sleepAbortable(Math.min(1200, workerIndex * 60), signal).catch((err) => {
+  if (workerTotal > 1 && workerIndex > 0 && !isTestEnv()) {
+    await sleepAbortable(Math.min(15_000, workerIndex * 850), signal).catch((err) => {
       if (!signal?.aborted) throw err;
     });
   }

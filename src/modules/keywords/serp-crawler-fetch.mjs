@@ -26,7 +26,7 @@ export async function fetchSerpSearchPages({
   query, rawCookie = '', mode = null, cookieId = null, cookieSource = '',
   initialConsecutive412 = null, targetCount = 25, maxPages = null,
   excludePromoted = true, excludeBoardsAndSuggestions = true, excludeIgnoredPins = true,
-  ignoredPinSet = new Set(), skipTopEnrich = false, onHeartbeat = null, authHooks = null, signal = null
+  ignoredPinSet = new Set(), onHeartbeat = null, authHooks = null, signal = null
 }) {
   const cleanCookie = typeof rawCookie === 'string' ? rawCookie.trim() : '';
   const requestedMode = mode === 'guest' ? 'guest' : (mode === 'auth' ? 'auth' : (cleanCookie ? 'auth' : 'guest'));
@@ -52,9 +52,7 @@ export async function fetchSerpSearchPages({
   const hasAuthHooks = Boolean(useAuthZone && authHooks && typeof authHooks.getState === 'function');
   let consecutive412 = hasAuthHooks
     ? Number(authHooks.getState()?.consecutive412Count || 0)
-    : (initialConsecutive412 !== null && Number.isFinite(Number(initialConsecutive412))
-        ? Math.max(0, Math.floor(Number(initialConsecutive412)))
-        : 0);
+    : (initialConsecutive412 !== null && Number.isFinite(Number(initialConsecutive412)) ? Math.max(0, Math.floor(Number(initialConsecutive412))) : 0);
   const fetchAuthHooks = useAuthZone && authHooks
     ? Object.create(authHooks, { onAuthSuccess: { value: undefined, configurable: true } })
     : null;
@@ -68,7 +66,10 @@ export async function fetchSerpSearchPages({
     const st = Number(blk?.status || 429) || 429;
     authLocalBlocked = true; authLocalBlockStatus = st;
     authLocalBlockReason = String(blk?.reason || (st === 429 ? 'AUTH_COOLDOWN_ACTIVE' : 'AUTH_COOKIE_UNAVAILABLE'));
-    if (st === 429) { authRateLimited = true; authRateLimitStatus = 429; authRetryAfterSec = Number(blk?.retryAfterSec || 90) || 90; }
+    if (st === 429) {
+      authRateLimited = true; authRateLimitStatus = 429;
+      authRetryAfterSec = Number.isFinite(Number(blk?.retryAfterSec)) && Number(blk.retryAfterSec) > 0 ? Number(blk.retryAfterSec) : null;
+    }
     paginationAbortedByHttp = true;
   };
 
@@ -208,11 +209,6 @@ export async function fetchSerpSearchPages({
       if (!canContinue) break;
       bookmark = nextBookmark;
       page++;
-
-      if (!useAuthZone && organicPinsCollected < safeTargetCount && page <= effectiveMaxPages) {
-        const jitter = skipTopEnrich ? (800 + Math.floor(Math.random() * 600)) : (2500 + Math.floor(Math.random() * 1500));
-        await sleepAbortable(isTestEnv() ? 0 : jitter, signal);
-      }
       if (onHeartbeat && Date.now() - lastHeartbeatTime > 25000) {
         await onHeartbeat();
         lastHeartbeatTime = Date.now();
@@ -299,10 +295,7 @@ export async function loadSerpBaselines(sql, { kid, workspaceId = 1, seenPagingI
 
     if (s.guest_rank_position != null && Number(s.guest_rank_position) >= 1) {
       guestImmediateSnapshots.push(s);
-      guestImmediateMap.set(pid, {
-        guestRank: Number(s.guest_rank_position),
-        guestSeenCount: Number(s.guest_seen_count || 0)
-      });
+      guestImmediateMap.set(pid, { guestRank: Number(s.guest_rank_position), guestSeenCount: Number(s.guest_seen_count || 0) });
     }
 
     if (s.rank_position != null && Number(s.rank_position) >= 1) {
@@ -318,16 +311,9 @@ export async function loadSerpBaselines(sql, { kid, workspaceId = 1, seenPagingI
         authLastSeenAt: s.auth_last_seen_at || s.crawled_at, createdAt: s.crawled_at,
         created_at_pinterest: s.created_at_pinterest, creation_method: s.creation_method, is_deep_hydrated: Boolean(s.is_deep_hydrated)
       });
-      const snapDateStr = s.crawled_at instanceof Date
-        ? s.crawled_at.toISOString().slice(0, 10)
-        : (s.crawled_at ? String(s.crawled_at).slice(0, 10) : todayIsoDate);
+      const snapDateStr = s.crawled_at instanceof Date ? s.crawled_at.toISOString().slice(0, 10) : (s.crawled_at ? String(s.crawled_at).slice(0, 10) : todayIsoDate);
       if (snapDateStr && snapDateStr < todayIsoDate && s.save_count != null) {
-        baselineMap.set(pid, {
-          saves: Number(s.save_count),
-          repins: s.repin_count != null ? Number(s.repin_count) : null,
-          date: snapDateStr,
-          is_hydrated: Boolean(s.is_deep_hydrated)
-        });
+        baselineMap.set(pid, { saves: Number(s.save_count), repins: s.repin_count != null ? Number(s.repin_count) : null, date: snapDateStr, is_hydrated: Boolean(s.is_deep_hydrated) });
         if (!baselineSnapshotDate) baselineSnapshotDate = new Date(snapDateStr);
       }
     }
@@ -386,13 +372,7 @@ export async function loadSerpBaselines(sql, { kid, workspaceId = 1, seenPagingI
       // Enforce workspace anchor floor: never borrow another workspace's snapshot prior to this workspace's discovery date
       const pinAnchor = pinWorkspaceFirstSeenDateMap.get(pid) || workspaceAnchorDate || todayIsoDate;
       if (pmDateStr && pmDateStr < todayIsoDate && pmDateStr >= pinAnchor) {
-        baselineMap.set(pid, {
-          saves: pm.save_count != null ? Number(pm.save_count) : null,
-          repins: pm.repin_count != null ? Number(pm.repin_count) : null,
-          date: pmDateStr,
-          is_hydrated: Boolean(pm.is_hydrated),
-          fromDailyMetrics: true
-        });
+        baselineMap.set(pid, { saves: pm.save_count != null ? Number(pm.save_count) : null, repins: pm.repin_count != null ? Number(pm.repin_count) : null, date: pmDateStr, is_hydrated: Boolean(pm.is_hydrated), fromDailyMetrics: true });
         if (!baselineSnapshotDate) baselineSnapshotDate = new Date(pmDateStr);
       }
     }

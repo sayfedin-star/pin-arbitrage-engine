@@ -10,7 +10,8 @@
 import crypto from 'node:crypto';
 import { withDbRetry } from '../../src/db/client.mjs';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
-import { resolveEffectiveZoneAShardCap } from '../../src/lib/cookie-runtime-policy.mjs';
+import { resolvePhase1AZoneAShardCap } from '../../src/lib/cookie-runtime-policy.mjs';
+import { isPhase1aCompletedFreshSql } from '../../src/modules/keywords/phase1a-due-sql.mjs';
 import { activeSerpCampaignFilterSql } from '../../src/lib/sql-guards.mjs';
 import { toPositiveIntOrNull } from './fleet-matrix.mjs';
 
@@ -21,56 +22,40 @@ const MAX_CLAIM_BATCH_SIZE = 100;
 const MIN_LEASE_TTL_SECONDS = 30;
 const MAX_LEASE_TTL_SECONDS = 3600;
 const DEFAULT_MAX_SWEEP_BATCHES = 10_000;
+const SWEEP_CLAIM_MODE_PRIORITY = Object.freeze(['dual', 'auth_only', 'guest_fallback', 'guest_only']);
+const VALID_SWEEP_CLAIM_MODES = new Set(SWEEP_CLAIM_MODE_PRIORITY);
 
 function normalizeWorkspaceIdList(workspaceIds) {
-  const out = [];
-  const seen = new Set();
+  const out = [], seen = new Set();
   for (const raw of (Array.isArray(workspaceIds) ? workspaceIds : [])) {
     const wid = toPositiveIntOrNull(raw);
-    if (wid !== null && !seen.has(wid)) {
-      seen.add(wid);
-      out.push(wid);
-    }
+    if (wid !== null && !seen.has(wid)) { seen.add(wid); out.push(wid); }
   }
   return out;
 }
 
 /**
  * Deterministically selects workspaces eligible for `workerIndex` under Anti-IP-Churn
- * Workspace Affinity:
- *   `offset = (max(1, workspaceId) - 1) % totalWorkers`
- *   `slot = (workerIndex - offset + totalWorkers) % totalWorkers`
- *   eligible iff `slot < resolveEffectiveZoneAShardCap(...)`.
+ * Workspace Affinity (`slot < resolvePhase1AZoneAShardCap(...)`).
  */
-export function computeEligiblePhase1AWorkspacesForWorker({
-  workspaces = [],
-  workerIndex = 0,
-  totalWorkers = 1
-} = {}) {
+export function computeEligiblePhase1AWorkspacesForWorker({ workspaces = [], workerIndex = 0, totalWorkers = 1 } = {}) {
   const safeTotal = Math.max(1, Math.trunc(Number(totalWorkers) || 1));
-  const rawIdx = Math.trunc(Number(workerIndex) || 0);
-  const safeWorker = ((rawIdx % safeTotal) + safeTotal) % safeTotal;
-  const eligible = [];
-  const seen = new Set();
-
+  const safeWorker = ((Math.trunc(Number(workerIndex) || 0) % safeTotal) + safeTotal) % safeTotal;
+  const eligible = [], seen = new Set();
   for (const w of (Array.isArray(workspaces) ? workspaces : [])) {
     if (!w || typeof w !== 'object') continue;
     const wid = toPositiveIntOrNull(w.workspaceId ?? w.workspace_id);
     if (wid === null || seen.has(wid)) continue;
     seen.add(wid);
-
+    const enabledCount = Number(w.enabledCookieCount ?? w.enabled_count ?? 0);
     const healthyCount = Number(w.healthyCookieCount ?? w.healthy_count ?? 0);
-    const queueDepth = Number(w.queueDepth ?? w.queue_depth ?? 0);
-    const minTargetRps = Number(w.minTargetRps ?? w.min_target_rps ?? 2.0);
-    const cap = resolveEffectiveZoneAShardCap({
+    const cap = resolvePhase1AZoneAShardCap({
       plannedShards: safeTotal,
       guestOnly: Boolean(w.guestOnly === true),
+      enabledCookieCount: Number.isFinite(enabledCount) && enabledCount > 0 ? Math.floor(enabledCount) : 0,
       healthyCookieCount: Number.isFinite(healthyCount) && healthyCount > 0 ? Math.floor(healthyCount) : 0,
-      manualShardsPerCookie: w.manualShardsPerCookie ?? w.auth_max_concurrent_shards_per_cookie ?? null,
-      queueDepth: Number.isFinite(queueDepth) && queueDepth > 0 ? Math.floor(queueDepth) : 0,
-      minTargetRps: Number.isFinite(minTargetRps) && minTargetRps > 0 ? minTargetRps : 2.0
+      manualShardsPerCookie: w.manualShardsPerCookie ?? w.auth_max_concurrent_shards_per_cookie ?? null
     });
-
     const offset = (Math.max(1, wid) - 1) % safeTotal;
     const slot = (safeWorker - offset + safeTotal) % safeTotal;
     if (slot < cap) eligible.push(wid);
@@ -82,19 +67,12 @@ function normalizeExcludePairs(excludeWorkspaceIds, excludeKeywordIds) {
   const wids = Array.isArray(excludeWorkspaceIds) ? excludeWorkspaceIds : [];
   const kids = Array.isArray(excludeKeywordIds) ? excludeKeywordIds : [];
   const len = Math.min(wids.length, kids.length);
-  const outW = [];
-  const outK = [];
-  const seen = new Set();
+  const outW = [], outK = [], seen = new Set();
   for (let i = 0; i < len; i++) {
-    const w = toPositiveIntOrNull(wids[i]);
-    const k = toPositiveIntOrNull(kids[i]);
+    const w = toPositiveIntOrNull(wids[i]), k = toPositiveIntOrNull(kids[i]);
     if (w !== null && k !== null) {
       const pairKey = `${w}:${k}`;
-      if (!seen.has(pairKey)) {
-        seen.add(pairKey);
-        outW.push(w);
-        outK.push(k);
-      }
+      if (!seen.has(pairKey)) { seen.add(pairKey); outW.push(w); outK.push(k); }
     }
   }
   return { outW, outK };
@@ -112,6 +90,7 @@ export async function claimPhase1AKeywordLeaseBatch(sql, {
   batchSize = PHASE1A_DEFAULT_CLAIM_BATCH_SIZE,
   leaseTtlSeconds = PHASE1A_LEASE_TTL_SECONDS,
   staleBeforeIso = null,
+  claimMode = 'dual',
   excludeWorkspaceIds = [],
   excludeKeywordIds = []
 } = {}) {
@@ -122,17 +101,17 @@ export async function claimPhase1AKeywordLeaseBatch(sql, {
   const limit = Math.max(1, Math.min(MAX_CLAIM_BATCH_SIZE, Math.trunc(Number(batchSize) || PHASE1A_DEFAULT_CLAIM_BATCH_SIZE)));
   const ttlSec = Math.max(MIN_LEASE_TTL_SECONDS, Math.min(MAX_LEASE_TTL_SECONDS, Math.trunc(Number(leaseTtlSeconds) || PHASE1A_LEASE_TTL_SECONDS)));
   const cleanStaleBefore = typeof staleBeforeIso === 'string' && staleBeforeIso.trim() ? staleBeforeIso.trim() : null;
+  const effectiveClaimMode = typeof claimMode === 'string' && claimMode.trim() ? claimMode.trim() : 'dual';
   const paramsSelectSql = cleanStaleBefore
     ? sql`SELECT ${cleanWids}::int[] AS wids, ${cleanStaleBefore}::timestamptz AS stale_before`
     : sql`SELECT ${cleanWids}::int[] AS wids`;
   const isFreshExprSql = cleanStaleBefore
-    ? sql`(wk.last_crawled_at IS NOT NULL AND wk.last_crawled_at >= p.stale_before AND COALESCE(wk.last_crawl_status, 'pending') = 'ok')`
+    ? isPhase1aCompletedFreshSql(sql, { wkAlias: 'wk', staleBeforeIso: cleanStaleBefore, claimMode: effectiveClaimMode })
     : sql`FALSE`;
   const { outW: exWids, outK: exKids } = normalizeExcludePairs(excludeWorkspaceIds, excludeKeywordIds);
   const excludeJoinSql = exWids.length > 0
     ? sql`LEFT JOIN UNNEST(${exWids}::int[], ${exKids}::int[]) AS ex(workspace_id, keyword_id)
-        ON ex.workspace_id = wk.workspace_id
-       AND ex.keyword_id = wk.keyword_id`
+        ON ex.workspace_id = wk.workspace_id AND ex.keyword_id = wk.keyword_id`
     : sql``;
   const isExcludedExprSql = exWids.length > 0 ? sql`(ex.keyword_id IS NOT NULL)` : sql`FALSE`;
 
@@ -286,88 +265,87 @@ export async function releasePhase1ALeaseTokenBatch(sql, leaseToken) {
  * wrapping every claimed batch in `try / finally` lease release (zero stranded leases).
  */
 export async function runPhase1AWorkStealingSweep(sql, {
-  workspaceIds = null,
-  workspaces = null,
-  workerIndex = 0,
-  totalWorkers = 1,
-  batchSize = PHASE1A_DEFAULT_CLAIM_BATCH_SIZE,
-  leaseTtlSeconds = PHASE1A_LEASE_TTL_SECONDS,
-  staleBeforeIso = null,
-  makeLeaseToken = null,
-  claimBatchFn = claimPhase1AKeywordLeaseBatch,
-  releaseBatchFn = releasePhase1ALeaseTokenBatch,
-  processBatch = null,
-  shouldStop = null,
-  logger = console,
-  maxBatches = DEFAULT_MAX_SWEEP_BATCHES
+  workspaceIds = null, workspaces = null, workerIndex = 0, totalWorkers = 1,
+  batchSize = PHASE1A_DEFAULT_CLAIM_BATCH_SIZE, leaseTtlSeconds = PHASE1A_LEASE_TTL_SECONDS,
+  staleBeforeIso = null, claimMode = 'dual', resolveWorkspaceClaimMode = null,
+  makeLeaseToken = null, claimBatchFn = claimPhase1AKeywordLeaseBatch,
+  releaseBatchFn = releasePhase1ALeaseTokenBatch, processBatch = null,
+  shouldStop = null, logger = console, maxBatches = DEFAULT_MAX_SWEEP_BATCHES
 } = {}) {
   const eligibleWorkspaceIds = Array.isArray(workspaceIds) && workspaceIds.length > 0
     ? normalizeWorkspaceIdList(workspaceIds)
     : computeEligiblePhase1AWorkspacesForWorker({ workspaces, workerIndex, totalWorkers });
 
   const stats = {
-    eligibleWorkspaceIds,
-    batchesClaimed: 0,
-    rowsClaimed: 0,
-    rowsProcessed: 0,
-    releasedBatches: 0,
-    stoppedEarly: false
+    eligibleWorkspaceIds, batchesClaimed: 0, rowsClaimed: 0, rowsProcessed: 0, releasedBatches: 0, stoppedEarly: false
   };
-  if (typeof sql !== 'function' || eligibleWorkspaceIds.length === 0 || typeof processBatch !== 'function') {
-    return stats;
-  }
+  if (typeof sql !== 'function' || eligibleWorkspaceIds.length === 0 || typeof processBatch !== 'function') return stats;
 
+  const defaultMode = VALID_SWEEP_CLAIM_MODES.has(claimMode) ? claimMode : 'dual';
+  const wsClaimModeById = new Map();
+  for (const w of (Array.isArray(workspaces) ? workspaces : [])) {
+    const wid = toPositiveIntOrNull(w?.workspaceId ?? w?.workspace_id);
+    if (wid !== null && VALID_SWEEP_CLAIM_MODES.has(w?.claimMode)) wsClaimModeById.set(wid, w.claimMode);
+  }
+  const hasPerWsClaimModes = typeof resolveWorkspaceClaimMode === 'function' || wsClaimModeById.size > 0;
   const safeMaxBatches = Math.max(1, Math.trunc(Number(maxBatches) || DEFAULT_MAX_SWEEP_BATCHES));
-  const attemptedPairs = new Set();
-  const attemptedWids = [];
-  const attemptedKids = [];
+  const attemptedByMode = new Map();
+  const getAttempted = (mode) => attemptedByMode.get(mode) || attemptedByMode.set(mode, { pairs: new Set(), wids: [], kids: [] }).get(mode);
 
   for (let batchIndex = 0; batchIndex < safeMaxBatches; batchIndex++) {
-    if (typeof shouldStop === 'function' && shouldStop()) {
-      stats.stoppedEarly = true;
-      break;
-    }
-
+    if (typeof shouldStop === 'function' && shouldStop()) { stats.stoppedEarly = true; break; }
     const leaseToken = typeof makeLeaseToken === 'function'
       ? String(makeLeaseToken({ batchIndex, workerIndex, totalWorkers }) || '').trim()
       : crypto.randomUUID();
     if (!leaseToken) break;
 
-    const claimedRows = await claimBatchFn(sql, {
-      workspaceIds: eligibleWorkspaceIds,
-      leaseToken,
-      batchSize,
-      leaseTtlSeconds,
-      staleBeforeIso,
-      excludeWorkspaceIds: attemptedWids,
-      excludeKeywordIds: attemptedKids
-    });
-    if (!Array.isArray(claimedRows) || claimedRows.length === 0) break;
+    let groups;
+    if (!hasPerWsClaimModes) {
+      groups = [{ claimMode: defaultMode, workspaceIds: eligibleWorkspaceIds }];
+    } else {
+      const grouped = new Map();
+      for (const wid of eligibleWorkspaceIds) {
+        const rawMode = typeof resolveWorkspaceClaimMode === 'function' ? await resolveWorkspaceClaimMode(wid) : wsClaimModeById.get(wid);
+        const resolved = VALID_SWEEP_CLAIM_MODES.has(rawMode) ? rawMode : defaultMode;
+        (grouped.get(resolved) || grouped.set(resolved, []).get(resolved)).push(wid);
+      }
+      groups = SWEEP_CLAIM_MODE_PRIORITY.filter((m) => grouped.has(m)).map((m) => ({ claimMode: m, workspaceIds: grouped.get(m) }));
+    }
+
+    let claimedRows = [], activeClaimMode = defaultMode, activeAttempted = getAttempted(defaultMode);
+    for (const grp of groups) {
+      const att = getAttempted(grp.claimMode);
+      const rows = await claimBatchFn(sql, {
+        workspaceIds: grp.workspaceIds, leaseToken, batchSize, leaseTtlSeconds, staleBeforeIso,
+        claimMode: grp.claimMode, excludeWorkspaceIds: att.wids, excludeKeywordIds: att.kids
+      });
+      if (Array.isArray(rows) && rows.length > 0) {
+        claimedRows = rows;
+        activeClaimMode = grp.claimMode;
+        activeAttempted = att;
+        break;
+      }
+    }
+    if (claimedRows.length === 0) break;
 
     stats.batchesClaimed += 1;
     stats.rowsClaimed += claimedRows.length;
 
-    let allDuplicateInSweep = false;
-    let sweepErr = null;
-    let releaseErr = null;
+    let allDuplicateInSweep = false, sweepErr = null, releaseErr = null;
     try {
       const freshRows = [];
       for (const row of claimedRows) {
-        const rWid = toPositiveIntOrNull(row?.workspace_id);
-        const rKid = toPositiveIntOrNull(row?.keyword_id);
+        const rWid = toPositiveIntOrNull(row?.workspace_id), rKid = toPositiveIntOrNull(row?.keyword_id);
         const pairKey = `${Number(row?.workspace_id)}:${Number(row?.keyword_id)}`;
-        if (attemptedPairs.has(pairKey)) continue;
-        attemptedPairs.add(pairKey);
-        if (rWid !== null && rKid !== null) {
-          attemptedWids.push(rWid);
-          attemptedKids.push(rKid);
-        }
+        if (activeAttempted.pairs.has(pairKey)) continue;
+        activeAttempted.pairs.add(pairKey);
+        if (rWid !== null && rKid !== null) { activeAttempted.wids.push(rWid); activeAttempted.kids.push(rKid); }
         freshRows.push(row);
       }
       if (freshRows.length === 0) {
         allDuplicateInSweep = true;
       } else {
-        await processBatch(freshRows, { leaseToken, batchIndex, workerIndex, totalWorkers });
+        await processBatch(freshRows, { leaseToken, batchIndex, workerIndex, totalWorkers, claimMode: activeClaimMode });
         stats.rowsProcessed += freshRows.length;
       }
     } catch (err) {
@@ -387,12 +365,8 @@ export async function runPhase1AWorkStealingSweep(sql, {
     if (releaseErr && isFatalPgSqlError(releaseErr)) throw releaseErr;
     if (sweepErr) throw sweepErr;
     if (releaseErr) throw releaseErr;
-
     if (allDuplicateInSweep) break;
-    if (typeof shouldStop === 'function' && shouldStop()) {
-      stats.stoppedEarly = true;
-      break;
-    }
+    if (typeof shouldStop === 'function' && shouldStop()) { stats.stoppedEarly = true; break; }
   }
 
   return stats;

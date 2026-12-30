@@ -1,55 +1,36 @@
 /**
- * src/modules/keywords/serp-crawler-shard-ctx.mjs
- *
- * Hoisted Per-Workspace Multi-Cookie Shard Context & Unified `createCookiePoolSession` Zone-A Failover Helper (`<= 280 NL`, 0 SCCs).
- * - Replaces hardcoded `15_000 ms` TTL with `DEFAULT_GUARD_TTL_MS` (`2_500 ms`).
- * - Collapses standalone & pool branches into the single unified `createCookiePoolSession` runtime.
- * - Caches standalone runtimes in a `WeakMap` keyed by `sql` (with nested `(wid, cookieId)` map)
- *   so sequential `executeDualSerpPasses(sql, ...)` calls share 412 streak & cooldown state cleanly
- *   through the unified runtime without module-global 412 maps.
+ * src/modules/keywords/serp-crawler-shard-ctx.mjs — Layer-4 Hoisted Per-Workspace Multi-Cookie Shard Context
+ * & Unified `createCookiePoolSession` Zone-A Failover Helper (`<= 395 NL`, 0 SCCs, `DEFAULT_GUARD_TTL_MS = 2_500`).
  */
 
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { isCircuitBreakerOpenError } from '../../http/circuit-breaker-guard.mjs';
 import { isAbortError } from '../../lib/validators.mjs';
-import { DEFAULT_GUARD_TTL_MS } from '../../lib/cookie-runtime-policy.mjs';
 import {
-  WORKSPACE_OPERATIONAL_DEFAULTS,
-  getWorkspaceSettingsBundle,
-  parsePositiveWorkspaceId
-} from '../workspaces/context.mjs';
+  DEFAULT_GUARD_TTL_MS,
+  PHASE1A_PARETO_POLICY,
+  parseStrictFiniteNumber,
+  resolvePhase1ACookieMaxRps
+} from '../../lib/cookie-runtime-policy.mjs';
+import { WORKSPACE_OPERATIONAL_DEFAULTS, getWorkspaceSettingsBundle, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
 import { loadWorkspaceCookiePool } from '../workspaces/cookie-pool.mjs';
 import { resolvePoolCookieId } from '../workspaces/auth-session-sql.mjs';
 import { createCookiePoolSession } from '../workspaces/cookie-pool-session.mjs';
 
 const standaloneRuntimesBySql = new WeakMap();
+const PHASE1A_PARETO_LANES = new Set(['stage1a_serp', 'folder_intake']);
 
 function isHoistedAuthHooks(hooks) {
-  return Boolean(
-    hooks &&
-    typeof hooks === 'object' &&
-    typeof hooks.beforeAuthRequest === 'function' &&
-    typeof hooks.onAuthCooldown === 'function' &&
-    typeof hooks.flushTelemetry === 'function'
-  );
+  return Boolean(hooks && typeof hooks === 'object' && typeof hooks.beforeAuthRequest === 'function' && typeof hooks.onAuthCooldown === 'function' && typeof hooks.flushTelemetry === 'function');
 }
 
 function isPoolSession(session) {
-  return Boolean(
-    session &&
-    typeof session === 'object' &&
-    typeof session.runWithCookieFailover === 'function' &&
-    typeof session.flushTelemetry === 'function'
-  );
+  return Boolean(session && typeof session === 'object' && typeof session.runWithCookieFailover === 'function' && typeof session.flushTelemetry === 'function');
 }
 
 function resolveShardIndex(explicitIndex) {
-  const candidates = [
-    explicitIndex,
-    typeof process !== 'undefined' ? process.env?.WORKER_INDEX : null,
-    typeof process !== 'undefined' ? process.env?.SHARD_INDEX : null
-  ];
-  for (const raw of candidates) {
+  const env = typeof process !== 'undefined' ? process.env : null;
+  for (const raw of [explicitIndex, env?.WORKER_INDEX, env?.SHARD_INDEX]) {
     if (raw === null || raw === undefined || raw === '') continue;
     const n = Number(raw);
     if (Number.isInteger(n) && n >= 0) return n;
@@ -59,13 +40,23 @@ function resolveShardIndex(explicitIndex) {
 
 function isRateLimitedAuthError(err, errStatus) {
   if (errStatus === 429) return true;
-  if (errStatus === 403) {
-    return Boolean(
-      err?.rateLimited === true ||
-      (err?.retryAfter !== undefined && err?.retryAfter !== null && String(err.retryAfter).trim() !== '')
-    );
-  }
-  return false;
+  return errStatus === 403 && Boolean(err?.rateLimited === true || (err?.retryAfter !== undefined && err?.retryAfter !== null && String(err.retryAfter).trim() !== ''));
+}
+
+function resolvePhase1AFleetPacing(fleetPacing, { authLane = null, enabledCookieCount = null, poolLength = 1 } = {}) {
+  const lane = typeof authLane === 'string' ? authLane.trim().toLowerCase() : '';
+  if (!PHASE1A_PARETO_LANES.has(lane)) return fleetPacing;
+  const rawCount = parseStrictFiniteNumber(enabledCookieCount);
+  const resolvedEnabledCount = rawCount !== null ? Math.max(0, Math.floor(rawCount)) : Math.max(0, Math.floor(Number(poolLength) || 0));
+  const base = fleetPacing && typeof fleetPacing === 'object' ? fleetPacing : null;
+  const hasSafeRps = Boolean(base && parseStrictFiniteNumber(base.safeRpsPerCookie) !== null);
+  const hasMaxRps = Boolean(base && parseStrictFiniteNumber(base.maxRpsPerCookie) !== null);
+  return {
+    ...(base || {}),
+    enabled: Boolean(base?.enabled === true),
+    safeRpsPerCookie: hasSafeRps ? base.safeRpsPerCookie : PHASE1A_PARETO_POLICY.targetRpsPerCookie,
+    maxRpsPerCookie: hasMaxRps ? base.maxRpsPerCookie : resolvePhase1ACookieMaxRps(resolvedEnabledCount)
+  };
 }
 
 function getOrCreateStandaloneSerpSession(sql, {
@@ -136,11 +127,8 @@ export function resolveEffectiveCapsuleMode(explicitMode) {
  * Deduplicates concurrent first-time loads across semaphore slots and flushes telemetry once via `flushAll()`.
  */
 export function createShardWorkspaceContextCache(sql, {
-  env = null,
-  guardTtlMs = DEFAULT_GUARD_TTL_MS,
-  shardIndex = null,
-  fleetPacing = null,
-  authLane = 'stage1a_serp'
+  env = null, guardTtlMs = DEFAULT_GUARD_TTL_MS, shardIndex = null,
+  fleetPacing = null, enabledCookieCount = null, authLane = 'stage1a_serp'
 } = {}) {
   const entries = new Map();
   const inflight = new Map();
@@ -160,12 +148,10 @@ export function createShardWorkspaceContextCache(sql, {
         getWorkspaceSettingsBundle(sql, wid, { includeCookieEnc: false, env }),
         loadWorkspaceCookiePool(sql, wid, { env, enabledOnly: true })
       ]);
+      const resolvedFleetPacing = resolvePhase1AFleetPacing(fleetPacing, { authLane, enabledCookieCount, poolLength: pool.cookies.length });
       const poolSession = createCookiePoolSession(sql, wid, {
-        cookies: pool.cookies,
-        shardIndex: effectiveShardIndex,
-        guardTtlMs: safeTtlMs,
-        ...(authLane ? { authLane } : {}),
-        ...(fleetPacing ? { fleetPacing } : {})
+        cookies: pool.cookies, shardIndex: effectiveShardIndex, guardTtlMs: safeTtlMs,
+        ...(authLane ? { authLane } : {}), ...(resolvedFleetPacing ? { fleetPacing: resolvedFleetPacing } : {})
       });
       const primarySel = poolSession.size > 0
         ? await poolSession.selectActiveCookie({ allowSleepWhenAllCooling: false })
@@ -174,43 +160,12 @@ export function createShardWorkspaceContextCache(sql, {
       const fallbackSlot = !firstUsable && pool.cookies.length > 0 ? pool.cookies[0] : null;
       const allDecryptFailed = pool.cookies.length === 0 && pool.decryptFailedCount > 0;
       const resolvedCookie = firstUsable
-        ? {
-            workspaceId: wid,
-            cookieId: firstUsable.cookieId,
-            rawCookie: firstUsable.cookie,
-            formattedCookie: firstUsable.formattedCookie,
-            hasCookie: true,
-            decryptFailed: false,
-            misconfigured: false,
-            source: firstUsable.cookieSource
-          }
+        ? { workspaceId: wid, cookieId: firstUsable.cookieId, rawCookie: firstUsable.cookie, formattedCookie: firstUsable.formattedCookie, hasCookie: true, decryptFailed: false, misconfigured: false, source: firstUsable.cookieSource }
         : (fallbackSlot
-            ? {
-                workspaceId: wid,
-                cookieId: fallbackSlot.id,
-                rawCookie: fallbackSlot.rawCookie,
-                formattedCookie: fallbackSlot.formattedCookie,
-                hasCookie: true,
-                decryptFailed: false,
-                misconfigured: false,
-                source: fallbackSlot.source
-              }
-            : {
-                workspaceId: wid,
-                cookieId: null,
-                rawCookie: '',
-                formattedCookie: '',
-                hasCookie: false,
-                decryptFailed: allDecryptFailed,
-                misconfigured: allDecryptFailed,
-                ...(allDecryptFailed ? { errorCode: pool.firstDecryptError || 'SECRET_DECRYPT_FAILED' } : {}),
-                source: allDecryptFailed ? 'decrypt_error' : 'none'
-              });
+            ? { workspaceId: wid, cookieId: fallbackSlot.id, rawCookie: fallbackSlot.rawCookie, formattedCookie: fallbackSlot.formattedCookie, hasCookie: true, decryptFailed: false, misconfigured: false, source: fallbackSlot.source }
+            : { workspaceId: wid, cookieId: null, rawCookie: '', formattedCookie: '', hasCookie: false, decryptFailed: allDecryptFailed, misconfigured: allDecryptFailed, ...(allDecryptFailed ? { errorCode: pool.firstDecryptError || 'SECRET_DECRYPT_FAILED' } : {}), source: allDecryptFailed ? 'decrypt_error' : 'none' });
       const entry = {
-        workspaceId: wid,
-        wsSettings: bundle?.wsSettings || null,
-        resolvedCookie,
-        poolSession,
+        workspaceId: wid, wsSettings: bundle?.wsSettings || null, resolvedCookie, poolSession,
         authHooks: firstUsable?.authHooks || poolSession.createAuthHooks?.() || poolSession.getPrimaryAuthHooks(),
         cookieSource: resolvedCookie.source || ''
       };
@@ -258,22 +213,17 @@ export function createShardWorkspaceContextCache(sql, {
  * or WeakMap-cached standalone single-cookie session).
  */
 export async function executeZoneASerpAuthBurst(sql, {
-  workspaceId,
-  keywordId,
-  cookieId = null,
-  cookieSource = '',
-  rawCookie = '',
-  hoistedAuthHooks = null,
-  poolSession = null,
-  env = null,
-  shardIndex = null,
-  fleetPacing = null,
-  authLane = null,
-  signal = null,
-  runBurstFn
+  workspaceId, keywordId, cookieId = null, cookieSource = '', rawCookie = '',
+  hoistedAuthHooks = null, poolSession = null, env = null, shardIndex = null,
+  fleetPacing = null, enabledCookieCount = null, authLane = null,
+  authLeaseMode = null, maxCooldownWaitMs = null, signal = null, runBurstFn
 }) {
   if (signal?.aborted) throw signal.reason || new DOMException('The operation was aborted.', 'AbortError');
   let authLeaseReason = null;
+  const explicitWait = parseStrictFiniteNumber(maxCooldownWaitMs);
+  const effectiveMaxWaitMs = (explicitWait !== null && explicitWait >= 0)
+    ? Math.floor(explicitWait)
+    : (authLeaseMode === 'fleet' ? PHASE1A_PARETO_POLICY.maxInShardCooldownWaitMs : undefined);
 
   const execViaPoolSession = async (session) => {
     const out = await session.runWithCookieFailover(async (sel) => {
@@ -304,7 +254,7 @@ export async function executeZoneASerpAuthBurst(sql, {
         console.warn(`[crawlKeywordSERP] Auth pass warning for keyword ${keywordId} cookie=${sel.cookieId} (degrading/failing over):`, authErr?.message || authErr);
         return { failover: false };
       }
-    }, { allowSleepWhenAllCooling: true, ...(signal ? { signal } : {}) });
+    }, { allowSleepWhenAllCooling: true, ...(effectiveMaxWaitMs !== undefined ? { maxCooldownWaitMs: effectiveMaxWaitMs } : {}), ...(signal ? { signal } : {}) });
     if (signal?.aborted || out.aborted || out.reason === 'aborted') {
       throw signal?.reason || new DOMException('The operation was aborted.', 'AbortError');
     }
@@ -362,12 +312,10 @@ export async function executeZoneASerpAuthBurst(sql, {
     if (isPoolBacked) {
       const pool = await loadWorkspaceCookiePool(sql, workspaceId, { env, enabledOnly: true });
       if (pool.cookies.length > 0) {
+        const resolvedFleetPacing = resolvePhase1AFleetPacing(fleetPacing, { authLane, enabledCookieCount, poolLength: pool.cookies.length });
         const localSession = createCookiePoolSession(sql, workspaceId, {
-          cookies: pool.cookies,
-          shardIndex: resolveShardIndex(shardIndex),
-          guardTtlMs: DEFAULT_GUARD_TTL_MS,
-          ...(authLane ? { authLane } : {}),
-          ...(fleetPacing ? { fleetPacing } : {})
+          cookies: pool.cookies, shardIndex: resolveShardIndex(shardIndex), guardTtlMs: DEFAULT_GUARD_TTL_MS,
+          ...(authLane ? { authLane } : {}), ...(resolvedFleetPacing ? { fleetPacing: resolvedFleetPacing } : {})
         });
         try {
           return await execViaPoolSession(localSession);
@@ -378,15 +326,10 @@ export async function executeZoneASerpAuthBurst(sql, {
     }
   }
 
+  const standaloneFleetPacing = resolvePhase1AFleetPacing(fleetPacing, { authLane, enabledCookieCount, poolLength: 1 });
   const standaloneSession = getOrCreateStandaloneSerpSession(sql, {
-    workspaceId,
-    cookieId,
-    cookieSource,
-    rawCookie,
-    shardIndex,
-    fleetPacing,
-    authLane,
-    guardTtlMs: DEFAULT_GUARD_TTL_MS
+    workspaceId, cookieId, cookieSource, rawCookie, shardIndex,
+    fleetPacing: standaloneFleetPacing, authLane, guardTtlMs: DEFAULT_GUARD_TTL_MS
   });
   try {
     return await execViaPoolSession(standaloneSession);

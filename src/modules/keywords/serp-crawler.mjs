@@ -47,18 +47,10 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
   const localCrawlLockToken = Symbol(`kw_crawl_${crawlLockKey}`);
   activeKeywordCrawls.set(crawlLockKey, localCrawlLockToken);
 
-  let leaseAcquired = false;
-  let leaseCommittedInTx = false;
-  let leaseReleased = false;
-  let resultPayload = null;
+  let leaseAcquired = false, leaseCommittedInTx = false, leaseReleased = false, resultPayload = null;
   const skipLeaseRelease = Boolean(options?.skip_lease_release);
-
   const callerLeaseToken = isUuid(options?.lease_token) ? options.lease_token : null;
-  const effectiveToken = callerLeaseToken || (
-    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-      ? crypto.randomUUID()
-      : (await import('node:crypto')).randomUUID()
-  );
+  const effectiveToken = callerLeaseToken || (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : (await import('node:crypto')).randomUUID());
 
   try {
     if (signal?.aborted) throw signal.reason || new DOMException('The operation was aborted.', 'AbortError');
@@ -116,14 +108,7 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
     const poolPrefix = `workspace:${effectiveWorkspaceId}:pool:`;
     if (hasExplicitCookie) {
       rawCookie = String(explicitCookie).trim();
-      if (
-        !resolvedCookieSource
-        && effectiveResolvedCookie
-        && typeof effectiveResolvedCookie.source === 'string'
-        && effectiveResolvedCookie.source.startsWith(poolPrefix)
-        && rawCookie.length > 0
-        && rawCookie === String(effectiveResolvedCookie.rawCookie || '').trim()
-      ) {
+      if (!resolvedCookieSource && effectiveResolvedCookie && typeof effectiveResolvedCookie.source === 'string' && effectiveResolvedCookie.source.startsWith(poolPrefix) && rawCookie.length > 0 && rawCookie === String(effectiveResolvedCookie.rawCookie || '').trim()) {
         resolvedCookieId = resolvedCookieId ?? effectiveResolvedCookie.cookieId ?? null;
         resolvedCookieSource = effectiveResolvedCookie.source;
       }
@@ -149,7 +134,23 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
       isExplicitNonPoolSource || !(options.poolSession && (!rawCookie || rawCookie === (effectiveResolvedCookie?.rawCookie || '')))
     );
     if (signal?.aborted) throw signal.reason || new DOMException('The operation was aborted.', 'AbortError');
-    const runGuestPass = options.skip_guest_pass !== true;
+    const claimMode = options.claimMode ?? options.claim_mode ?? null;
+    const skipTier3Pidgets = Boolean(options.skipTier3Pidgets ?? options.skip_tier3_pidgets ?? (options.authLeaseMode === 'fleet'));
+    let hasEnabledPoolCookie = Boolean(options.hasEnabledPoolCookie || (options.poolSession && options.poolSession.size > 0) || rawCookie);
+    let skipAuthPass = Boolean(options.skip_auth_pass || options.skipAuthPass);
+    let runGuestPass = options.skip_guest_pass !== true && options.skipGuestPass !== true;
+    if (claimMode === 'guest_fallback') {
+      skipAuthPass = true; runGuestPass = true; hasEnabledPoolCookie = true;
+    } else if (claimMode === 'guest_only') {
+      skipAuthPass = true; runGuestPass = true; hasEnabledPoolCookie = false;
+    } else if (claimMode === 'auth_only') {
+      runGuestPass = false;
+    } else if (options.authLeaseMode === 'fleet' && claimMode === 'dual' && !options.force_guest_recrawl && !options.forceGuestRecrawl) {
+      const rawGuestTs = keywordRow?.last_guest_crawled_at;
+      const guestTsMs = rawGuestTs instanceof Date ? rawGuestTs.getTime() : (typeof rawGuestTs === 'number' ? rawGuestTs : (rawGuestTs ? Date.parse(String(rawGuestTs)) : Number.NaN));
+      const nowUtc = new Date();
+      if (Number.isFinite(guestTsMs) && guestTsMs >= Date.UTC(nowUtc.getUTCFullYear(), nowUtc.getUTCMonth(), nowUtc.getUTCDate())) runGuestPass = false;
+    }
     const {
       authFetchRes, authPassAttempted, authPassSucceeded, authBusyDegraded, authLeaseReason,
       authSignatureDict, guestFetchRes, guestPassSucceeded, guestE1Count, guestResolution, prefetchResults
@@ -158,21 +159,16 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
       cookieId: isNonPoolExplicitOverride ? null : resolvedCookieId,
       cookieSource: isNonPoolExplicitOverride ? (resolvedCookieSource || 'override') : resolvedCookieSource,
       targetCount, maxPages, excludePromoted, excludeBoardsAndSuggestions, excludeIgnoredPins, ignoredPinSet,
-      skipTopEnrich: Boolean(options.skip_top_enrich), skipGuestPass: !runGuestPass,
-      sharedGuestFetchResult: options.sharedGuestFetchResult || null,
+      skipTopEnrich: Boolean(options.skip_top_enrich), skipGuestPass: !runGuestPass, skipAuthPass, skipTier3Pidgets, hasEnabledPoolCookie,
+      sharedGuestFetchResult: runGuestPass ? (options.sharedGuestFetchResult || null) : null,
       authHooks: isNonPoolExplicitOverride ? null : (options.authHooks || null),
       poolSession: isNonPoolExplicitOverride ? null : (options.poolSession || null),
       env: options.env || null, shardIndex: options.shardIndex ?? null, signal,
-      prefetchTasks: [
-        () => sql`
-          SELECT COUNT(*)::int AS cnt FROM keyword_serp_guest_unresolved
-          WHERE workspace_id = ${effectiveWorkspaceId} AND keyword_id = ${kid}
-            AND is_displaced = FALSE AND guest_rank_position IS NOT NULL;
-        `
-      ],
+      prefetchTasks: [() => sql`SELECT COUNT(*)::int AS cnt FROM keyword_serp_guest_unresolved WHERE workspace_id = ${effectiveWorkspaceId} AND keyword_id = ${kid} AND is_displaced = FALSE AND guest_rank_position IS NOT NULL;`],
       onHeartbeat: renewLeaseHeartbeat,
-      authLeaseMode: options.authLeaseMode === 'interactive' ? 'interactive' : 'fleet',
-      ...(options.authLeaseMaxWaitMs !== undefined ? { authLeaseMaxWaitMs: options.authLeaseMaxWaitMs } : {})
+      authLeaseMode: options.authLeaseMode || null,
+      ...(options.authLeaseMaxWaitMs !== undefined ? { authLeaseMaxWaitMs: options.authLeaseMaxWaitMs } : {}),
+      ...(options.maxCooldownWaitMs !== undefined ? { maxCooldownWaitMs: options.maxCooldownWaitMs } : {})
     });
 
     const allDiscoveredNumericIds = new Set([
@@ -235,6 +231,17 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
     const totalPromotedObserved = (authFetchRes?.promotedPins?.length || 0) + (guestFetchRes?.promotedPins?.length || 0);
 
     if (crawledCount === 0 && totalGuestObserved === 0) {
+      if (!runGuestPass && authLeaseReason === 'cooldown_active') {
+        await sql`UPDATE workspace_keywords SET last_crawl_status = 'partial', crawl_lease_token = CASE WHEN ${skipLeaseRelease} THEN crawl_lease_token ELSE NULL END, crawl_lease_until = CASE WHEN ${skipLeaseRelease} THEN crawl_lease_until ELSE NULL END, updated_at = NOW() WHERE workspace_id = ${effectiveWorkspaceId} AND keyword_id = ${kid} AND crawl_lease_token = ${effectiveToken}::uuid;`;
+        leaseCommittedInTx = true; leaseReleased = !skipLeaseRelease;
+        return {
+          success: true, deferred: true, incomplete: true, soft_blocked: false, mode: 'auth_only',
+          reason: 'auth_cooldown_deferred', auth_lease_reason: authLeaseReason,
+          lease_released: Boolean(!skipLeaseRelease && leaseAcquired && leaseReleased),
+          keyword: keywordRow.keyword, crawled_pins: 0, guest_pins_count: 0, unresolved_guest_count: 0,
+          e1_token_count: (authFetchRes?.e1TokenCount || 0) + guestE1Count, promoted_count: totalPromotedObserved
+        };
+      }
       const softBlockReason = (authFetchRes?.e1TokenCount || 0) + guestE1Count > 0
         ? 'guest_e1_unresolved_without_signatures'
         : (immediateSnapshots.length > 0 || guestImmediateSnapshots.length > 0 ? 'suspected_soft_block' : 'zero_organic_results');
@@ -252,6 +259,7 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
 
       return {
         success: false, incomplete: true, soft_blocked: true, reason: softBlockReason,
+        ...(authLeaseReason ? { auth_lease_reason: authLeaseReason } : {}),
         lease_released: Boolean(!skipLeaseRelease && leaseAcquired && leaseReleased),
         keyword: keywordRow.keyword, crawled_pins: 0, guest_pins_count: 0, unresolved_guest_count: 0,
         e1_token_count: (authFetchRes?.e1TokenCount || 0) + guestE1Count, promoted_count: totalPromotedObserved
@@ -268,9 +276,7 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
     const priorActiveCount = immediateSnapshots.length;
     const priorGuestCount = guestImmediateSnapshots.length + Number((Array.isArray(prefetchResults?.[0]) ? prefetchResults[0][0] : null)?.cnt || 0);
     const effectiveTarget = targetCount || Number(keywordRow.target_pin_count) || Number(appSettings?.default_serp_top_n || 25);
-    const { expectedCount, minRequiredForEviction, expectedGuestCount, guestMinRequiredForEviction } = computeDualSerpEvictionThresholds({
-      effectiveTarget, priorActiveCount, priorGuestCount
-    });
+    const { expectedCount, minRequiredForEviction, expectedGuestCount, guestMinRequiredForEviction } = computeDualSerpEvictionThresholds({ effectiveTarget, priorActiveCount, priorGuestCount });
     const authEval = evaluateSerpSideCompletion({
       passSucceeded: authPassSucceeded, organicCount: preparedPins.length, maxObservedRank: authFetchRes?.maxObservedOrganicRank ?? preparedPins.length,
       effectiveTarget, priorCount: priorActiveCount, expectedCount, minRequiredForEviction,
@@ -310,15 +316,10 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
       isSuspectedIncompleteCrawl, guestIncomplete, climbedCount, droppedCount, stableCount, newEntryCount, droppedOutList
     });
 
-    const hubSerpPayload = preparedPins.map((p) => ({
-      pin_id: p.pin_id, rank_position: p.rank_position, prev_rank_position: p._prev_rank ?? p.metadata?.prev_rank ?? null, crawled_at: p.crawled_at || null
-    }));
-
+    const hubSerpPayload = preparedPins.map((p) => ({ pin_id: p.pin_id, rank_position: p.rank_position, prev_rank_position: p._prev_rank ?? p.metadata?.prev_rank ?? null, crawled_at: p.crawled_at || null }));
     const hasCampaignFolders = Boolean(keywordRow.has_any_campaign_folder);
     const newbornFolderId = keywordRow.newborn_enabled_folder_id != null ? Number(keywordRow.newborn_enabled_folder_id) : explicitFolderId;
-    const newbornCaptureEnabled = options.enable_newborn_capture !== undefined
-      ? Boolean(options.enable_newborn_capture)
-      : (hasCampaignFolders ? keywordRow.newborn_enabled_folder_id != null : true);
+    const newbornCaptureEnabled = options.enable_newborn_capture !== undefined ? Boolean(options.enable_newborn_capture) : (hasCampaignFolders ? keywordRow.newborn_enabled_folder_id != null : true);
 
     const { newbornStagedCount, autoEnrolledCreatorPinsCount, promotedPersistedCount } = await persistSerpTransaction(sql, {
       kid, effectiveWorkspaceId, folderId: explicitFolderId, keywordRow, preparedPins, droppedOutList,
@@ -339,9 +340,7 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
 
     const isFleetMode = options.authLeaseMode === 'fleet' || options.fleetMode === true || options.fleet_mode === true;
     const runCreatorDiscovery = () => runPostSerpCreatorAutoDiscovery(sql, {
-      keywordId: kid,
-      workspaceId: effectiveWorkspaceId,
-      env: options.env || null,
+      keywordId: kid, workspaceId: effectiveWorkspaceId, env: options.env || null,
       ...(typeof options.fetchUserResourceFn === 'function' ? { fetchUserResourceFn: options.fetchUserResourceFn } : {}),
       probeNewCreators: options.probeNewCreators !== false,
       ...(options.creatorGateMaxProbes != null ? { maxProbes: options.creatorGateMaxProbes } : {}),
@@ -349,21 +348,15 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
     });
     let creatorDiscoveryResult = null;
     if (options.awaitCreatorDiscovery === true || options.await_creator_discovery === true) {
-      try {
-        creatorDiscoveryResult = await runCreatorDiscovery();
-      } catch (err) {
+      try { creatorDiscoveryResult = await runCreatorDiscovery(); } catch (err) {
         if (isFatalPgSqlError(err)) throw err;
         console.warn(`[serp-crawler] Creator gate discovery warning for ws=${effectiveWorkspaceId} kw=${kid}:`, redactSecrets(err?.message || String(err)));
       }
     } else if (!isFleetMode) {
       safeWaitUntil(options?.ctx || null, runCreatorDiscovery, `autoDiscoverFolderCreators:${effectiveWorkspaceId}:${kid}`);
     }
-    if (!isFleetMode) {
-      safeWaitUntil(options?.ctx || null, () => ensureKeywordTaxonomySynced(sql, { keywordId: kid, keyword: keywordRow.keyword, interestId: keywordRow.interest_id, taxonomyCheckedAt: keywordRow.taxonomy_checked_at, refreshDays: effectiveWsSettings?.taxonomy_refresh_days ?? 7, env: options.env || null }), `syncKeywordTaxonomy:${kid}`);
-    }
-    invalidateGlobalPulseCache(effectiveWorkspaceId, explicitFolderId).catch((err) => {
-      console.warn(`[serp-crawler] Pulse cache invalidation warning for ws=${effectiveWorkspaceId}:`, redactSecrets(err?.message || String(err)));
-    });
+    if (!isFleetMode) safeWaitUntil(options?.ctx || null, () => ensureKeywordTaxonomySynced(sql, { keywordId: kid, keyword: keywordRow.keyword, interestId: keywordRow.interest_id, taxonomyCheckedAt: keywordRow.taxonomy_checked_at, refreshDays: effectiveWsSettings?.taxonomy_refresh_days ?? 7, env: options.env || null }), `syncKeywordTaxonomy:${kid}`);
+    invalidateGlobalPulseCache(effectiveWorkspaceId, explicitFolderId).catch((err) => { console.warn(`[serp-crawler] Pulse cache invalidation warning for ws=${effectiveWorkspaceId}:`, redactSecrets(err?.message || String(err))); });
 
     return {
       success: true, lease_released: Boolean(!skipLeaseRelease && leaseAcquired && leaseReleased),
@@ -385,11 +378,7 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
     };
   } finally {
     if (activeKeywordCrawls.get(crawlLockKey) === localCrawlLockToken) activeKeywordCrawls.delete(crawlLockKey);
-    if (leaseAcquired && !leaseCommittedInTx && !skipLeaseRelease) {
-      leaseReleased = await releaseKeywordCrawlLease(sql, { workspaceId: effectiveWorkspaceId, keywordId: kid, effectiveToken });
-    }
-    if (resultPayload && leaseAcquired) {
-      resultPayload.lease_released = Boolean(!skipLeaseRelease && leaseReleased);
-    }
+    if (leaseAcquired && !leaseCommittedInTx && !skipLeaseRelease) leaseReleased = await releaseKeywordCrawlLease(sql, { workspaceId: effectiveWorkspaceId, keywordId: kid, effectiveToken });
+    if (resultPayload && leaseAcquired) resultPayload.lease_released = Boolean(!skipLeaseRelease && leaseReleased);
   }
 }
