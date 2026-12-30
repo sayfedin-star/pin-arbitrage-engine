@@ -3,7 +3,7 @@
  *
  * PR-13 Migration 017 Offline Behavioral Verification Suite (`<= 490 NL`, LF-only, 0 BOM, 0 `node:fs`, 0 public IPv4):
  *  - 259.1: `017_phase1b_work_batches.sql` LF/BOM/validator/parity/double-tx `applyMigration` replay
- *  - 259.2: L8 Single-SSOT AIMD pacing (`C=1`), `0` `allowCooldownProbe`, `15s` base / `600s` max fail-fast on 429,
+ *  - 259.2: L8 Single-SSOT AIMD pacing (`C=1`), `0` `allowCooldownProbe`, `600s` fail-fast on bare & `<600s` 429,
  *           canonical 5-export `pin-pidgets-cooldown.mjs` surface & header sanitization
  *  - 259.3: L9 Lazy seeding, adaptive batch sizing, `SKIP LOCKED` priority claiming, `attempt_count < 3` & `requeue_count < 10`,
  *           cross-IP 429 tail requeue + immediate banned-shard exit, unconditional `consolidate` cleanup & Class A 24h retention
@@ -128,8 +128,8 @@ describe('259.1 Migration 017 Integrity — LF, 0-BOM, Validator, Parity & Doubl
   });
 });
 
-describe('259.2 L8 Single-SSOT AIMD Pacing (C=1) & 15s Base / 600s Max Pidgets Fail-Fast', () => {
-  it('locks 5 canonical cooldown exports, C=1 default concurrency, 0 allowCooldownProbe, and 15s base / 600s max fail-fast on 429', async () => {
+describe('259.2 L8 Single-SSOT AIMD Pacing (C=1) & 600s Pidgets Fail-Fast', () => {
+  it('locks 5 canonical cooldown exports, C=1 default concurrency, 0 allowCooldownProbe, and 600s fail-fast on bare & <600s 429', async () => {
     resetTransport();
     const origWarn = console.warn;
     console.warn = () => {};
@@ -152,7 +152,7 @@ describe('259.2 L8 Single-SSOT AIMD Pacing (C=1) & 15s Base / 600s Max Pidgets F
           globalPidgetsCircuitBreaker.maxRetryAfterMs,
           globalPidgetsCircuitBreaker.immediateTripOn429
         ],
-        [false, 15_000, 600_000, 600_000, true]
+        [false, 600_000, 600_000, 600_000, true]
       );
 
       // Default C=1 concurrency across 4 chunks (200 pins) + inspectPinsConcurrently passes concurrency: 1
@@ -179,9 +179,9 @@ describe('259.2 L8 Single-SSOT AIMD Pacing (C=1) & 15s Base / 600s Max Pidgets F
       });
       assert.equal(seenInspectConc, 1);
 
-      // Bare 429 (15s), short Retry-After (45s) & authoritative Retry-After (600s) fail fast with 1 fetch & 0 sleeps
+      // Bare 429, short Retry-After (45s) & authoritative Retry-After (600s) fail fast with 600s cooldown, 1 fetch & 0 sleeps
       const ids150 = Array.from({ length: 150 }, (_, i) => String(952000000000 + i));
-      for (const [label, hdrs, lo, hi] of [['bare-429', {}, 10, 15], ['short-retry-after-45', { 'retry-after': '45' }, 40, 45], ['long-retry-after-600', { 'retry-after': '600' }, 595, 600]]) {
+      for (const [label, hdrs] of [['bare-429', {}], ['short-retry-after-45', { 'retry-after': '45' }], ['long-retry-after-600', { 'retry-after': '600' }]]) {
         resetTransport();
         let fetches = 0;
         const sleeps = [];
@@ -199,9 +199,9 @@ describe('259.2 L8 Single-SSOT AIMD Pacing (C=1) & 15s Base / 600s Max Pidgets F
         const remSec = pidgetsCooldownMod.resolveOpenBreakerRetryAfterSec(globalPidgetsCircuitBreaker);
         const cls = pidgetsCooldownMod.classifyPidgetsOpenBreaker(globalPidgetsCircuitBreaker);
         assert.deepEqual([out.ok, out.rateLimited, out.failedChunks, fetches, sleeps.length], [false, true, 3, 1, 0], label);
-        assert.ok(remSec >= lo && remSec <= hi, `${label}: expected ${lo}..${hi}s, got ${remSec}`);
-        assert.ok(out.retryAfter >= lo && out.retryAfter <= hi, `${label}: expected out.retryAfter ${lo}..${hi}s`);
-        assert.deepEqual([cls.isRateLimited, cls.status, cls.retryAfter >= lo], [true, 429, true], label);
+        assert.ok(remSec >= 595 && remSec <= 600, `${label}: expected 595..600s, got ${remSec}`);
+        assert.ok(out.retryAfter >= 595 && out.retryAfter <= 600, `${label}: expected out.retryAfter 595..600s`);
+        assert.deepEqual([cls.isRateLimited, cls.status, cls.retryAfter >= 595], [true, 429, true], label);
       }
 
       // Pure telemetry & deadline helpers preserve allowlisted headers only (never cookie/set-cookie)
@@ -361,7 +361,7 @@ describe('259.3 L9 Dynamic Phase-1B Queue, Unconditional Consolidate Cleanup & C
         if (/AS remaining/i.test(q)) return [{ remaining: 5000 }];
         if (/SELECT cache_kind, payload FROM trends_cache/i.test(q)) {
           return [
-            { cache_kind: 'daily_pulse_manifest', payload: { target_utc_date: todayIso, workspace_id: null, transient_deferred_count: deferredCnt } },
+            { cache_kind: 'daily_pulse_manifest', payload: { target_utc_date: todayIso, workspace_id: null, trigger_source: 'overnight', scope_key: 'wall:global', transient_deferred_count: deferredCnt } },
             { cache_kind: 'daily_pulse_resume_count', payload: { resume_count: resumeCnt, resume_count_by_scope: { 'wall:global': resumeCnt } } }
           ];
         }

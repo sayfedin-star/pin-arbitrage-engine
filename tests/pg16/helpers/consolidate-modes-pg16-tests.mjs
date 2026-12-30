@@ -21,8 +21,10 @@ import { jsonbParam } from '../../../src/db/client.mjs';
 import { OVERNIGHT_STATE_CACHE_KIND } from '../../../src/modules/overnight/overnight-state-store.mjs';
 import { consolidateGlobalBroadcast } from '../../../scripts/lib/keyword-fleet-consolidate-modes.mjs';
 import { runKeywordFleetConsolidate } from '../../../scripts/lib/keyword-fleet-consolidate.mjs';
+import { saveDailyPulseManifestSnapshot } from '../../../scripts/lib/keyword-fleet-manifest.mjs';
+import { resetDailyPulseScopeResumeBudget } from '../../../scripts/lib/keyword-fleet-resume.mjs';
 import { preloadPhase1AShardData } from '../../../scripts/lib/keyword-velocity-db.mjs';
-import { collectWakeShieldState } from '../../../scripts/lib/overnight-digest-queries.mjs';
+import { collectPhase1BTelemetry, collectWakeShieldState } from '../../../scripts/lib/overnight-digest-queries.mjs';
 
 const ROLLBACK_SENTINEL = new Error('__pg16_consolidate_modes_rollback__');
 
@@ -228,6 +230,32 @@ export async function runConsolidateModesPg16Tests(sql) {
       const day1Dup = await collectWakeShieldState(tx, { utcDate: '2026-12-27', triggerOrigin: 'github_schedule', nowMs: Date.parse('2026-12-27T03:30:00Z') });
       const day2 = await collectWakeShieldState(tx, { utcDate: '2026-12-28', triggerOrigin: 'github_schedule', nowMs: Date.parse('2026-12-28T03:20:00Z') });
       assert.deepEqual([day1.armed, day1.consecutive_misses, day1Dup.consecutive_misses, day2.armed, day2.consecutive_misses], [false, 1, 1, false, 2]);
+      // RT-NEW-16: same-day fired wake_shield_cron prevents false consecutive_misses bump on 03:17 backup rescue
+      await tx`
+        UPDATE public.trends_cache
+        SET payload = ${jsonbParam(tx, { armed: true, last_fired_utc_date: '2026-12-29', last_fired_at: '2026-12-29T01:17:01Z', consecutive_misses: 0, last_miss_utc_date: null })}
+        WHERE cache_kind = ${OVERNIGHT_STATE_CACHE_KIND} AND country = 'US' AND filter_key = 'wake_shield_state';
+      `;
+      const sameDay = await collectWakeShieldState(tx, { utcDate: '2026-12-29', triggerOrigin: 'github_schedule', nowMs: Date.parse('2026-12-29T03:20:00Z') });
+      assert.deepEqual([sameDay.consecutive_misses, sameDay.last_miss_utc_date], [0, null]);
+
+      // 7. Real PG16 E2E: AIS-RT-08 scoped manifest isolation (rejects manual + untagged rows) + AIS-RT-03 ghost-row DELETE
+      const mDay = `pr15:man:${tag}`;
+      const mOv = `pr15:ov:${tag}`;
+      const mUntagged = `pr15:untagged:${tag}`;
+      await tx`
+        INSERT INTO public.trends_cache (cache_kind, country, filter_key, payload, expires_at, updated_at)
+        VALUES ('daily_pulse_manifest', 'GL', ${mUntagged}, ${jsonbParam(tx, { phase1b_pin_count: 5, phase1b_batch_count: 1 })}, NOW() + INTERVAL '24 hours', NOW());
+      `;
+      await saveDailyPulseManifestSnapshot(tx, { key: mDay, workspaceId: widA, targetUtcDate: todayUtc, triggerSource: 'manual', scopeKey: `w${widA}:global` });
+      await tx`UPDATE public.trends_cache SET payload = payload || '{"transient_deferred_count":99}'::jsonb WHERE cache_kind = 'daily_pulse_manifest' AND country = 'GL' AND filter_key = ${mDay};`;
+      await saveDailyPulseManifestSnapshot(tx, { key: mOv, workspaceId: widA, targetUtcDate: todayUtc, triggerSource: 'overnight', scopeKey: `w${widA}:global` });
+      await tx`UPDATE public.trends_cache SET payload = payload || '{"transient_deferred_count":7}'::jsonb WHERE cache_kind = 'daily_pulse_manifest' AND country = 'GL' AND filter_key = ${mOv};`;
+      const scopedTel = await collectPhase1BTelemetry(tx, { utcDate: todayUtc, workspaceId: widA, warnings: [], env: { STAGE1_RESULT: 'success', STAGE1_REMAINING_DUE: '0' } });
+      assert.deepEqual([scopedTel.manifest_count, scopedTel.latest_transient_deferred, scopedTel.pidgets_deferred], [1, 7, 7]);
+      await resetDailyPulseScopeResumeBudget(tx, { todayUtcIso: todayUtc, workspaceId: widA });
+      const [ghostRem] = await tx`SELECT COUNT(*)::int AS cnt FROM public.trends_cache WHERE cache_kind = 'daily_pulse_resume_count' AND country = 'GL' AND filter_key = ${resumeCounterKey};`;
+      assert.equal(ghostRem.cnt, 0, 'Resetting sole scope must DELETE ghost counter row');
     });
   } finally {
     if (createdRunKeys.length > 0) {

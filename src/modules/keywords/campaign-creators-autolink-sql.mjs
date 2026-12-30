@@ -70,7 +70,7 @@ function buildEligibleAutolinkCtesSql(db, { workspaceId = null, folderId = null,
   const surfacePinsSql = buildCampaignFiveSurfacePinsSql(db, { foldersCteAlias: 'eligible_folders', keywordIds: cleanKwIds });
   const livePinSql = liveMasterPinPredicateSql(db, 'ump');
   const pinHandlesSql = buildPinCreatorRawHandlesLateralSql(db, { umpAlias: 'ump', lateralAlias: 'h' });
-  const validHandleSql = buildValidCreatorHandleWhereSql(db, 'ph.username');
+  const validHandleMpcSql = buildValidCreatorHandleWhereSql(db, 'mpc.username');
   const notDismissedSql = buildFolderNotDismissedCreatorSql(db, {
     workspaceIdExpr: 'sfp.workspace_id',
     folderIdExpr: 'sfp.folder_id',
@@ -108,7 +108,6 @@ function buildEligibleAutolinkCtesSql(db, { workspaceId = null, folderId = null,
       JOIN competitor_profiles cp ON cp.username = ph.username
       LEFT JOIN non_biz_handles nbh ON nbh.username = cp.username
       WHERE ph.username <> ''
-        AND ${validHandleSql}
         AND COALESCE(cp.profile_status, 'active') NOT IN ('removed_404', 'personal')
         AND cp.deleted_at IS NULL
         AND nbh.username IS NULL
@@ -123,7 +122,8 @@ function buildEligibleAutolinkCtesSql(db, { workspaceId = null, folderId = null,
       FROM matched_pin_creators mpc
       JOIN surface_folder_pins sfp ON sfp.pin_id = mpc.pin_id
       JOIN eligible_folders ef ON ef.folder_id = sfp.folder_id AND ef.workspace_id = sfp.workspace_id
-      WHERE ${notDismissedSql}
+      WHERE ${validHandleMpcSql}
+        AND ${notDismissedSql}
     )
   `;
 }

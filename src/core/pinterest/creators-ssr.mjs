@@ -10,7 +10,7 @@ import {
   getDefaultDispatcher,
   pinterestFetch
 } from './client.mjs';
-import { decodeHtmlEntities, normalizeUtcTimestampIso } from '../../domain/normalizers.mjs';
+import { decodeHtmlEntities, normalizePinterestUsername, normalizeUtcTimestampIso } from '../../domain/normalizers.mjs';
 import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { parseCleanMetric } from './pin-metrics.mjs';
 import { normalizeBoardVase } from './creators-pidgets.mjs';
@@ -18,19 +18,38 @@ import { extractScriptBlocks } from './html-scan-helpers.mjs';
 import { cancelResponseBody, readBoundedResponseText } from '../../lib/bounded-response.mjs';
 
 const MAX_CREATOR_SSR_HTML_BYTES = 5 * 1024 * 1024;
-const SSR_SOFT_BLOCK_PATH_RE = /\/(?:login|challenge|captcha|checkpoint|auth)(?:\/|$)/i;
+const SSR_ACCOUNTS_HOST_RE = /^accounts\.pinterest\.[a-z]{2,}(?:\.[a-z]{2,})?$/i;
+const SSR_LOCALE_SEG_RE = /^[a-z]{2}(?:-[a-z]{2})?$/i;
+const SSR_SHOW_ERROR_ROOT_RE = /^(?:\/[a-z]{2}(?:-[a-z]{2})?)?\/?$/i;
+const SSR_SOFT_BLOCK_SEGMENTS = new Set([
+  'login', 'signin', 'sign-in', 'security_check', 'verify', 'challenge', 'captcha', 'checkpoint', 'auth'
+]);
 const SSR_NOT_FOUND_MARKER_RE = /user not found|sorry!\s*we couldn(?:'|&#39;|&#x27;|&rsquo;|\u2019)t find that page/i;
 
-function inspectSsrFinalUrl(rawUrl) {
+function inspectSsrFinalUrl(rawUrl, cleanUser = '') {
   if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
     return { isSoftBlock: false, isShowErrorRoot: false };
   }
   try {
     const parsed = new URL(rawUrl);
+    const hostname = (parsed.hostname || '').toLowerCase();
     const pathname = parsed.pathname || '';
+    const isAccountsHost = SSR_ACCOUNTS_HOST_RE.test(hostname);
+    const clean = String(cleanUser || '').replace(/^@+/, '').trim().toLowerCase();
+    let decodedPath = pathname;
+    try { decodedPath = decodeURIComponent(pathname); } catch (_) {}
+    const segments = decodedPath.split('/').filter(Boolean).map((s) => s.toLowerCase());
+    const isRequestedProfileRoot = Boolean(
+      clean && (
+        (segments.length === 1 && segments[0] === clean) ||
+        (segments.length === 2 && SSR_LOCALE_SEG_RE.test(segments[0]) && segments[1] === clean)
+      )
+    );
+    const hasCdnCgiChallenge = segments.some((seg, i) => seg === 'cdn-cgi' && segments[i + 1] === 'challenge-platform');
+    const hasSoftBlockPath = hasCdnCgiChallenge || segments.some((seg) => SSR_SOFT_BLOCK_SEGMENTS.has(seg));
     return {
-      isSoftBlock: SSR_SOFT_BLOCK_PATH_RE.test(pathname),
-      isShowErrorRoot: (pathname === '/' || pathname === '') && parsed.searchParams.get('show_error') === 'true'
+      isSoftBlock: isAccountsHost || (hasSoftBlockPath && !isRequestedProfileRoot),
+      isShowErrorRoot: !isAccountsHost && SSR_SHOW_ERROR_ROOT_RE.test(pathname) && parsed.searchParams.get('show_error') === 'true'
     };
   } catch (_) {
     return { isSoftBlock: false, isShowErrorRoot: false };
@@ -78,7 +97,7 @@ export async function fetchUserProfileUnauth(username, options = {}) {
       ...breakerOpt
     });
 
-    const { isSoftBlock, isShowErrorRoot } = inspectSsrFinalUrl(res.url);
+    const { isSoftBlock, isShowErrorRoot } = inspectSsrFinalUrl(res.url, cleanUser);
     if (isSoftBlock) {
       await cancelResponseBody(res);
       return {
@@ -98,6 +117,7 @@ export async function fetchUserProfileUnauth(username, options = {}) {
         return {
           ok: false,
           notFound: true,
+          ssrExplicitNotFound: true,
           status: res.status,
           httpStatus: res.status,
           source: 'ssr_http',
@@ -122,6 +142,7 @@ export async function fetchUserProfileUnauth(username, options = {}) {
         ok: false,
         notFound: false,
         ssrShowError: true,
+        ssrExplicitNotFound: true,
         ssrMissingUserState: true,
         transient: true,
         status: 200,
@@ -140,10 +161,13 @@ export async function fetchUserProfileUnauth(username, options = {}) {
         try {
           const parsed = JSON.parse(scriptContent);
           const state = parsed.initialReduxState || {};
-          const users = state.users || {};
-          for (const [k, u] of Object.entries(users)) {
-            if (u && (u.username?.toLowerCase() === cleanUser || (k && k !== '' && !userData))) {
-              userData = u;
+          const users = state.users;
+          if (!userData && users && typeof users === 'object') {
+            for (const u of Object.values(users)) {
+              if (u && typeof u === 'object' && normalizePinterestUsername(u.username) === cleanUser) {
+                userData = u;
+                break;
+              }
             }
           }
           if (state.boards && typeof state.boards === 'object') {
@@ -189,6 +213,7 @@ export async function fetchUserProfileUnauth(username, options = {}) {
           ok: false,
           notFound: false,
           ssrShowError: true,
+          ssrExplicitNotFound: true,
           ssrMissingUserState: true,
           transient: true,
           status: 200,
@@ -199,6 +224,7 @@ export async function fetchUserProfileUnauth(username, options = {}) {
       return {
         ok: false,
         notFound: false,
+        ssrExplicitNotFound: false,
         ssrMissingUserState: true,
         transient: true,
         status: 200,
@@ -252,7 +278,7 @@ export async function fetchUserProfileUnauth(username, options = {}) {
       initial_boards: initialBoards
     };
   } catch (err) {
-    const isBreakerOpen = err?.code === 'CIRCUIT_BREAKER_OPEN';
+    const isBreakerOpen = err?.code === 'CIRCUIT_BREAKER_OPEN' || err?.name === 'CircuitBreakerOpenError';
     const status = isBreakerOpen ? 429 : (Number(err?.status) || 503);
     return {
       ok: false,
@@ -261,6 +287,7 @@ export async function fetchUserProfileUnauth(username, options = {}) {
       status,
       httpStatus: status,
       rate_limited: isBreakerOpen || status === 429,
+      ...(isBreakerOpen ? { circuitBreakerOpen: true } : {}),
       error: err?.message || 'ssr_fetch_error'
     };
   }

@@ -336,7 +336,7 @@ async function proveMig018DeadStrikesAndRecoveryE2e(sql) {
     `;
     assert.deepEqual(
       [afterCheck.dead_exists, afterCheck.ump_exists, afterCheck.perm_status, afterCheck.perm_strikes, afterCheck.watch_strikes, afterCheck.cache_class],
-      [false, true, 'personal', 2, 3, 'dead_shell']
+      [false, true, 'personal', 2, 2, 'dead_shell']
     );
     assert.equal(new Date(afterCheck.watch_synced_at).getTime(), new Date(watchSnap.last_synced_at).getTime(), 'Unscoped sweep must NEVER mutate watchlisted last_synced_at');
 

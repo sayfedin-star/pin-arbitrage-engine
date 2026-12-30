@@ -60,13 +60,16 @@ function makeStatefulStrikeDb(initialProfiles = []) {
     }
     if (/UPDATE competitor_profiles AS cp/i.test(q) && /dead_shell_reason/i.test(q)) {
       const [reason, ids] = [String(vals[0] || ''), (Array.isArray(vals[1]) ? vals[1] : []).map(Number)];
-      const increments = /LEAST\(3,\s*COALESCE\(cp\.dead_strike_count,\s*0\)\s*\+\s*1\)/i.test(q);
+      const capTwoNew = /LEAST\(2,\s*COALESCE\(cp\.dead_strike_count,\s*0\)\s*\+\s*1\)/i.test(q);
+      const capTwoSame = /ELSE\s+LEAST\(2,\s*COALESCE\(cp\.dead_strike_count,\s*0\)\)/i.test(q);
       for (const id of ids) {
         const p = state.profiles.get(id);
         if (!p) continue;
-        if (increments && (!p.dead_strike_last_date || p.dead_strike_last_date < state.todayUtc)) {
-          p.dead_strike_count = Math.min(3, Number(p.dead_strike_count || 0) + 1);
+        if (capTwoNew && (!p.dead_strike_last_date || p.dead_strike_last_date < state.todayUtc)) {
+          p.dead_strike_count = Math.min(2, Number(p.dead_strike_count || 0) + 1);
           p.dead_strike_last_date = state.todayUtc;
+        } else if (capTwoSame) {
+          p.dead_strike_count = Math.min(2, Number(p.dead_strike_count || 0));
         }
         p.metadata = { ...(p.metadata || {}), dead_shell_reason: reason };
         p.last_synced_at = new Date().toISOString();
@@ -339,7 +342,7 @@ describe('261.2 L11 3-Strike UTC-Day Progression, Same-Day Dedup, Watchlist Immu
 
     const wlDay3 = await pruneDeadZeroOneCreators(sql, { competitorIds: [201], includeUnsynced: true, confirmedDead: true, deadReason: 'inactive', workspaceId: 1 });
     assert.deepEqual([wlDay3.deleted_count, wlDay3.protected_ids, wlDay3.strike_recorded_ids], [0, [201], []]);
-    assert.deepEqual([state.profiles.get(201)?.dead_strike_count, state.profiles.get(201)?.metadata?.dead_shell_reason], [3, 'inactive']);
+    assert.deepEqual([state.profiles.get(201)?.dead_strike_count, state.profiles.get(201)?.metadata?.dead_shell_reason], [2, 'inactive']);
     state.profiles.get(201).last_synced_at = '2026-12-20T00:00:00.000Z';
 
     const wlSelect = sql.calls[0].sql;

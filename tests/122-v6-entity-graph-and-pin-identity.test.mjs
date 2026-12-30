@@ -29,7 +29,8 @@ import { loadPinMasterAndDomainSummary } from '../src/modules/pins/dossier-domai
 import { listWatchlist } from '../src/modules/workspaces/watchlist-queries.mjs';
 import { queryWatchlistCampaignMaps } from '../src/modules/workspaces/watchlist-campaign-maps.mjs';
 import { getCompetitorsOverview } from '../src/modules/creators/competitors-crud.mjs';
-import { collectDueCreatorMetricsUsernames, upsertCreatorProfileMetricsBatch, markExistingCreatorsPersonalChurn } from '../scripts/lib/creator-profile-metrics-queries.mjs';
+import { markExistingCreatorsPersonalChurn } from '../src/modules/creators/competitors-seeds-repo.mjs';
+import { collectDueCreatorMetricsUsernames, upsertCreatorProfileMetricsBatch } from '../scripts/lib/creator-profile-metrics-queries.mjs';
 import { runCreatorMetricsFinalize } from '../scripts/lib/creator-profile-metrics-links.mjs';
 import { computeShardMaxTotal, parseDomainEnrichArgs } from '../scripts/domain-enrich.mjs';
 import { buildDomainAggregationCtes, buildZeroPinExplicitDomainsUnionSql } from '../src/modules/domains/rollup-sql-builders.mjs';

@@ -243,11 +243,11 @@ describe('172.2 [P1-2] Headerless-429 & x-pinterest-rate-limited Fallback (creat
           resetAll();
           const out = await withMockedGlobalFetch(async () => sc.mkRes(), invoke);
           assert.deepEqual([out.ok, out.status, out.rate_limited], [false, 429, true], `${sc.label}:${name}`);
-          assert.ok(out.retryAfter >= 10 && out.retryAfter <= 15, `${sc.label}:${name} expected ~15s, got ${out.retryAfter}`);
+          assert.ok(out.retryAfter >= 595 && out.retryAfter <= 600, `${sc.label}:${name} expected ~600s, got ${out.retryAfter}`);
 
           const outOpen = await withMockedGlobalFetch(async () => okJson({ data: [] }), invoke);
           assert.deepEqual([outOpen.ok, outOpen.status, outOpen.rate_limited], [false, 429, true], `${sc.label}:${name}:open`);
-          assert.ok(outOpen.retryAfter >= 10 && outOpen.retryAfter <= 15, `${sc.label}:${name}:open got ${outOpen.retryAfter}`);
+          assert.ok(outOpen.retryAfter >= 595 && outOpen.retryAfter <= 600, `${sc.label}:${name}:open got ${outOpen.retryAfter}`);
         }
       }
 
@@ -288,11 +288,11 @@ describe('172.2 [P1-2] Headerless-429 & x-pinterest-rate-limited Fallback (creat
           const b1 = await app.inject({ method: 'GET', url: '/api/creators/chef_preview/boards/b_1/latest-pins', headers: WS_HEADERS });
           const b1Ra = Number(b1.headers['retry-after']);
           assert.deepEqual([b1.statusCode, b1.headers['x-circuit-breaker']], [429, 'OPEN']);
-          assert.ok(b1Ra >= 10 && b1.json().retry_after === b1Ra);
+          assert.ok(b1Ra >= 595 && b1Ra <= 600 && b1.json().retry_after === b1Ra);
           const b2 = await app.inject({ method: 'GET', url: '/api/creators/chef_preview/boards/b_1/latest-pins', headers: WS_HEADERS });
           const b2Ra = Number(b2.headers['retry-after']);
           assert.deepEqual([b2.statusCode, b2.headers['x-circuit-breaker']], [429, 'OPEN']);
-          assert.ok(b2Ra >= 10 && b2Ra <= b1Ra && b2.json().retry_after === b2Ra);
+          assert.ok(b2Ra >= 595 && b2Ra <= b1Ra && b2.json().retry_after === b2Ra);
         });
       } finally {
         globalPidgetsCircuitBreaker.getRemainingCooldownMs = origGetRem;

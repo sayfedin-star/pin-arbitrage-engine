@@ -17,14 +17,14 @@ import {
 import { clampPgBigInt, clampPgVarchar } from '../../domain/pg-payload-guards.mjs';
 import {
   enrollCreatorWorkspaceLink,
+  markExistingCreatorsPersonalChurn,
   sanitizeCreatorProfileWire
 } from './competitors-seeds-and-admin.mjs';
 import {
   makeTransientCreatorVerificationError,
   pruneOrReportDeadCreator,
   loadCompetitorHistoryBaselines,
-  computeCompetitorProfileMetrics,
-  markExistingCreatorPersonal
+  computeCompetitorProfileMetrics
 } from './competitors-profile-sync-helpers.mjs';
 import {
   upsertTrackedCompetitorProfileSql,
@@ -33,11 +33,9 @@ import {
 import { persistCompetitorSyncArtifacts } from './competitors-sync-persist.mjs';
 import { syncCompetitorBoardsMetadata } from './boards-metadata-sync.mjs';
 import {
-  classifyFetchedCreatorProfile,
-  isExistingBusinessProfileRow,
-  lookupCreatorNonBusinessCacheBatch,
-  upsertCreatorNonBusinessCacheBatch,
-  deleteCreatorNonBusinessCacheBatch
+  classifyFetchedCreatorProfile, isExistingBusinessProfileRow,
+  lookupCreatorNonBusinessCacheBatch, upsertCreatorNonBusinessCacheBatch,
+  deleteCreatorNonBusinessCacheBatch, deleteCreatorProfileNegCacheBatch
 } from '../workspaces/creator-metrics-due-sql.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
@@ -101,15 +99,24 @@ export async function trackCompetitor(
   if (fetchLive) {
     const fetchFn = typeof fetchUserOverride === 'function' ? fetchUserOverride : fetchUserResource;
     const res = await fetchFn(cleanUsername, '');
-    const classified = classifyFetchedCreatorProfile(res, cleanUsername, {
-      isExistingBusinessProfile: isExistingBusinessProfileRow(existing)
-    });
+    const isExistingBiz = isExistingBusinessProfileRow(existing);
+    const classified = classifyFetchedCreatorProfile(res, cleanUsername, { isExistingBusinessProfile: isExistingBiz });
     if (classified.classification === 'not_found') {
       liveNotFound = true;
       liveHttpStatus = classified.httpStatus || 404;
     } else if (classified.classification === 'personal') {
+      if (existing?.id && isExistingBiz) {
+        const churnRes = await markExistingCreatorsPersonalChurn(sql, [existing.id]);
+        if (Number(churnRes?.churned_count || 0) === 0) {
+          return {
+            ok: true, pruned: false, deleted: false, unlinked_only: false, is_personal_account: false,
+            strike_recorded: (churnRes?.strike_recorded_ids?.length || 0) > 0,
+            same_day_skipped: (churnRes?.same_day_skipped_ids?.length || 0) > 0,
+            profile_status: 'active', username: cleanUsername, reason: 'DEAD_STRIKE_RECORDED'
+          };
+        }
+      }
       await upsertCreatorNonBusinessCacheBatch(sql, [classified]);
-      if (existing?.id) await markExistingCreatorPersonal(sql, existing.id);
       throw makePersonalAccountRejectionError(cleanUsername);
     } else if (classified.classification === 'dead_shell') {
       if (classified.shouldCache30d && !existing?.id) await upsertCreatorNonBusinessCacheBatch(sql, [classified]);
@@ -124,6 +131,7 @@ export async function trackCompetitor(
       liveLastPinAt = normalizeUtcTimestampIso(res.last_pin_save_time);
       if (!display_name && res.display_name) display_name = res.display_name;
       await deleteCreatorNonBusinessCacheBatch(sql, [cleanUsername]);
+      await deleteCreatorProfileNegCacheBatch(sql, [cleanUsername]);
     } else if (!existing?.id && classified.classification === 'transient_error') {
       throw makeTransientCreatorVerificationError(cleanUsername, classified.httpStatus);
     }
@@ -264,22 +272,26 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
   const rawReach = toNonNegativeTelemetryMetric(res.monthly_reach ?? res.total_audience ?? 0);
   const rawViews = toNonNegativeTelemetryMetric(res.profile_views ?? res.monthly_views ?? 0);
 
-  const classified = classifyFetchedCreatorProfile(res, cleanUsername, {
-    isExistingBusinessProfile: isExistingBusinessProfileRow(existingProfile)
-  });
+  const isExistingBizProfile = isExistingBusinessProfileRow(existingProfile);
+  const classified = classifyFetchedCreatorProfile(res, cleanUsername, { isExistingBusinessProfile: isExistingBizProfile });
   if (classified.classification === 'personal') {
+    if (existingProfile?.id && isExistingBizProfile) {
+      const churnRes = await markExistingCreatorsPersonalChurn(sql, [existingProfile.id]);
+      if (Number(churnRes?.churned_count || 0) === 0) {
+        return {
+          ok: true, pruned: false, deleted: false, unlinked_only: false, is_personal_account: false,
+          strike_recorded: (churnRes?.strike_recorded_ids?.length || 0) > 0,
+          same_day_skipped: (churnRes?.same_day_skipped_ids?.length || 0) > 0,
+          profile_status: 'active', username: cleanUsername,
+          monthly_reach: rawReach, profile_views: rawViews, reason: 'DEAD_STRIKE_RECORDED'
+        };
+      }
+    }
     await upsertCreatorNonBusinessCacheBatch(sql, [classified]);
-    if (existingProfile?.id) await markExistingCreatorPersonal(sql, existingProfile.id, { touchSynced: true });
     return {
-      pruned: !existingProfile?.id,
-      deleted: !existingProfile?.id,
-      unlinked_only: false,
-      is_personal_account: true,
-      profile_status: 'personal',
-      classification: 'personal',
-      username: cleanUsername,
-      monthly_reach: rawReach,
-      profile_views: rawViews,
+      pruned: !existingProfile?.id, deleted: !existingProfile?.id, unlinked_only: false,
+      is_personal_account: true, profile_status: 'personal', classification: 'personal',
+      username: cleanUsername, monthly_reach: rawReach, profile_views: rawViews,
       reason: 'PERSONAL_ACCOUNT_NOT_ELIGIBLE'
     };
   }
@@ -347,6 +359,7 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
 
   if (updated) {
     await deleteCreatorNonBusinessCacheBatch(sql, [cleanUsername]);
+    await deleteCreatorProfileNegCacheBatch(sql, [cleanUsername]);
     await persistCompetitorSyncArtifacts(sql, {
       updated,
       isPulseOnly,

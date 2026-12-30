@@ -39,11 +39,20 @@ export async function clearScopeProgressLatchForKind(sql, cacheKind, counterKey,
   const prev = parseJsonObject(row?.payload, { fallback: null });
   if (!prev) return;
   const byScope = (prev.last_remaining_by_scope && typeof prev.last_remaining_by_scope === 'object') ? { ...prev.last_remaining_by_scope } : {};
+  const countByScope = (prev.resume_count_by_scope && typeof prev.resume_count_by_scope === 'object') ? { ...prev.resume_count_by_scope } : {};
   const matchedTop = prev.scope_key === scopeKey || (!prev.scope_key && prev.last_remaining_due !== undefined);
   if (!Object.prototype.hasOwnProperty.call(byScope, scopeKey) && !matchedTop) return;
   delete byScope[scopeKey];
   const next = { ...prev, last_remaining_by_scope: byScope, updated_at: new Date(nowMs).toISOString() };
   if (matchedTop) { delete next.last_remaining_due; next.remaining_due = 0; }
+  const nextTopCount = Number(next.resume_count || 0);
+  const nextTopRemaining = Number(next.remaining_due || 0);
+  if (Object.keys(countByScope).length === 0 && Object.keys(byScope).length === 0 && nextTopCount === 0 && nextTopRemaining === 0) {
+    await sql`
+      DELETE FROM trends_cache
+      WHERE cache_kind = ${cacheKind} AND country = 'GL' AND filter_key = ${counterKey};`;
+    return;
+  }
   await sql`
     UPDATE trends_cache SET payload = ${jsonbParam(sql, next)}, updated_at = NOW()
     WHERE cache_kind = ${cacheKind} AND country = 'GL' AND filter_key = ${counterKey};`;
@@ -66,7 +75,7 @@ export async function resetScopeResumeBudgetForKind(sql, cacheKind, {
   const nextCountByScope = (prev.resume_count_by_scope && typeof prev.resume_count_by_scope === 'object') ? { ...prev.resume_count_by_scope } : {};
   const nextRemByScope = (prev.last_remaining_by_scope && typeof prev.last_remaining_by_scope === 'object') ? { ...prev.last_remaining_by_scope } : {};
   const hadEntry = isAllWsGlobal
-    ? (Object.keys(nextCountByScope).length > 0 || Object.keys(nextRemByScope).length > 0 || Number(prev.resume_count || 0) > 0 || prev.last_remaining_due !== undefined)
+    ? (Object.keys(nextCountByScope).length > 0 || Object.keys(nextRemByScope).length > 0 || Number(prev.resume_count || 0) > 0 || Number(prev.remaining_due || 0) > 0 || prev.last_remaining_due !== undefined)
     : (Object.prototype.hasOwnProperty.call(nextCountByScope, scopeKey) || Object.prototype.hasOwnProperty.call(nextRemByScope, scopeKey) || prev.scope_key === scopeKey || !prev.scope_key);
   if (!hadEntry) return { reset: false, counter_key: counterKey, scope_key: scopeKey };
   if (isAllWsGlobal) {
@@ -78,6 +87,14 @@ export async function resetScopeResumeBudgetForKind(sql, cacheKind, {
   }
   const next = { ...prev, resume_count_by_scope: nextCountByScope, last_remaining_by_scope: nextRemByScope, updated_at: new Date(nowMs).toISOString() };
   if (isAllWsGlobal || prev.scope_key === scopeKey || !prev.scope_key) { next.resume_count = 0; next.remaining_due = 0; delete next.last_remaining_due; }
+  const nextTopCount = Number(next.resume_count || 0);
+  const nextTopRemaining = Number(next.remaining_due || 0);
+  if (Object.keys(nextCountByScope).length === 0 && Object.keys(nextRemByScope).length === 0 && nextTopCount === 0 && nextTopRemaining === 0) {
+    await sql`
+      DELETE FROM trends_cache
+      WHERE cache_kind = ${cacheKind} AND country = 'GL' AND filter_key = ${counterKey};`;
+    return { reset: true, counter_key: counterKey, scope_key: scopeKey };
+  }
   await sql`
     UPDATE trends_cache SET payload = ${jsonbParam(sql, next)}, updated_at = NOW()
     WHERE cache_kind = ${cacheKind} AND country = 'GL' AND filter_key = ${counterKey};`;

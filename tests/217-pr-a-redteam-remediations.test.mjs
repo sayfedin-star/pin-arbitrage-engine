@@ -91,6 +91,10 @@ describe('217.1 [P0-1] Manual Phase-1B Catch-Up 20-Shard Scaling & Clean Same-Da
       if (/FROM public\.trends_cache/i.test(q) && vals[0] === 'overnight_state') {
         return activeOvernightHb ? [{ filter_key: 'active_stage', payload: activeOvernightHb, expires_at: new Date(Date.now() + 300_000).toISOString() }] : [];
       }
+      if (/DELETE FROM trends_cache/i.test(q) && vals[0] === 'daily_pulse_resume_count') {
+        resumeRow = null;
+        return [];
+      }
       if (/FROM trends_cache/i.test(q) && vals[0] === 'daily_pulse_resume_count') {
         return resumeRow ? [{ payload: structuredClone(resumeRow) }] : [];
       }
@@ -112,7 +116,7 @@ describe('217.1 [P0-1] Manual Phase-1B Catch-Up 20-Shard Scaling & Clean Same-Da
       env: { WORKSPACE_ID: 'all', ENABLE_SERP_HARVEST: 'false', TRIGGER_SOURCE: 'manual' }
     });
     assert.deepEqual([manualCatchup.phase1aTaskCount, manualCatchup.phase1bTaskCount, manualCatchup.laneBudget.maxShards], [0, 19, 20]);
-    assert.deepEqual([resumeRow.resume_count, resumeRow.resume_count_by_scope['wall:global'], resumeRow.last_remaining_due], [0, undefined, undefined]);
+    assert.equal(resumeRow, null);
 
     // 3. Active overnight collision STILL caps manual Phase-1B-only sweep to <= 4 shards
     activeOvernightHb = { stage: 'creator_sync', workflow: 'crawler-pipeline.yml', workspace_scope: 'all', github_run_id: 'ov-1', expires_at: new Date(Date.now() + 300_000).toISOString() };
@@ -162,7 +166,8 @@ describe('217.1 [P0-1] Manual Phase-1B Catch-Up 20-Shard Scaling & Clean Same-Da
     const nowMs = Date.parse(`${todayUtc}T04:00:00.000Z`);
     resumeRow = { resume_count: 2, max_resumes: 2, remaining_due: 500, last_remaining_due: 500, scope_key: 'wall:global', resume_count_by_scope: { 'wall:global': 2 }, last_remaining_by_scope: { 'wall:global': 500 } };
     const preSql = createMockSql((q, vals) => {
-      if (/FROM trends_cache/i.test(q) && vals[0] === 'daily_pulse_resume_count') return [{ payload: structuredClone(resumeRow) }];
+      if (/DELETE FROM trends_cache/i.test(q) && vals[0] === 'daily_pulse_resume_count') { resumeRow = null; return []; }
+      if (/FROM trends_cache/i.test(q) && vals[0] === 'daily_pulse_resume_count') return resumeRow ? [{ payload: structuredClone(resumeRow) }] : [];
       if (/UPDATE trends_cache SET payload =/i.test(q) && vals[1] === 'daily_pulse_resume_count') { resumeRow = unwrapParam(vals[0]); return []; }
       return [];
     });
@@ -170,12 +175,13 @@ describe('217.1 [P0-1] Manual Phase-1B Catch-Up 20-Shard Scaling & Clean Same-Da
       sql: preSql, nowMs, getSystemSettingsFn: async () => ({ overnight_stages: {} }),
       env: { GITHUB_EVENT_NAME: 'workflow_dispatch', INPUT_TRIGGER_ORIGIN: 'manual', GITHUB_RUN_ID: 'man-ov-2', WORKSPACE_ID: 'all' }
     });
-    assert.deepEqual([preOut.should_run, resumeRow.resume_count, resumeRow.resume_count_by_scope['wall:global']], [true, 0, undefined]);
+    assert.deepEqual([preOut.should_run, resumeRow], [true, null]);
 
     // 7. Standalone resetDailyPulseScopeResumeBudget + evaluateAndDispatchDailyPulseResume bounds recursive loop strictly at 2/2
     const remQueue = [400, 150, 40];
     const loopSql = createMockSql((q, vals) => {
       if (/AS remaining/i.test(q)) return [{ remaining: remQueue.shift() ?? 0 }];
+      if (/DELETE FROM trends_cache/i.test(q) && vals[0] === 'daily_pulse_resume_count') { resumeRow = null; return []; }
       if (/FROM trends_cache/i.test(q) && vals[0] === 'daily_pulse_resume_count') return resumeRow ? [{ payload: structuredClone(resumeRow) }] : [];
       if (/UPDATE trends_cache SET payload =/i.test(q) && vals[1] === 'daily_pulse_resume_count') { resumeRow = unwrapParam(vals[0]); return []; }
       if (/INSERT INTO trends_cache/i.test(q) && vals[0] === 'daily_pulse_resume_count') { resumeRow = unwrapParam(vals[2]); return []; }
@@ -379,12 +385,12 @@ describe('217.6 [P1-4] + [P2-1] Shard-Scoped Multi-Batch 600s Fail-Fast & Forens
         }
       });
 
-      assert.deepEqual(sleepCalls, [], 'Fail-fast must execute 0 probe sleeps across all 3 streaming batches');
+      assert.deepEqual(sleepCalls, [], '600s fail-fast must execute 0 probe sleeps across all 3 streaming batches');
       assert.equal(fetchCalls, 1, 'Only 1 fetch on first 429 across all 3 streaming batches');
       assert.equal(breakerResets, 0, 'Must perform 0 destructive breaker resets');
       assert.equal(globalPidgetsCircuitBreaker.getState().consecutiveTrips, 1);
       assert.equal(globalPidgetsCircuitBreaker.isOpen(), true, 'First 429 must leave pidgets circuit breaker OPEN');
-      assert.ok(globalPidgetsCircuitBreaker.getRemainingCooldownMs() > 10_000 && globalPidgetsCircuitBreaker.getRemainingCooldownMs() <= 15_000, 'Breaker must stay OPEN honoring 15s Retry-After');
+      assert.ok(globalPidgetsCircuitBreaker.getRemainingCooldownMs() > 590_000, 'Breaker must stay OPEN for ~600s');
       assert.equal(res.transientDeferredCount, 750, 'All 750 pins across all 3 batches must be cleanly deferred');
 
       // [P2-1] Sanitized forensic 429 header logging with zero set-cookie leakage

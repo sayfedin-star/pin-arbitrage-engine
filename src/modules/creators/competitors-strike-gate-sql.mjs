@@ -114,8 +114,8 @@ export async function partitionAndStampNonDestructiveStrikesTx(tx, {
       continue;
     }
     const { isNewDay, effectiveStrike } = resolveRowStrikeState(row, fallbackUtcDate);
+    if (!isNewDay) { sameDaySkippedIds.push(id); continue; }
     if (effectiveStrike >= 3) strike3Ids.push(id);
-    else if (!isNewDay) sameDaySkippedIds.push(id);
     else strikeRecordedIds.push(id);
   }
 

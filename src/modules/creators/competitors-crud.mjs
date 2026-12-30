@@ -26,6 +26,7 @@ import {
 export { sanitizeStoredCeilingDelta };
 export {
   markCompetitorRemoved404,
+  markExistingCreatorsPersonalChurn,
   pruneDeadZeroOneCreators,
   assertCompetitorInWorkspace,
   assertCompetitorsInWorkspace,

@@ -185,7 +185,12 @@ export { catchPage1NewbornPinsSql as catchPage1NewbornPinsSqlForTest };
  */
 export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
   const manifestKey = String(env?.MANIFEST_KEY || '').trim();
+  const stage1bResult = String(env?.STAGE1B_RESULT || '').trim().toLowerCase();
+  const useInDagResume = String(env?.TRIGGER_SOURCE || '').trim().toLowerCase() === 'overnight'
+    || String(env?.IN_DAG_RESUME || '').trim().toLowerCase() === 'true';
+  const ghOut = env?.GITHUB_OUTPUT || null;
   let primaryErr = null, cleanupFatalErr = null, result = null, queueSummary = null;
+  let anyResumeDispatched = false, outputsWritten = false;
   try {
     const mode = String(env.MODE || 'keyword_sweep').toLowerCase().trim();
     const targetKeyword = String(env.TARGET_KEYWORD || '').trim().toLowerCase();
@@ -218,7 +223,6 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
       ? await loadDailyPulseManifestSnapshot(sql, manifestKey).catch((err) => { if (isFatalPgSqlError(err)) throw err; return null; })
       : null;
     const velocityKeywordIds = (manifest?.velocityKeywordIds?.length ? manifest.velocityKeywordIds : outcome.keywordIds) || [];
-    const stage1bResult = String(env?.STAGE1B_RESULT || '').trim().toLowerCase();
     let preMutationRemainingDue = undefined;
     if (stage1bResult !== 'skipped' && stage1bResult !== 'cancelled' && typeof sql === 'function') {
       try {
@@ -314,6 +318,7 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
     }
 
     let resumeRes = { resume_dispatched: false, needs_resume: false, remaining_due: null, reason: 'skipped' };
+    let resumeEvalFailed = false;
     if (phase1aResumeRes.needs_phase1a_resume) {
       resumeRes = {
         resume_dispatched: false, needs_resume: false,
@@ -346,12 +351,15 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
         else if (resumeRes.reason === 'no_progress') console.warn(`  [!] Daily Pulse self-resume halted (no progress: remaining=${resumeRes.remaining_due}, prev=${resumeRes.prev_remaining_due}${deferredTag}).`);
       } catch (resumeErr) {
         if (isFatalPgSqlError(resumeErr)) throw resumeErr;
+        resumeEvalFailed = true;
         console.warn('[!] Daily Pulse self-resume evaluation warning:', redactCredentialSecrets(resumeErr?.message || String(resumeErr)));
       }
     }
-    const anyResumeDispatched = Boolean(resumeRes.resume_dispatched || phase1aResumeRes.phase1a_resume_dispatched);
-    const phase1bIncompleteTerminal = isTerminalPhase1BIncomplete({ resumeRes, phase1aResumeRes, anyResumeDispatched, queueSummary });
-    const ghOut = env.GITHUB_OUTPUT || null;
+    anyResumeDispatched = Boolean(resumeRes.resume_dispatched || phase1aResumeRes.phase1a_resume_dispatched);
+    const phase1bIncompleteTerminal = Boolean(
+      (!anyResumeDispatched && resumeEvalFailed) ||
+      isTerminalPhase1BIncomplete({ resumeRes, phase1aResumeRes, anyResumeDispatched, useInDagResume, queueSummary })
+    );
     await writeGitHubOutput('needs_resume', resumeRes.needs_resume ? 'true' : 'false', ghOut);
     await writeGitHubOutput('resume_dispatched', anyResumeDispatched ? 'true' : 'false', ghOut);
     await writeGitHubOutput('remaining_due', Number.isInteger(resumeRes.remaining_due) && resumeRes.remaining_due >= 0 ? String(resumeRes.remaining_due) : '', ghOut);
@@ -359,6 +367,7 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
     const remP1a = Number.isInteger(phase1aResumeRes.remaining_phase1a_due) && phase1aResumeRes.remaining_phase1a_due >= 0 ? phase1aResumeRes.remaining_phase1a_due : 0;
     await writeGitHubOutput('remaining_phase1a_due', String(remP1a), ghOut);
     await writeGitHubOutput('phase1b_incomplete_terminal', phase1bIncompleteTerminal ? 'true' : 'false', ghOut);
+    outputsWritten = true;
 
     if (intakeBatchId) {
       try {
@@ -381,8 +390,11 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
     }
   } catch (err) {
     primaryErr = err;
+    if (!outputsWritten && !anyResumeDispatched && ghOut) {
+      await writeGitHubOutput('phase1b_incomplete_terminal', 'true', ghOut).catch(() => {});
+    }
   } finally {
-    if (manifestKey && typeof sql === 'function' && !shouldRetainPhase1BWorkBatches({ primaryErr, queueSummary })) {
+    if (manifestKey && typeof sql === 'function' && !shouldRetainPhase1BWorkBatches({ primaryErr, stage1bResult, queueSummary })) {
       try {
         await cleanupPhase1BWorkBatchesForRun(sql, manifestKey);
       } catch (cleanupErr) {

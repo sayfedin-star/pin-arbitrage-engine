@@ -394,7 +394,7 @@ export async function runPg16Phase1VelocityStage1WatchlistTests(sql) {
     assert.deepEqual([globalPrune.deleted_count, globalPrune.protected_ids.length], [0, 2]);
 
     const surviving = await tx`SELECT username, dead_strike_count, metadata->>'dead_shell_reason' AS profile_status FROM public.competitor_profiles WHERE id IN (${cDead00Prot.id}, ${cDead11Prot.id}, ${cDead00Unw.id}) ORDER BY username;`;
-    assert.deepEqual(surviving.map((r) => [r.username, Number(r.dead_strike_count), r.profile_status]), [['wl_dead00_other_ws', 3, 'inactive'], ['wl_dead11_other_ws', 3, 'inactive']]);
+    assert.deepEqual(surviving.map((r) => [r.username, Number(r.dead_strike_count), r.profile_status]), [['wl_dead00_other_ws', 2, 'inactive'], ['wl_dead11_other_ws', 2, 'inactive']]);
     const [wsBWatchCnt] = await tx`SELECT COUNT(*)::int AS cnt FROM public.workspace_watchlist WHERE workspace_id = ${wsB.id} AND entity_type = 'creator';`;
     assert.equal(wsBWatchCnt.cnt, 2);
   });

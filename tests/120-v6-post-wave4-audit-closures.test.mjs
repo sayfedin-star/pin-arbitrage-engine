@@ -18,10 +18,8 @@ import {
   buildCreatorProfileMetricRecord,
   toCanonicalFleetProfileFields
 } from '../scripts/lib/creator-profile-metrics-record.mjs';
-import {
-  upsertCreatorProfileMetricsBatch,
-  markExistingCreatorsPersonalChurn
-} from '../scripts/lib/creator-profile-metrics-queries.mjs';
+import { upsertCreatorProfileMetricsBatch } from '../scripts/lib/creator-profile-metrics-queries.mjs';
+import { markExistingCreatorsPersonalChurn } from '../src/modules/creators/competitors-seeds-repo.mjs';
 import { runWorkerForTest } from '../scripts/creator-profile-metrics.mjs';
 import { flushCreatorProfilesChunk } from '../scripts/lib/creator-velocity-context.mjs';
 import { runPhase1ABatchPulse } from '../scripts/lib/creator-velocity-phase1a.mjs';

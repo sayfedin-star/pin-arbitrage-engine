@@ -35,13 +35,17 @@ export async function saveDailyPulseManifestSnapshot(sql, {
   serpKeywordIds = [],
   velocityKeywordIds = [],
   expansionKeywordIds = [],
-  targetUtcDate = null
+  targetUtcDate = null,
+  triggerSource = null,
+  scopeKey = null
 } = {}) {
   const cleanKey = String(key || '').trim().slice(0, 255);
   if (typeof sql !== 'function' || !cleanKey) return '';
   const cleanTargetUtcDate = /^\d{4}-\d{2}-\d{2}$/.test(String(targetUtcDate || '').trim())
     ? String(targetUtcDate).trim()
     : null;
+  const cleanTriggerSource = String(triggerSource || '').trim().toLowerCase().slice(0, 64) || null;
+  const cleanScopeKey = String(scopeKey || '').trim().slice(0, 128) || null;
   const payload = {
     version: 1,
     mode: String(mode || 'keyword_sweep'),
@@ -52,6 +56,8 @@ export async function saveDailyPulseManifestSnapshot(sql, {
     velocity_keyword_ids: normalizePositiveIdList(velocityKeywordIds),
     expansion_keyword_ids: normalizePositiveIdList(expansionKeywordIds),
     ...(cleanTargetUtcDate ? { target_utc_date: cleanTargetUtcDate } : {}),
+    ...(cleanTriggerSource ? { trigger_source: cleanTriggerSource } : {}),
+    ...(cleanScopeKey ? { scope_key: cleanScopeKey } : {}),
     transient_deferred_count: 0,
     created_at: new Date().toISOString()
   };
@@ -93,6 +99,8 @@ export async function loadDailyPulseManifestSnapshot(sql, manifestKey = '') {
     velocityKeywordIds: normalizePositiveIdList(payload.velocity_keyword_ids),
     expansionKeywordIds: normalizePositiveIdList(payload.expansion_keyword_ids),
     targetUtcDate: cleanTargetUtcDate,
+    triggerSource: String(payload.trigger_source || '').trim().toLowerCase() || null,
+    scopeKey: String(payload.scope_key || '').trim() || null,
     softWallClockHit: Boolean(payload.soft_wall_clock_hit === true),
     phase1aSoftWallClockHit: Boolean(payload.phase1a_soft_wall_clock_hit === true),
     transientDeferredCount: Number.isFinite(rawDeferred) && rawDeferred > 0 ? Math.trunc(rawDeferred) : 0

@@ -31,11 +31,15 @@ export function withWakeShieldRevHeader(response, { cronReady } = {}) {
   if (!response || response.status === 101 || response.webSocket) return response;
   const validCronReady = (cronReady === '1' || cronReady === '0') ? cronReady : null;
   const hasRev = response.headers?.get?.(WAKE_SHIELD_REV_HEADER) === WAKE_SHIELD_PROTOCOL_REV;
-  const hasCronReady = validCronReady === null || response.headers?.get?.(WAKE_SHIELD_CRON_READY_HEADER) === validCronReady;
-  if (hasRev && hasCronReady) return response;
+  const hasCronReadyHeader = Boolean(response.headers?.has?.(WAKE_SHIELD_CRON_READY_HEADER));
+  const cronReadyMatches = validCronReady === null
+    ? !hasCronReadyHeader
+    : response.headers?.get?.(WAKE_SHIELD_CRON_READY_HEADER) === validCronReady;
+  if (hasRev && cronReadyMatches) return response;
   const headers = new Headers(response.headers);
   headers.set(WAKE_SHIELD_REV_HEADER, WAKE_SHIELD_PROTOCOL_REV);
   if (validCronReady !== null) headers.set(WAKE_SHIELD_CRON_READY_HEADER, validCronReady);
+  else headers.delete(WAKE_SHIELD_CRON_READY_HEADER);
   return new Response(NULL_BODY_STATUSES.has(response.status) ? null : response.body, {
     status: response.status,
     statusText: response.statusText,

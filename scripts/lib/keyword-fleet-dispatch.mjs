@@ -38,24 +38,37 @@ async function resolveOvernightPhase1BDeferredShardCap(sql, {
   const scopeKey = buildDailyPulseResumeScopeKey({ workspaceId, folderId, targetKeyword, intakeBatchId });
   try {
     const rows = await sql`
-      SELECT cache_kind, payload FROM trends_cache
-      WHERE country = 'GL' AND expires_at > NOW() AND (
-        (cache_kind = 'daily_pulse_manifest' AND (
-          NULLIF(BTRIM(COALESCE(payload->>'target_utc_date', '')), '') = ${todayUtcIso}
-          OR (NULLIF(BTRIM(COALESCE(payload->>'target_utc_date', '')), '') IS NULL
-              AND (updated_at AT TIME ZONE 'UTC')::date = ${todayUtcIso}::date)
-        ))
-        OR (cache_kind = 'daily_pulse_resume_count' AND filter_key = ${resumeKey})
-      ) ORDER BY updated_at DESC LIMIT 25;`;
+      (
+        SELECT cache_kind, payload FROM trends_cache
+        WHERE country = 'GL' AND expires_at > NOW()
+          AND cache_kind = 'daily_pulse_resume_count'
+          AND filter_key = ${resumeKey}
+        LIMIT 1
+      )
+      UNION ALL
+      (
+        SELECT cache_kind, payload FROM trends_cache
+        WHERE country = 'GL' AND expires_at > NOW()
+          AND cache_kind = 'daily_pulse_manifest'
+          AND COALESCE(payload->>'target_utc_date', '') = ${todayUtcIso}
+          AND LOWER(BTRIM(COALESCE(payload->>'trigger_source', ''))) = 'overnight'
+          AND COALESCE(payload->>'scope_key', '') = ${scopeKey}
+          AND (
+            CASE WHEN BTRIM(COALESCE(payload->>'transient_deferred_count', '')) ~ '^[0-9]{1,9}$'
+              THEN BTRIM(payload->>'transient_deferred_count')::int ELSE 0 END
+          ) > 0
+        ORDER BY updated_at DESC
+        LIMIT 1
+      );`;
     let [hasTransientDeferral, resumeCount] = [false, 0];
     for (const row of Array.isArray(rows) ? rows : []) {
       const p = parseJsonObject(row?.payload, { fallback: null });
       if (!p) continue;
       if (row.cache_kind === 'daily_pulse_manifest') {
         const pDate = String(p.target_utc_date || '').trim();
-        if (/^\d{4}-\d{2}-\d{2}$/.test(pDate) && pDate !== todayUtcIso) continue;
-        const pWid = p.workspace_id !== null && p.workspace_id !== undefined ? Number(p.workspace_id) : null;
-        if (workspaceId !== null && pWid !== null && pWid !== workspaceId) continue;
+        if (pDate !== todayUtcIso) continue;
+        if (String(p.trigger_source || '').trim().toLowerCase() !== 'overnight') continue;
+        if (String(p.scope_key || '').trim() !== scopeKey) continue;
         if (Number(p.transient_deferred_count) > 0) hasTransientDeferral = true;
       } else if (row.cache_kind === 'daily_pulse_resume_count') {
         const byScope = (p.resume_count_by_scope && typeof p.resume_count_by_scope === 'object') ? p.resume_count_by_scope : {};
@@ -345,6 +358,13 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
         console.warn('[Stage 0] Resume counter reset warning:', redactSecrets(err?.message || String(err)));
       });
     }
+    const manifestTriggerSource = triggerSource || 'manual';
+    const manifestScopeKey = buildDailyPulseResumeScopeKey({
+      workspaceId: manifestPayload.workspaceId,
+      folderId: manifestPayload.folderId,
+      targetKeyword: isSweepAll ? '' : commaKeywords.join(','),
+      intakeBatchId: manifestPayload.intakeBatchId
+    });
     manifestKey = buildDailyPulseManifestKey({
       mode, workspaceId: manifestPayload.workspaceId, folderId: manifestPayload.folderId, intakeBatchId: manifestPayload.intakeBatchId
     });
@@ -353,7 +373,8 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
         version: 1, mode, workspace_id: manifestPayload.workspaceId ?? null, folder_id: manifestPayload.folderId ?? null,
         intake_batch_id: String(manifestPayload.intakeBatchId || '').trim(),
         serp_keyword_ids: [], velocity_keyword_ids: manifestPayload.velocityKeywordIds || [], expansion_keyword_ids: [],
-        target_utc_date: todayUtcIso, transient_deferred_count: 0, zero_tasks: true, created_at: new Date().toISOString()
+        target_utc_date: todayUtcIso, trigger_source: manifestTriggerSource, scope_key: manifestScopeKey,
+        transient_deferred_count: 0, zero_tasks: true, created_at: new Date().toISOString()
       };
       await sql`
         INSERT INTO trends_cache (cache_kind, country, filter_key, payload, expires_at, updated_at)
@@ -363,7 +384,8 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
       `;
     } else {
       await saveDailyPulseManifestSnapshot(sql, {
-        key: manifestKey, mode, ...manifestPayload, targetUtcDate: todayUtcIso
+        key: manifestKey, mode, ...manifestPayload, targetUtcDate: todayUtcIso,
+        triggerSource: manifestTriggerSource, scopeKey: manifestScopeKey
       });
     }
   }

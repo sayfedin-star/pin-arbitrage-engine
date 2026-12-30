@@ -243,20 +243,21 @@ describe('185.3 Pillar 3a — Stage 2 Worker Failure Threshold (Phase 1A & Creat
       assert.deepEqual([flushedP1a.httpErrorCount, flushedP1a.flushedCount], [1, 1]);
       await assert.doesNotReject(() => runWithP1a(flushedP1a));
 
-      // 2. 404 creator where tombstonedCount === 0 but tombstonedIds.size === 1 + 1 HTTP 500
-      const zeroTombSql = createMockSql((q) => {
-        if (/UPDATE competitor_profiles AS cp/i.test(q) && /removed_404/i.test(q)) throw new Error('transient_lock_timeout');
+      // 2. Strike-3/already-404 creator populates post-gate tombstonedIds (1+1 HTTP 500 -> does not reject); Strike-1 404 leaves tombstonedIds empty
+      const strike3TombSql = createMockSql((q) => {
+        if (/FOR NO KEY UPDATE/i.test(q)) return [{ id: 10, username: 'already_404', profile_status: 'removed_404', dead_strike_count: 3, dead_strike_last_date: '2026-01-01', effective_strike_count: 3, is_new_utc_day: true }];
+        if (/UPDATE competitor_profiles AS cp/i.test(q) && /removed_404/i.test(q)) return [{ id: 10, username: 'already_404', removed_at: '2026-01-01T00:00:00.000Z' }];
         return [];
       });
       const alreadyTombP1a = await runPhase1ABatchPulse(
-        zeroTombSql,
+        strike3TombSql,
         [{ id: 10, username: 'already_404' }, { id: 11, username: 'transient_500' }],
         {
           skipJitter: true, syncBoardsMetadata: false,
           fetchUserResourceFn: async (u) => (u === 'already_404' ? { ok: false, notFound: true, status: 404, httpStatus: 404 } : { ok: false, status: 500 })
         }
       );
-      assert.deepEqual([alreadyTombP1a.httpErrorCount, alreadyTombP1a.tombstonedCount, alreadyTombP1a.tombstonedIds.size], [1, 0, 1]);
+      assert.deepEqual([alreadyTombP1a.httpErrorCount, alreadyTombP1a.tombstonedCount, alreadyTombP1a.tombstonedIds.size], [1, 1, 1]);
       await assert.doesNotReject(() => runWithP1a(alreadyTombP1a));
 
       // 3. Already-personal creator (personalChurnedCount === 0, personalIds.size === 1) + 1 HTTP 502

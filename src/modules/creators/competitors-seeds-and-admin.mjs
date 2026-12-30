@@ -42,6 +42,7 @@ export function sanitizeCreatorProfileWire(p, { skipDisplayNameDecode = false, s
 
 export {
   markCompetitorRemoved404,
+  markExistingCreatorsPersonalChurn,
   pruneDeadZeroOneCreators,
   resolveLocalCompetitorId
 } from './competitors-seeds-repo.mjs';

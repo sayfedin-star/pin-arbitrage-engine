@@ -421,7 +421,7 @@ describe('171.5 Full retryAfter Propagation Across All Downstream Pidgets Caller
           return { ok: false, status: 429, retryAfter: 'not-a-number', breakerRecorded: true, data: null };
         }
       });
-      assert.ok(preBadHdr.rateLimited && preBadHdr.retryAfter >= 40 && preBadHdr.retryAfter <= 45, `Expected ~45s fallback, got ${preBadHdr.retryAfter}`);
+      assert.ok(preBadHdr.rateLimited && preBadHdr.retryAfter >= 595 && preBadHdr.retryAfter <= 600, `Expected ~600s fallback, got ${preBadHdr.retryAfter}`);
 
       resetAll();
       const preThrown = await pretriageCandidatesWithPidgets(['930000000022'], {
@@ -475,7 +475,7 @@ describe('171.5 Full retryAfter Propagation Across All Downstream Pidgets Caller
         resetAll();
         await withMockedGlobalFetch(async (u) => (String(u).includes('widgets.pinterest.com') ? new Response('Too Many Requests', { status: 429, headers: { 'x-retry-after': '540' } }) : new Response('<rss><channel></channel></rss>', { status: 200 })), async () => {
           const lpRes = await app.inject({ method: 'GET', url: '/api/creators/chef_preview/latest-pins', headers: wsHeaders });
-          assert.deepEqual([lpRes.statusCode, lpRes.headers['retry-after'], lpRes.headers['x-circuit-breaker'], lpRes.json().retry_after], [429, '540', 'OPEN', 540]);
+          assert.deepEqual([lpRes.statusCode, lpRes.headers['retry-after'], lpRes.headers['x-circuit-breaker'], lpRes.json().retry_after], [429, '600', 'OPEN', 600]);
           assert.equal((await app.inject({ method: 'POST', url: '/api/pins/930000000000/related-pins/hydrate', headers: wsHeaders, payload: {} })).statusCode, 404);
         });
       } finally {

@@ -408,14 +408,14 @@ describe('260.4 P0-3 / P1-8 / P1-9 / P2-4 / P2-5 / P2-6 — Breaker Expiry, Seri
       );
       assert.deepEqual([preRes.rateLimited, preRes.size, preProbePeak, prePostPeak], [false, 150, 1, 2]);
 
-      // P1-9: Retry-After 45 honors 45s & 900 clamps to 600s when breaker is open; /latest-pins does NOT double-trip
-      for (const [hdrVal, lo, hi] of [['45', 40, 45], ['900', 595, 600]]) {
+      // P1-9: Retry-After 45 & 900 reconcile to 600s when breaker is open; /latest-pins does NOT double-trip
+      for (const hdrVal of ['45', '900']) {
         resetTransport();
         const bRes = await withMockedGlobalFetch(
           async () => new Response('Too Many Requests', { status: 429, headers: { 'retry-after': hdrVal } }),
           () => fetchBoardPinsPidgets('chef_demo', 'board_demo', { circuitBreaker: globalPidgetsCircuitBreaker, aimdController: null })
         );
-        assert.ok(bRes.rate_limited && bRes.retryAfter >= lo && bRes.retryAfter <= hi, `Retry-After=${hdrVal}: got ${bRes.retryAfter}`);
+        assert.ok(bRes.rate_limited && bRes.retryAfter >= 595 && bRes.retryAfter <= 600, `Retry-After=${hdrVal}: got ${bRes.retryAfter}`);
       }
       resetTransport();
       const routeSql = createMockSql((q) => {
@@ -429,7 +429,7 @@ describe('260.4 P0-3 / P1-8 / P1-9 / P2-4 / P2-5 / P2-6 — Breaker Expiry, Seri
           async (u) => (String(u).includes('widgets.pinterest.com') ? new Response('429', { status: 429, headers: { 'retry-after': '45' } }) : new Response('<rss></rss>', { status: 200 })),
           async () => {
             const res = await app.inject({ method: 'GET', url: '/api/creators/chef_demo/latest-pins', headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1' } });
-            assert.deepEqual([res.statusCode, res.json().retry_after, globalPidgetsCircuitBreaker.consecutiveTrips], [429, 45, 1]);
+            assert.deepEqual([res.statusCode, res.json().retry_after, globalPidgetsCircuitBreaker.consecutiveTrips], [429, 600, 1]);
           }
         );
       } finally { await app.close(); }

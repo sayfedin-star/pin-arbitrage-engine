@@ -32,9 +32,13 @@ import {
 
 export { countDueVelocityPins };
 
-export function shouldRetainPhase1BWorkBatches({ primaryErr = null, queueSummary = null } = {}) {
+export function shouldRetainPhase1BWorkBatches({ primaryErr = null, stage1bResult = '', queueSummary = null } = {}) {
+  const normStage1b = String(stage1bResult || '').trim().toLowerCase();
   return Boolean(
     primaryErr ||
+    normStage1b === 'failure' ||
+    normStage1b === 'cancelled' ||
+    (normStage1b && normStage1b !== 'skipped' && !queueSummary) ||
     queueSummary?.seedingIncomplete ||
     Number(queueSummary?.unfinishedBatches || 0) > 0
   );
@@ -44,23 +48,21 @@ export function isTerminalPhase1BIncomplete({
   resumeRes = null,
   phase1aResumeRes = null,
   anyResumeDispatched = false,
+  useInDagResume = false,
   queueSummary = null
 } = {}) {
-  return Boolean(
-    !resumeRes?.needs_resume &&
-    !phase1aResumeRes?.needs_phase1a_resume &&
-    !anyResumeDispatched &&
-    (
-      Number(resumeRes?.remaining_due || 0) > 25 ||
-      (
-        Number(resumeRes?.remaining_due || 0) > 0 &&
-        (
-          Number(queueSummary?.unfinishedBatches || 0) > 0 ||
-          Number(resumeRes?.transient_deferred_count || 0) > 0
-        )
-      )
-    )
+  const wantsResume = Boolean(resumeRes?.needs_resume || phase1aResumeRes?.needs_phase1a_resume);
+  const resumeScheduled = Boolean(anyResumeDispatched || (useInDagResume && wantsResume));
+  if (resumeScheduled) return false;
+  if (wantsResume) return true;
+  const hasUnfinishedQueue = Boolean(
+    queueSummary?.seedingIncomplete ||
+    Number(queueSummary?.unfinishedBatches || 0) > 0
   );
+  const hasDeferrals = Number(resumeRes?.transient_deferred_count || 0) > 0;
+  if (hasUnfinishedQueue || hasDeferrals) return true;
+  if (resumeRes?.reason === 'phase1b_clean_no_wall_clock_hit') return false;
+  return Number(resumeRes?.remaining_due || 0) > 25;
 }
 
 const DAILY_PULSE_MANIFEST_CACHE_KIND = 'daily_pulse_manifest';
@@ -168,9 +170,15 @@ export async function evaluateAndDispatchDailyPulseResume(sql, {
   const stage1bResult = String(env?.STAGE1B_RESULT || '').trim().toLowerCase();
   if (stage1bResult === 'skipped' || stage1bResult === 'cancelled') return { ...base, reason: `stage1b_${stage1bResult}` };
 
+  const hasQueueClean = Boolean(queueSummary?.wasSeeded && Number(queueSummary.unfinishedBatches || 0) === 0);
+  const hasQueueUnfinished = Boolean(queueSummary && (Number(queueSummary.unfinishedBatches || 0) > 0 || queueSummary.seedingIncomplete === true));
+  const explicitDef = (transientDeferredCount !== undefined && transientDeferredCount !== null && Number.isFinite(Number(transientDeferredCount)) && Number(transientDeferredCount) > 0)
+    ? Math.trunc(Number(transientDeferredCount)) : 0;
+  const fallbackDeferred = hasQueueClean ? 0 : Math.max(explicitDef, hasQueueUnfinished ? Math.max(1, Math.trunc(Number(queueSummary.unfinishedPins) || 0)) : 0);
+
   let remainingDue = 0;
   if (remainingDueOverride !== undefined) {
-    if (remainingDueOverride === null) return { ...base, remaining_due: null, reason: 'remaining_check_failed' };
+    if (remainingDueOverride === null) return { ...base, transient_deferred_count: fallbackDeferred, remaining_due: null, reason: 'remaining_check_failed' };
     remainingDue = Math.max(0, Math.trunc(Number(remainingDueOverride) || 0));
   } else {
     try {
@@ -180,7 +188,7 @@ export async function evaluateAndDispatchDailyPulseResume(sql, {
     } catch (err) {
       if (isFatalPgSqlError(err)) throw err;
       console.warn('[daily-pulse-resume] Remaining pin check warning:', redactSecrets(err?.message || String(err)));
-      return { ...base, remaining_due: null, reason: 'remaining_check_failed' };
+      return { ...base, transient_deferred_count: fallbackDeferred, remaining_due: null, reason: 'remaining_check_failed' };
     }
   }
   const clearLatchSafe = () => clearScopeProgressLatchForKind(sql, DAILY_PULSE_RESUME_CACHE_KIND, counterKey, scopeKey, nowMs)

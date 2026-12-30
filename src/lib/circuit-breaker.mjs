@@ -374,7 +374,7 @@ export function createPinterestAuthCircuitBreaker(options = {}) {
 export const globalPinterestAuthCircuitBreaker = createPinterestAuthCircuitBreaker();
 
 export const globalPidgetsCircuitBreaker = new CircuitBreaker({
-  name: 'pinterest-pidgets', host: 'pidgets', failureThreshold: 5, baseCooldownMs: 15_000,
+  name: 'pinterest-pidgets', host: 'pidgets', failureThreshold: 5, baseCooldownMs: 600_000,
   maxCooldownMs: 600_000, maxRetryAfterMs: 600_000, immediateTripOn429: true
 });
 

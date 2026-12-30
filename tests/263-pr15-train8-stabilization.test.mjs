@@ -177,18 +177,25 @@ describe('263.1 42703 Fix, Campaign Filter SSOT & G5 keyword_folders Retired-Col
 describe('263.2 Forensics Phase-1B Batch Retention & Single-SSOT Fail-Closed Contract', () => {
   it('evaluates shouldRetainPhase1BWorkBatches & isTerminalPhase1BIncomplete and wires consolidate + workflow gates', async () => {
     assert.equal(shouldRetainPhase1BWorkBatches({ primaryErr: null, queueSummary: null }), false);
-    assert.equal(shouldRetainPhase1BWorkBatches({ primaryErr: null, queueSummary: { seedingIncomplete: false, unfinishedBatches: 0 } }), false);
+    assert.equal(shouldRetainPhase1BWorkBatches({ primaryErr: null, stage1bResult: 'skipped', queueSummary: null }), false);
+    assert.equal(shouldRetainPhase1BWorkBatches({ primaryErr: null, stage1bResult: 'success', queueSummary: null }), true);
+    assert.equal(shouldRetainPhase1BWorkBatches({ primaryErr: null, stage1bResult: 'failure', queueSummary: { unfinishedBatches: 0 } }), true);
+    assert.equal(shouldRetainPhase1BWorkBatches({ primaryErr: null, stage1bResult: 'cancelled', queueSummary: { unfinishedBatches: 0 } }), true);
+    assert.equal(shouldRetainPhase1BWorkBatches({ primaryErr: null, stage1bResult: 'success', queueSummary: { seedingIncomplete: false, unfinishedBatches: 0 } }), false);
     assert.equal(shouldRetainPhase1BWorkBatches({ primaryErr: new Error('boom'), queueSummary: { unfinishedBatches: 0 } }), true);
     assert.equal(shouldRetainPhase1BWorkBatches({ primaryErr: null, queueSummary: { seedingIncomplete: true, unfinishedBatches: 0 } }), true);
     assert.equal(shouldRetainPhase1BWorkBatches({ primaryErr: null, queueSummary: { seedingIncomplete: false, unfinishedBatches: 2 } }), true);
 
-    assert.equal(isTerminalPhase1BIncomplete({ resumeRes: { needs_resume: true, remaining_due: 500 }, phase1aResumeRes: {}, anyResumeDispatched: false }), false);
-    assert.equal(isTerminalPhase1BIncomplete({ resumeRes: { needs_resume: false, remaining_due: 500 }, phase1aResumeRes: { needs_phase1a_resume: true }, anyResumeDispatched: false }), false);
+    assert.equal(isTerminalPhase1BIncomplete({ resumeRes: { needs_resume: true, remaining_due: 500 }, phase1aResumeRes: {}, anyResumeDispatched: false, useInDagResume: true }), false);
+    assert.equal(isTerminalPhase1BIncomplete({ resumeRes: { needs_resume: false, remaining_due: 500 }, phase1aResumeRes: { needs_phase1a_resume: true }, anyResumeDispatched: false, useInDagResume: true }), false);
+    assert.equal(isTerminalPhase1BIncomplete({ resumeRes: { needs_resume: true, remaining_due: 500 }, phase1aResumeRes: {}, anyResumeDispatched: false, useInDagResume: false }), true);
+    assert.equal(isTerminalPhase1BIncomplete({ resumeRes: { needs_resume: false, remaining_due: 0 }, phase1aResumeRes: { needs_phase1a_resume: true }, anyResumeDispatched: false, useInDagResume: false }), true);
     assert.equal(isTerminalPhase1BIncomplete({ resumeRes: { needs_resume: false, remaining_due: 500 }, phase1aResumeRes: {}, anyResumeDispatched: true }), false);
+    assert.equal(isTerminalPhase1BIncomplete({ resumeRes: { needs_resume: false, remaining_due: 80, reason: 'phase1b_clean_no_wall_clock_hit', transient_deferred_count: 0 }, queueSummary: { unfinishedBatches: 0 } }), false);
     assert.equal(isTerminalPhase1BIncomplete({ resumeRes: { needs_resume: false, remaining_due: 25, transient_deferred_count: 0 }, queueSummary: { unfinishedBatches: 0 } }), false);
     assert.equal(isTerminalPhase1BIncomplete({ resumeRes: { needs_resume: false, remaining_due: 26, transient_deferred_count: 0 }, queueSummary: { unfinishedBatches: 0 } }), true);
-    assert.equal(isTerminalPhase1BIncomplete({ resumeRes: { needs_resume: false, remaining_due: 1, transient_deferred_count: 0 }, queueSummary: { unfinishedBatches: 1 } }), true);
-    assert.equal(isTerminalPhase1BIncomplete({ resumeRes: { needs_resume: false, remaining_due: 1, transient_deferred_count: 3 }, queueSummary: { unfinishedBatches: 0 } }), true);
+    assert.equal(isTerminalPhase1BIncomplete({ resumeRes: { needs_resume: false, remaining_due: null, transient_deferred_count: 0 }, queueSummary: { unfinishedBatches: 1 } }), true);
+    assert.equal(isTerminalPhase1BIncomplete({ resumeRes: { needs_resume: false, remaining_due: null, transient_deferred_count: 3 }, queueSummary: { unfinishedBatches: 0 } }), true);
 
     // End-to-end consolidate: clean deletes batches; incomplete retains batches & sets phase1b_incomplete_terminal=true; error retains batches
     await withTempSyntheticRepo('pae-263-cons-', { 'clean.out': '', 'inc.out': '' }, async (dir) => {
@@ -283,19 +290,19 @@ describe('263.3 Orchestrator Single-Retry Pre-Output Crash Fallback & Live Diges
     };
     assert.equal(evalGhaIf(p1b2If, crashCtx2), true);
 
-    // Single pre-output crash in phase1a-pass3 (after healthy phase1a-pass2) -> phase1b-pass2 retries ONCE; double failure -> skip
+    // Single pre-output crash in phase1a-pass3: finalize-gate failure on pass2 (valid outputs) STILL allows retry; prior daily-pulse pre-output crash suppresses cascade
     const crashCtx3 = {
       cancelled: false,
       needs: {
         'preflight-guard': { outputs: { should_run: 'true' } },
-        'daily-pulse': { result: 'success', outputs: { needs_resume: 'false' } },
-        'phase1a-pass2': { result: 'success', outputs: { needs_resume: 'false' } },
+        'daily-pulse': { result: 'success', outputs: { needs_phase1a_resume: 'true', needs_resume: 'false' } },
+        'phase1a-pass2': { result: 'failure', outputs: { needs_phase1a_resume: 'true', needs_resume: 'false' } },
         'phase1a-pass3': { result: 'failure', outputs: { needs_resume: '' } }
       }
     };
-    assert.equal(evalGhaIf(p1b2If, crashCtx3), true);
-    crashCtx3.needs['phase1a-pass2'].result = 'failure';
-    assert.equal(evalGhaIf(p1b2If, crashCtx3), false);
+    assert.equal(evalGhaIf(p1b2If, crashCtx3), true, 'finalize-gate failure with valid outputs on pass2 must NOT block pass3 crash recovery');
+    crashCtx3.needs['daily-pulse'] = { result: 'failure', outputs: { needs_phase1a_resume: '', needs_resume: '' } };
+    assert.equal(evalGhaIf(p1b2If, crashCtx3), false, 'Prior daily-pulse pre-output crash already spent retry budget');
 
     // Live Digest remaining_due fallback via countDueVelocityPins
     let dueProbes = 0;
@@ -364,6 +371,8 @@ describe('263.4 Wake-Shield Unconditional Escalation, Cron-Readiness Header & No
     assert.strictEqual(withWakeShieldRevHeader(wsFake101, { cronReady: '1' }), wsFake101);
     const res204 = withWakeShieldRevHeader(new Response(null, { status: 204, headers: { [WAKE_SHIELD_REV_HEADER]: WAKE_SHIELD_PROTOCOL_REV } }), { cronReady: '0' });
     assert.deepEqual([res204.status, res204.body, res204.headers.get(WAKE_SHIELD_REV_HEADER), res204.headers.get(WAKE_SHIELD_CRON_READY_HEADER)], [204, null, WAKE_SHIELD_PROTOCOL_REV, '0']);
+    const echoedStrip = withWakeShieldRevHeader(new Response('ok', { status: 200, headers: { [WAKE_SHIELD_REV_HEADER]: WAKE_SHIELD_PROTOCOL_REV, [WAKE_SHIELD_CRON_READY_HEADER]: '1' } }));
+    assert.deepEqual([echoedStrip.headers.get(WAKE_SHIELD_REV_HEADER), echoedStrip.headers.get(WAKE_SHIELD_CRON_READY_HEADER)], [WAKE_SHIELD_PROTOCOL_REV, null]);
 
     _resetWakeShieldState();
     const baseEnv = { SHIELD_PIN: 'pin-263-safe', API_SECRET_KEY: 'api-263-secret' };

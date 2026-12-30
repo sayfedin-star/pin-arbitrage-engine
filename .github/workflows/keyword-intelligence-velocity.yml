@@ -547,7 +547,7 @@ jobs:
           label: 'VPS post-crawl fan-out'
 
       - name: 6b. Invalidate VPS Cache (Overnight / Partial / Resume Fallback)
-        if: always() && !cancelled() && !(inputs.trigger_source != 'overnight' && (steps.consolidate.outcome == 'success' || (steps.consolidate.outcome == 'skipped' && needs.dispatch.outputs.task_count == '0' && inputs.intake_batch_id != '')) && (needs.phase1a-serp.result == 'success' || needs.phase1a-serp.result == 'skipped') && (needs.phase1b-velocity.result == 'success' || needs.phase1b-velocity.result == 'skipped') && steps.consolidate.outputs.resume_dispatched != 'true' && steps.consolidate.outputs.phase1b_incomplete_terminal != 'true')
+        if: always() && !cancelled() && !(success() && inputs.trigger_source != 'overnight' && (steps.consolidate.outcome == 'success' || (steps.consolidate.outcome == 'skipped' && needs.dispatch.outputs.task_count == '0' && inputs.intake_batch_id != '')) && (needs.phase1a-serp.result == 'success' || needs.phase1a-serp.result == 'skipped') && (needs.phase1b-velocity.result == 'success' || needs.phase1b-velocity.result == 'skipped') && steps.consolidate.outputs.resume_dispatched != 'true' && steps.consolidate.outputs.phase1b_incomplete_terminal != 'true')
         uses: ./.github/actions/notify-fanout
         with:
           app-public-url: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}

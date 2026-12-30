@@ -14,7 +14,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isFatalPgSqlError } from '../src/db/retry.mjs';
 import { fetchUserResource, globalPinterestCircuitBreaker, randomJitterMs, sleep } from '../src/core/pinterest/index.mjs';
-import { markCompetitorRemoved404, pruneDeadZeroOneCreators } from '../src/modules/creators/competitors-crud.mjs';
+import { markCompetitorRemoved404, markExistingCreatorsPersonalChurn, pruneDeadZeroOneCreators } from '../src/modules/creators/competitors-crud.mjs';
 import { Semaphore, sliceItemsForShard } from '../src/utils.mjs';
 import { redactSecrets } from '../src/http/security-and-response.mjs';
 import { redactCreator } from '../src/lib/ci-redaction.mjs';
@@ -32,7 +32,7 @@ import {
   buildCreatorMetricsManifestKey, saveCreatorMetricsManifestSnapshot, loadCreatorMetricsManifestSnapshot
 } from './lib/creator-profile-metrics-manifest.mjs';
 import { finalizeSingleShardManifestSafe } from './lib/trends-cache-manifest-ssot.mjs';
-import { markExistingCreatorsPersonalChurn, runCreatorMetricsFinalize } from './lib/creator-profile-metrics-links.mjs';
+import { runCreatorMetricsFinalize } from './lib/creator-profile-metrics-links.mjs';
 import {
   MAX_CREATOR_METRICS_SHARDS, buildCreatorProfileMetricRecord, computeCreatorMetricsShardCount,
   collectDueCreatorMetricsUsernames, loadCreatorMetricsTargetsByUsernames, loadDueCreatorMetricsTargets,
@@ -327,9 +327,9 @@ async function runWorker(sql, cfg, { fetchUserResourceFn = fetchUserResource, ci
       const tombStats = await markCompetitorRemoved404(sql, { entries: batchTombstone404 });
       tombstoned404 += Number(tombStats?.tombstoned_count || 0);
       strikeRecorded += Number(tombStats?.strike_recorded_count || 0);
-      const tombSet = new Set(tombStats?.tombstoned_ids || []);
+      const [tombSet, sameDaySet] = [new Set(tombStats?.tombstoned_ids || []), new Set(tombStats?.same_day_skipped_ids || [])];
       for (const e of batchTombstone404) {
-        console.log(`[CreatorProfileMetrics] 404/410 Creator #${e.id} httpStatus=${e.httpStatus} source=${e.source} outcome=${tombSet.has(e.id) ? 'removed_404' : 'strike_recorded'}`);
+        console.log(`[CreatorProfileMetrics] 404/410 Creator #${e.id} httpStatus=${e.httpStatus} source=${e.source} outcome=${tombSet.has(e.id) ? 'removed_404' : (sameDaySet.has(e.id) ? 'same_day_skipped' : 'strike_recorded')}`);
       }
     }
     if (batchDeadExisting.length > 0) {

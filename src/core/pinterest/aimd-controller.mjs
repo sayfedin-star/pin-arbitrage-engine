@@ -5,7 +5,7 @@
  * Concurrency Controller for Pinterest Origins (abortable queue, zero L3/L4 imports).
  */
 
-import { WWW_AUTH_AIMD_PROFILE } from '../../lib/cookie-runtime-policy.mjs';
+import { AIMD_RPS_POLICY, WWW_AUTH_AIMD_PROFILE } from '../../lib/cookie-runtime-policy.mjs';
 import { PINTEREST_HOSTS, resolveCanonicalPinterestHost } from '../../lib/pinterest-hosts.mjs';
 import { sleepAbortable } from '../../utils.mjs';
 
@@ -190,7 +190,8 @@ class AimdConcurrencyController {
 
     if (state.consecutiveHealthy >= this.healthyWindowSize) {
       const p95 = computeP95(state.latencies.slice(-this.healthyWindowSize));
-      if ((state.host === WWW_AUTH_HOST || p95 < this.p95ThresholdMs) && state.limit < state.max) {
+      const p95Ceiling = state.host === WWW_AUTH_HOST ? AIMD_RPS_POLICY.p95HealthyCeilingMs : this.p95ThresholdMs;
+      if (p95 < p95Ceiling && state.limit < state.max) {
         state.limit = Math.min(state.max, state.limit + 1);
         state.lastAdjustmentAt = Number(this._nowFn());
         this._drain(state);

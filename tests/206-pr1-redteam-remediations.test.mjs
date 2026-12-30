@@ -41,7 +41,7 @@ import {
 } from '../src/modules/keywords/folders-crud-helpers.mjs';
 import { formatFolderRow } from '../src/modules/keywords/folders-read-format.mjs';
 import { deleteCompetitor, enrollCreatorWorkspaceLink } from '../src/modules/creators/competitors-seeds-and-admin.mjs';
-import { markCompetitorRemoved404, pruneDeadZeroOneCreators } from '../src/modules/creators/competitors-seeds-repo.mjs';
+import { markCompetitorRemoved404, markExistingCreatorsPersonalChurn, pruneDeadZeroOneCreators } from '../src/modules/creators/competitors-seeds-repo.mjs';
 import { upsertCompetitorHistorySnapshotsBatchSql } from '../src/modules/creators/competitors-snapshot-upsert-sql.mjs';
 import { autoEnrollCreatorTrackedPinsBatch } from '../src/modules/creators/tracked-pins-repo.mjs';
 import { upsertCompetitorBoardPinsBatch } from '../src/modules/pins/batch-writer-joins.mjs';
@@ -52,7 +52,6 @@ import { creatorIsPersonalProfileHandleSql } from '../src/modules/workspaces/ent
 import { reapOrphanedCreatorsAfterUnlink } from '../src/modules/workspaces/creator-orphan-reaper.mjs';
 import { assertFullSweepOrUpgrade } from '../src/routes/creators-dispatch-helpers.mjs';
 import { flushCreatorProfilesChunk } from '../scripts/lib/creator-velocity-profile-flush.mjs';
-import { markExistingCreatorsPersonalChurn } from '../scripts/lib/creator-profile-metrics-links.mjs';
 import { healCreatorCeilings } from '../scripts/lib/creator-fleet-helpers.mjs';
 import {
   deleteInactivePromotedPinsBatch,

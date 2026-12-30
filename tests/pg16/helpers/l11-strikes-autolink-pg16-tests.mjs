@@ -17,7 +17,10 @@
 import assert from 'node:assert/strict';
 
 import { jsonbParam } from '../../../src/db/client.mjs';
-import { markCompetitorRemoved404 } from '../../../src/modules/creators/competitors-seeds-repo.mjs';
+import {
+  markCompetitorRemoved404,
+  markExistingCreatorsPersonalChurn
+} from '../../../src/modules/creators/competitors-seeds-repo.mjs';
 import {
   linkEligibleCampaignCreatorsToFoldersSql,
   linkSpecificCreatorsToEligibleFoldersSql
@@ -32,10 +35,7 @@ import {
   collectDueCreatorMetricsUsernames,
   upsertCreatorProfileMetricsBatch
 } from '../../../scripts/lib/creator-profile-metrics-queries.mjs';
-import {
-  markExistingCreatorsPersonalChurn,
-  runCreatorMetricsFinalize
-} from '../../../scripts/lib/creator-profile-metrics-links.mjs';
+import { runCreatorMetricsFinalize } from '../../../scripts/lib/creator-profile-metrics-links.mjs';
 import {
   measurePg16CpuScale,
   assertExplainPerfLock,
@@ -66,12 +66,24 @@ async function createIsoWs(db, slug) {
   return Number(ws.id);
 }
 
-function planHasCteNamed(planNode, cteName) {
-  if (!planNode || typeof planNode !== 'object') return false;
-  if (planNode['CTE Name'] === cteName || planNode['Subplan Name'] === `CTE ${cteName}`) return true;
+function findCteSubplan(planNode, cteName) {
+  if (!planNode || typeof planNode !== 'object') return null;
+  if (planNode['Subplan Name'] === `CTE ${cteName}`) return planNode;
   if (Array.isArray(planNode.Plans)) {
     for (const child of planNode.Plans) {
-      if (planHasCteNamed(child, cteName)) return true;
+      const hit = findCteSubplan(child, cteName);
+      if (hit) return hit;
+    }
+  }
+  return null;
+}
+
+function planSubtreeHasNodeType(planNode, nodeType) {
+  if (!planNode || typeof planNode !== 'object') return false;
+  if (planNode['Node Type'] === nodeType) return true;
+  if (Array.isArray(planNode.Plans)) {
+    for (const child of planNode.Plans) {
+      if (planSubtreeHasNodeType(child, nodeType)) return true;
     }
   }
   return false;
@@ -240,8 +252,12 @@ async function proveStage4ExplainAndWsIsolation(sql) {
   const kwIds = [];
 
   try {
-    const [wsA, wsB] = await Promise.all([createIsoWs(sql, `autolink-a-${sfx}`), createIsoWs(sql, `autolink-b-${sfx}`)]);
-    wsIds.push(wsA, wsB);
+    const [wsA, wsB, wsBg] = await Promise.all([
+      createIsoWs(sql, `autolink-a-${sfx}`),
+      createIsoWs(sql, `autolink-b-${sfx}`),
+      createIsoWs(sql, `autolink-bg-${sfx}`)
+    ]);
+    wsIds.push(wsA, wsB, wsBg);
     const [fA] = await sql`INSERT INTO public.keyword_folders (workspace_id, name, project_id, auto_track_serp_creators) VALUES (${wsA}, 'PR15 Folder A', 'default', TRUE) RETURNING id;`;
     const [fB] = await sql`INSERT INTO public.keyword_folders (workspace_id, name, project_id, auto_track_serp_creators) VALUES (${wsB}, 'PR15 Folder B', 'default', TRUE) RETURNING id;`;
 
@@ -249,11 +265,12 @@ async function proveStage4ExplainAndWsIsolation(sql) {
       INSERT INTO public.tracked_keywords (keyword, canonical_keyword) VALUES
         (${`pr15 kw alpha ${sfx}`}, ${`pr15-kw-alpha-${sfx}`}),
         (${`pr15 kw beta ${sfx}`}, ${`pr15-kw-beta-${sfx}`}),
-        (${`pr15 kw wsb ${sfx}`}, ${`pr15-kw-wsb-${sfx}`})
+        (${`pr15 kw wsb ${sfx}`}, ${`pr15-kw-wsb-${sfx}`}),
+        (${`pr15 kw bg ${sfx}`}, ${`pr15-kw-bg-${sfx}`})
       RETURNING id, keyword;
     `;
-    const [kw1, kw2, kwB] = kws.map((r) => ({ id: Number(r.id), keyword: r.keyword }));
-    kwIds.push(kw1.id, kw2.id, kwB.id);
+    const [kw1, kw2, kwB, kwBg] = kws.map((r) => ({ id: Number(r.id), keyword: r.keyword }));
+    kwIds.push(kw1.id, kw2.id, kwB.id, kwBg.id);
 
     await sql`INSERT INTO public.workspace_keywords (workspace_id, keyword_id, is_active) VALUES (${wsA}, ${kw1.id}, TRUE), (${wsA}, ${kw2.id}, TRUE), (${wsB}, ${kwB.id}, TRUE);`;
     await sql`INSERT INTO public.keyword_folder_items (folder_id, workspace_id, keyword_id, is_active) VALUES (${fA.id}, ${wsA}, ${kw1.id}, TRUE), (${fA.id}, ${wsA}, ${kw2.id}, TRUE), (${fB.id}, ${wsB}, ${kwB.id}, TRUE);`;
@@ -265,8 +282,13 @@ async function proveStage4ExplainAndWsIsolation(sql) {
       RETURNING id, username;
     `;
     const cpByUser = new Map(cpRows.map((r) => [r.username, Number(r.id)]));
+    await sql`
+      INSERT INTO public.competitor_profiles (username, display_name, monthly_reach, profile_views, profile_status, last_synced_at)
+      SELECT ${`pr15_bg_cp_${sfx}_`} || lpad(g::text, 4, '0'), 'PR15 Bg Creator ' || g, 25000, 60000, 'active', NOW()
+      FROM generate_series(1, 600) AS g;
+    `;
 
-    // Seed 75 batch pins + 6 surface/WS pins + 2,500 background UMP pins so planner uses index seeks + Hash Join
+    // Seed 75 batch pins + 6 surface/WS pins + 7,000 background UMP pins so planner uses index seeks + Hash Join
     const pinCreators = pins.map((_, i) => {
       if (i < 75) return batchCreators[i];
       if (i === 75) return extraCreators[0]; // kw1 unfoldered newborn
@@ -285,7 +307,7 @@ async function proveStage4ExplainAndWsIsolation(sql) {
     await sql`
       INSERT INTO public.universal_master_pins (pin_id, title, save_count, repin_count, is_hydrated, pin_status)
       SELECT ${pinPrefix} || lpad((2000 + g)::text, 4, '0'), 'PR15 Bg ' || g || ' ' || REPEAT('x', 400), 50, 5, TRUE, 'live'
-      FROM generate_series(1, 2500) AS g;
+      FROM generate_series(1, 7000) AS g;
     `;
     await sql`
       INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, guest_rank_position, is_displaced)
@@ -295,6 +317,11 @@ async function proveStage4ExplainAndWsIsolation(sql) {
     await sql`
       INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, is_displaced)
       VALUES (${wsA}, ${kw2.id}, ${pins[78]}, 1, FALSE), (${wsA}, ${kw2.id}, ${pins[80]}, 2, FALSE), (${wsB}, ${kwB.id}, ${pins[79]}, 1, FALSE);
+    `;
+    await sql`
+      INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, guest_rank_position, is_displaced)
+      SELECT ${wsBg}, ${kwBg.id}, ${pinPrefix} || lpad((2000 + g)::text, 4, '0'), g, g, FALSE
+      FROM generate_series(1, 800) AS g;
     `;
     await sql`
       INSERT INTO public.workspace_newborn_pins (workspace_id, folder_id, pin_id, source_keyword_id, seed_query, stage, qualified) VALUES
@@ -325,27 +352,39 @@ async function proveStage4ExplainAndWsIsolation(sql) {
         forbidSubPlans: true,
         forbidSeqScanTables: ['universal_master_pins', 'keyword_serp_positions']
       });
-      assert.equal(planHasCteNamed(exp75.bestPlan.Plan, 'pin_handles'), true, '75-row plan must materialize pin_handles CTE');
+      assert.ok(findCteSubplan(exp75.bestPlan.Plan, 'pin_handles'), '75-row plan must materialize pin_handles CTE');
     });
 
-    // (c2) keywordIds-scoped linkEligibleCampaignCreatorsToFoldersSql -> 0 SubPlans + single 5-surface CTE scan on write path
+    // (c2) keywordIds-scoped linkEligibleCampaignCreatorsToFoldersSql -> Hash Join in matched_pin_creators, 0 SubPlans + single 5-surface CTE scan on write path
     await withRolledBackTx(sql, async (tx) => {
       const kwDryCap = [];
       const kwDry = await linkEligibleCampaignCreatorsToFoldersSql(createExplainRecorder(tx, kwDryCap), { workspaceId: wsA, folderId: Number(fA.id), keywordIds: [kw1.id], dryRun: true });
       assert.equal(kwDry.candidates, 77, 'kw1 scope must include 75 SERP + 1 unfoldered newborn + 1 ctp (and exclude kw2/dismissed)');
       const expKwDry = await runWarmedCapturedExplain(tx, kwDryCap[0], { warmup: 1, samples: 5 });
       assertExplainPerfLock(expKwDry, {
-        label: 'PR15 keywordIds dryRun (0 SubPlan nodes)',
+        label: 'PR15 keywordIds dryRun (Hash Join, 0 SubPlan nodes)',
         cpuScale, maxBaseMs: 80, maxTempWrittenBlocks: 0,
+        requiredNodeTypes: ['Hash Join'],
         forbidSubPlans: true,
-        forbidSeqScanTables: ['universal_master_pins']
+        forbidSeqScanTables: ['universal_master_pins', 'keyword_serp_positions']
       });
+      const mpcDrySubplan = findCteSubplan(expKwDry.bestPlan.Plan, 'matched_pin_creators');
+      assert.ok(mpcDrySubplan, 'linkEligibleCampaignCreatorsToFoldersSql must materialize matched_pin_creators CTE');
+      assert.equal(planSubtreeHasNodeType(mpcDrySubplan, 'Hash Join'), true, 'matched_pin_creators must select Hash Join (AIS-RT-07A)');
 
       const kwWriteCap = [];
       const kwWrite = await linkEligibleCampaignCreatorsToFoldersSql(createExplainRecorder(tx, kwWriteCap), { workspaceId: wsA, folderId: Number(fA.id), keywordIds: [kw1.id], dryRun: false });
       assert.equal(kwWrite.linked, 77);
       const fiveSurfEntries = kwWriteCap.filter((e) => /distinct_surface_pins AS MATERIALIZED/i.test(flattenCapturedSqlText(e)));
       assert.equal(fiveSurfEntries.length, 1, 'Single-pass write path must evaluate 5-surface CTEs strictly once');
+      const expKwPending = await runWarmedCapturedExplain(tx, fiveSurfEntries[0], { warmup: 1, samples: 5 });
+      assertExplainPerfLock(expKwPending, {
+        label: 'PR15 single-pass linkEligibleCampaignCreators pendingRows (Hash Join, 0 SubPlans)',
+        cpuScale, maxBaseMs: 80, maxTempWrittenBlocks: 0,
+        requiredNodeTypes: ['Hash Join'],
+        forbidSubPlans: true,
+        forbidSeqScanTables: ['universal_master_pins', 'keyword_serp_positions']
+      });
       const kwIns = kwWriteCap.find((e) => /INSERT\s+INTO\s+folder_competitor_items/i.test(flattenCapturedSqlText(e)));
       assert.equal(/distinct_surface_pins AS MATERIALIZED/i.test(flattenCapturedSqlText(kwIns)), false, 'INSERT must not re-evaluate 5-surface CTEs');
       assertExplainPerfLock(await runWarmedCapturedExplain(tx, kwIns, { warmup: 1, samples: 5 }), {
@@ -380,7 +419,7 @@ async function proveStage4ExplainAndWsIsolation(sql) {
     if (wsIds.length > 0) await sql`DELETE FROM public.workspaces WHERE id = ANY(${wsIds}::int[]);`.catch(() => {});
     if (kwIds.length > 0) await sql`DELETE FROM public.tracked_keywords WHERE id = ANY(${kwIds}::int[]);`.catch(() => {});
     await sql`DELETE FROM public.universal_master_pins WHERE pin_id >= ${`${pinPrefix}0000`} AND pin_id <= ${`${pinPrefix}9999`};`.catch(() => {});
-    await sql`DELETE FROM public.competitor_profiles WHERE username = ANY(${allCreators}::text[]);`.catch(() => {});
+    await sql`DELETE FROM public.competitor_profiles WHERE username = ANY(${allCreators}::text[]) OR username LIKE ${`pr15_bg_cp_${sfx}_%`};`.catch(() => {});
   }
 }
 

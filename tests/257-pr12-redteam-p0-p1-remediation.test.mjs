@@ -244,10 +244,10 @@ describe('257.3 [P1-1] Gate G4 Single-Retry Pre-Output Failure Fallbacks & kicko
 
     const ov = baseline['.github/workflows/overnight-orchestrator.yml'];
     const negCases = [
-      ['p3', ov.replace(/\|\|\s*\(needs\.phase1a-pass3\.result == 'failure' && needs\.phase1a-pass3\.outputs\.needs_resume == '' && needs\.phase1a-pass2\.result != 'failure'\)/g, ''), /job:phase1b-pass2/i],
-      ['p2', ov.replace(/\|\|\s*\(needs\.phase1a-pass2\.result == 'failure' && needs\.phase1a-pass2\.outputs\.needs_resume == '' && needs\.daily-pulse\.result != 'failure'\)/g, ''), /job:phase1b-pass2/i],
-      ['p2-noguard', ov.replace(" && needs.daily-pulse.result != 'failure'", ''), /job:phase1b-pass2/i],
-      ['p3-noguard', ov.replace(" && needs.phase1a-pass2.result != 'failure'", ''), /job:phase1b-pass2/i],
+      ['p3', ov.replace(/\|\|\s*\(needs\.phase1a-pass3\.result == 'failure' && needs\.phase1a-pass3\.outputs\.needs_resume == '' && !\(needs\.daily-pulse\.result == 'failure' && needs\.daily-pulse\.outputs\.needs_phase1a_resume == ''\)\)/g, ''), /job:phase1b-pass2/i],
+      ['p2', ov.replace(/\|\|\s*\(needs\.phase1a-pass2\.result == 'failure' && needs\.phase1a-pass2\.outputs\.needs_resume == '' && !\(needs\.daily-pulse\.result == 'failure' && needs\.daily-pulse\.outputs\.needs_phase1a_resume == ''\)\)/g, ''), /job:phase1b-pass2/i],
+      ['p2-noguard', ov.replace("needs.phase1a-pass2.outputs.needs_resume == '' && !(needs.daily-pulse.result == 'failure' && needs.daily-pulse.outputs.needs_phase1a_resume == '')", "needs.phase1a-pass2.outputs.needs_resume == ''"), /job:phase1b-pass2/i],
+      ['p3-noguard', ov.replace("needs.phase1a-pass3.outputs.needs_resume == '' && !(needs.daily-pulse.result == 'failure' && needs.daily-pulse.outputs.needs_phase1a_resume == '')", "needs.phase1a-pass3.outputs.needs_resume == ''"), /job:phase1b-pass2/i],
       ['p1a2-nofb', ov.replace(/\|\|\s*\(needs\.daily-pulse\.result == 'failure' && needs\.daily-pulse\.outputs\.needs_phase1a_resume == ''\)/g, ''), /job:phase1a-pass2/i],
       ['rid', ov.replace(/&github_run_id=\$\{\{\s*github\.run_id\s*\}\}/g, ''), /job:kickoff-tail.*github_run_id/i]
     ];

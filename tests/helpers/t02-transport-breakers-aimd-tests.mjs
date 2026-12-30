@@ -164,6 +164,15 @@ export async function runAimdControllerScalingTests() {
     aimd.recordSuccess('www', 1800, 200);
     assert.equal(aimd.getLimit('www'), 4, 'p95 >= 1500ms must suppress additive increase');
 
+    // RT-NEW-15: www_auth gates additive 1 -> 2 increase on p95 < 3500ms (no ramp during 7500ms brownout)
+    for (let i = 0; i < 40; i++) aimd.recordSuccess('www_auth', 7500, 200);
+    assert.equal(aimd.getLimit('www_auth'), 1, 'www_auth must NOT ramp 1 -> 2 during 7500ms brownout');
+    for (let i = 0; i < 20; i++) aimd.recordSuccess('www_auth', 3500, 200);
+    assert.equal(aimd.getLimit('www_auth'), 1, 'www_auth must NOT ramp 1 -> 2 at p95 === 3500ms ceiling');
+    for (let i = 0; i < 20; i++) aimd.recordSuccess('www_auth', 2200, 200);
+    assert.equal(aimd.getLimit('www_auth'), 2, 'www_auth must ramp 1 -> 2 when p95 < 3500ms');
+    aimd.reset('www_auth');
+
     // Additive increase on www: +1 after 20 consecutive healthy 2xx with p95 < 1500ms, capped at max 8
     for (let i = 0; i < 19; i++) aimd.recordSuccess('www', 220, 200);
     assert.equal(aimd.getLimit('www'), 4, 'Limit must not increase before 20 consecutive 2xx');

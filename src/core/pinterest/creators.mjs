@@ -21,30 +21,55 @@ export {
   fetchBoardSectionsResource, fetchBoardsResource, fetchBoardFeedResource, fetchBoardDetailUnauth
 };
 
+const isHardTransientStatus = (st) => st === 429 || st === 403 || st >= 500;
+const makeTransientHttpFailure = (status, error) => ({
+  ok: false, status, httpStatus: status,
+  ...(status === 429 ? { rate_limited: true } : {}),
+  transient: true, error
+});
+
 function resolveFallbackNotFound(primaryStatus, unauthRes, fallbackErr = 'no_data') {
   if (unauthRes?.ok) return unauthRes;
   const pStatus = Number(primaryStatus) || 0;
   const uStatus = Number(unauthRes?.status) || 0;
   const uHttp = Number(unauthRes?.httpStatus) || 0;
+  const breakerFlag = unauthRes?.circuitBreakerOpen === true ? { circuitBreakerOpen: true } : {};
   if (
     !unauthRes || unauthRes.hardTransient || unauthRes.rate_limited || unauthRes.softBlocked ||
-    uStatus === 429 || uStatus === 403 || uStatus >= 500 || uHttp === 429 || uHttp === 403 || uHttp >= 500
+    unauthRes.circuitBreakerOpen || isHardTransientStatus(uStatus) || isHardTransientStatus(uHttp)
   ) {
     const st = uStatus || uHttp || 503;
     return {
-      ok: false, transient: true, status: st, httpStatus: uHttp || st,
-      rate_limited: Boolean(unauthRes?.rate_limited || st === 429),
+      ok: false, notFound: false, transient: true, status: st, httpStatus: uHttp || st,
+      rate_limited: Boolean(unauthRes?.rate_limited || st === 429), ...breakerFlag,
       error: unauthRes?.error || 'ssr_fallback_transient'
     };
   }
-  if (pStatus === 404 || pStatus === 410 || unauthRes.notFound === true) {
+  if (isHardTransientStatus(pStatus)) {
+    return {
+      ok: false, notFound: false, transient: true, status: pStatus, httpStatus: pStatus,
+      rate_limited: pStatus === 429, ...breakerFlag, error: fallbackErr || `HTTP ${pStatus}`
+    };
+  }
+  const ssrHttpNotFound = unauthRes.notFound === true;
+  const ssrExplicit = unauthRes.ssrExplicitNotFound === true ||
+    (unauthRes.ssrExplicitNotFound !== false && unauthRes.ssrShowError === true);
+  const isPrimary404Or410 = pStatus === 404 || pStatus === 410;
+  if (ssrHttpNotFound) {
     const code = (pStatus === 410 || uStatus === 410 || uHttp === 410) ? 410 : 404;
-    const source = (pStatus === 404 || pStatus === 410)
-      ? (unauthRes.notFound ? 'primary_and_ssr_http' : (unauthRes.ssrShowError ? 'primary_and_ssr_error' : 'primary_404_ssr_unconfirmed'))
-      : (unauthRes.source || 'ssr_http');
+    const source = isPrimary404Or410 ? 'primary_and_ssr_http' : (unauthRes.source || 'ssr_http');
     return { ok: false, notFound: true, status: code, httpStatus: code, source, error: 'user_not_found' };
   }
-  return { ok: false, transient: true, status: 200, httpStatus: 200, error: unauthRes.error || fallbackErr };
+  if (ssrExplicit && (isPrimary404Or410 || pStatus === 400 || pStatus === 200)) {
+    const code = pStatus === 410 ? 410 : 404;
+    return { ok: false, notFound: true, status: code, httpStatus: code, source: 'primary_and_ssr_error', error: 'user_not_found' };
+  }
+  const transStatus = uStatus && uStatus !== 404 && uStatus !== 410 ? uStatus : (pStatus === 0 ? 503 : 200);
+  const transHttp = uHttp && uHttp !== 404 && uHttp !== 410 ? uHttp : transStatus;
+  return {
+    ok: false, notFound: false, transient: true, status: transStatus, httpStatus: transHttp,
+    ...breakerFlag, error: unauthRes.error || fallbackErr
+  };
 }
 
 export { resolveFallbackNotFound as resolveFallbackNotFoundForTest };
@@ -79,25 +104,26 @@ export async function fetchUserResource(username, _activeCookie = '', options = 
 
     if (!res.ok) {
       await cancelResponseBody(res);
-      if (res.status === 429 || res.status === 403 || res.status >= 500) {
-        return { ok: false, status: res.status, httpStatus: res.status, rate_limited: res.status === 429 };
-      }
+      if (isHardTransientStatus(res.status)) return makeTransientHttpFailure(res.status, `HTTP ${res.status}`);
       const unauthRes = await fetchUserProfileUnauth(cleanUser, { dispatcher, signal: options.signal, timeoutMs, ...breakerOpt });
       return resolveFallbackNotFound(res.status, unauthRes, `HTTP ${res.status}`);
     }
 
     const json = await readBoundedResponseJson(res, 4 * 1024 * 1024);
-    const rrHttpStatus = Number(json.resource_response?.http_status ?? json.resource_response?.error?.http_status ?? json.resource_response?.code ?? 0);
+    const rawRrStatus = Number(json.resource_response?.http_status ?? json.resource_response?.error?.http_status ?? json.resource_response?.code ?? 0);
+    const rrHttpStatus = (Number.isInteger(rawRrStatus) && rawRrStatus >= 100 && rawRrStatus <= 599) ? rawRrStatus : 0;
     if (json.resource_response?.status === 'failure' || json.resource_response?.error) {
-      const unauthRes = await fetchUserProfileUnauth(cleanUser, { dispatcher, signal: options.signal, timeoutMs, ...breakerOpt });
       const errMsg = json.resource_response?.error?.message || json.resource_response?.message || 'Pinterest resource failure';
-      return resolveFallbackNotFound(rrHttpStatus, unauthRes, errMsg);
+      if (isHardTransientStatus(rrHttpStatus)) return makeTransientHttpFailure(rrHttpStatus, errMsg);
+      const unauthRes = await fetchUserProfileUnauth(cleanUser, { dispatcher, signal: options.signal, timeoutMs, ...breakerOpt });
+      return resolveFallbackNotFound(rrHttpStatus || res.status || 200, unauthRes, errMsg);
     }
 
     const data = json.resource_response?.data;
     if (!data) {
+      if (isHardTransientStatus(rrHttpStatus)) return makeTransientHttpFailure(rrHttpStatus, 'no_data');
       const unauthRes = await fetchUserProfileUnauth(cleanUser, { dispatcher, signal: options.signal, timeoutMs, ...breakerOpt });
-      return resolveFallbackNotFound(rrHttpStatus, unauthRes, 'no_data');
+      return resolveFallbackNotFound(rrHttpStatus || res.status || 200, unauthRes, 'no_data');
     }
 
     const monthlyViews = parseCleanMetric(data.profile_views ?? data.monthly_views ?? 0, 0, { preserveCeiling: true, cap: 0 });
@@ -144,13 +170,15 @@ export async function fetchUserResource(username, _activeCookie = '', options = 
       story_pin_count: data.story_pin_count !== undefined ? parseCleanMetric(data.story_pin_count, 0) : undefined
     };
   } catch (err) {
-    const isBreakerOpen = err?.code === 'CIRCUIT_BREAKER_OPEN';
+    const isBreakerOpen = err?.code === 'CIRCUIT_BREAKER_OPEN' || err?.name === 'CircuitBreakerOpenError';
     if (isBreakerOpen) {
-      return { ok: false, status: 429, rate_limited: true, error: err.message };
+      return { ok: false, status: 429, httpStatus: 429, rate_limited: true, transient: true, circuitBreakerOpen: true, error: err?.message || 'circuit_breaker_open' };
+    }
+    if (options.signal?.aborted || err?.name === 'AbortError') {
+      return { ok: false, status: 0, httpStatus: 0, aborted: true, transient: true, error: err?.message || 'aborted' };
     }
     const unauthRes = await fetchUserProfileUnauth(cleanUser, { dispatcher, signal: options.signal, timeoutMs, ...breakerOpt });
-    if (unauthRes.ok) return unauthRes;
-    return { ok: false, error: err.message };
+    return resolveFallbackNotFound(0, unauthRes, err?.message || 'network_error');
   }
 }
 
@@ -344,11 +372,12 @@ export async function fetchUserActivityPinsResource(username, bookmarkOrOptions 
       }
     } catch (err) {
       if (pagesFetched === 0) {
-        const isBreakerOpen = err?.code === 'CIRCUIT_BREAKER_OPEN';
+        const isBreakerOpen = err?.code === 'CIRCUIT_BREAKER_OPEN' || err?.name === 'CircuitBreakerOpenError';
         return {
           ok: false,
           status: isBreakerOpen ? 429 : (Number(err?.status) || 0),
           rate_limited: isBreakerOpen,
+          ...(isBreakerOpen ? { circuitBreakerOpen: true } : {}),
           error: err.message,
           pins: [],
           nextBookmark: null,

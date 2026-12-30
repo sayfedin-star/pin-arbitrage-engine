@@ -38,10 +38,8 @@ import { clampInt, resolveOptionAShardCount, toPositiveIntOrNull } from './fleet
 import { resolveFleetLaneBudget } from '../../src/lib/fleet-lane-budget.mjs';
 
 import { toCanonicalFleetProfileFields } from './creator-profile-metrics-record.mjs';
-import { markExistingCreatorsPersonalChurn } from './creator-profile-metrics-links.mjs';
 
 export { buildCreatorProfileMetricRecord } from './creator-profile-metrics-record.mjs';
-export { markExistingCreatorsPersonalChurn };
 
 export const MAX_CREATOR_METRICS_SHARDS = 20;
 const CREATOR_METRICS_PER_SHARD = 200;

@@ -15,39 +15,24 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
+import { CircuitBreakerOpenError } from '../src/lib/circuit-breaker.mjs';
 import { fetchUserProfileUnauth } from '../src/core/pinterest/creators-ssr.mjs';
 import { fetchUserResource, resolveFallbackNotFoundForTest } from '../src/core/pinterest/creators.mjs';
 import { partitionAndStampNonDestructiveStrikesTx } from '../src/modules/creators/competitors-strike-gate-sql.mjs';
-import { markCompetitorRemoved404 } from '../src/modules/creators/competitors-seeds-repo.mjs';
+import { markCompetitorRemoved404, markExistingCreatorsPersonalChurn } from '../src/modules/creators/competitors-seeds-repo.mjs';
 import { buildCreatorProfileDueWhereSql } from '../src/modules/workspaces/creator-metrics-due-sql.mjs';
 import { buildCampaignFiveSurfacePinsSql } from '../src/modules/workspaces/campaign-scope-sql.mjs';
-import {
-  buildEligibleAutolinkCtesSqlForTest,
-  linkEligibleCampaignCreatorsToFoldersSql,
-  linkSpecificCreatorsToEligibleFoldersSql
-} from '../src/modules/keywords/campaign-creators-autolink-sql.mjs';
-import {
-  markExistingCreatorsPersonalChurn,
-  runCreatorMetricsFinalize
-} from '../scripts/lib/creator-profile-metrics-links.mjs';
-import {
-  parseCliArgsForTest,
-  runWorkerForTest
-} from '../scripts/creator-profile-metrics.mjs';
+import { buildEligibleAutolinkCtesSqlForTest, linkEligibleCampaignCreatorsToFoldersSql, linkSpecificCreatorsToEligibleFoldersSql } from '../src/modules/keywords/campaign-creators-autolink-sql.mjs';
+import { runCreatorMetricsFinalize } from '../scripts/lib/creator-profile-metrics-links.mjs';
+import { parseCliArgsForTest, runWorkerForTest } from '../scripts/creator-profile-metrics.mjs';
 import { createMockSql, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
 
 async function withCapturedLogs(fn) {
   const logs = [];
-  const origLog = console.log;
-  const origWarn = console.warn;
+  const [origLog, origWarn] = [console.log, console.warn];
   console.log = (...args) => logs.push(args.join(' '));
   console.warn = (...args) => logs.push(args.join(' '));
-  try {
-    return await fn({ logs });
-  } finally {
-    console.log = origLog;
-    console.warn = origWarn;
-  }
+  try { return await fn({ logs }); } finally { console.log = origLog; console.warn = origWarn; }
 }
 
 function makeResponseWithUrl(body, { status = 200, url = '', headers = {} } = {}) {
@@ -59,16 +44,10 @@ function makeResponseWithUrl(body, { status = 200, url = '', headers = {} } = {}
 function makeStatefulUnifiedStrikeDb(initialRows = []) {
   const state = {
     profiles: new Map(initialRows.map((r) => [Number(r.id), {
-      profile_status: 'active',
-      deleted_at: null,
-      dead_strike_count: 0,
-      dead_strike_last_date: null,
-      metadata: { domain_verified: true },
-      ...r
+      profile_status: 'active', deleted_at: null, dead_strike_count: 0, dead_strike_last_date: null,
+      metadata: { domain_verified: true }, ...r
     }])),
-    hotUpdateSqls: [],
-    tombstoneSqls: [],
-    churnSqls: []
+    hotUpdateSqls: [], tombstoneSqls: [], churnSqls: []
   };
   const sql = createMockSql((q, vals) => {
     if (/FROM competitor_profiles cp/i.test(q) && /AS is_new_utc_day/i.test(q) && /FOR NO KEY UPDATE/i.test(q)) {
@@ -83,22 +62,16 @@ function makeStatefulUnifiedStrikeDb(initialRows = []) {
         if (includeRem && p.profile_status !== 'removed_404' && p.deleted_at !== null) continue;
         const isNew = !p.dead_strike_last_date || p.dead_strike_last_date < targetDate;
         const eff = isNew ? Math.min(3, Number(p.dead_strike_count || 0) + 1) : Number(p.dead_strike_count || 0);
-        out.push({
-          id: p.id, username: p.username, profile_status: p.profile_status,
-          dead_strike_count: p.dead_strike_count, dead_strike_last_date: p.dead_strike_last_date,
-          is_new_utc_day: isNew, effective_strike_count: eff
-        });
+        out.push({ id: p.id, username: p.username, profile_status: p.profile_status, dead_strike_count: p.dead_strike_count, dead_strike_last_date: p.dead_strike_last_date, is_new_utc_day: isNew, effective_strike_count: eff });
       }
       return out.sort((a, b) => a.username.localeCompare(b.username));
     }
     if (/UPDATE competitor_profiles AS cp/i.test(q) && /SET dead_strike_count = LEAST/i.test(q)) {
       state.hotUpdateSqls.push(q);
       const targetDate = vals[0] || new Date().toISOString().slice(0, 10);
-      const ids = vals.find((v) => Array.isArray(v)) || [];
-      for (const id of ids) {
+      for (const id of (vals.find((v) => Array.isArray(v)) || [])) {
         const p = state.profiles.get(Number(id));
-        if (!p) continue;
-        if (!p.dead_strike_last_date || p.dead_strike_last_date < targetDate) {
+        if (p && (!p.dead_strike_last_date || p.dead_strike_last_date < targetDate)) {
           p.dead_strike_count = Math.min(3, Number(p.dead_strike_count || 0) + 1);
           p.dead_strike_last_date = targetDate;
         }
@@ -107,34 +80,24 @@ function makeStatefulUnifiedStrikeDb(initialRows = []) {
     }
     if (/UPDATE competitor_profiles AS cp/i.test(q) && /profile_status\s*=\s*'removed_404'/i.test(q)) {
       state.tombstoneSqls.push(q);
-      const stampIso = vals[0];
-      const targetDate = vals[1] || new Date().toISOString().slice(0, 10);
+      const [stampIso, targetDate] = [vals[0], vals[1] || new Date().toISOString().slice(0, 10)];
       const rawPatch = vals[2]?.value ?? vals[2];
       const patch = typeof rawPatch === 'string' ? JSON.parse(rawPatch) : (rawPatch || {});
-      const ids = vals.find((v) => Array.isArray(v)) || [];
-      return ids.map((id) => {
+      return (vals.find((v) => Array.isArray(v)) || []).map((id) => {
         const p = state.profiles.get(Number(id));
         if (!p) return null;
-        p.profile_status = 'removed_404';
-        p.deleted_at = p.deleted_at || stampIso;
-        p.dead_strike_count = 3;
-        p.dead_strike_last_date = targetDate;
-        p.metadata = { ...(p.metadata || {}), ...patch };
+        Object.assign(p, { profile_status: 'removed_404', deleted_at: p.deleted_at || stampIso, dead_strike_count: 3, dead_strike_last_date: targetDate, metadata: { ...(p.metadata || {}), ...patch } });
         return { id: p.id, username: p.username, removed_at: p.deleted_at };
       }).filter(Boolean);
     }
     if (/DELETE FROM folder_competitor_items/i.test(q)) {
       state.churnSqls.push(q);
       const targetDate = vals[0] || new Date().toISOString().slice(0, 10);
-      const ids = vals.find((v) => Array.isArray(v)) || [];
       const churnedIds = [];
-      for (const id of ids) {
+      for (const id of (vals.find((v) => Array.isArray(v)) || [])) {
         const p = state.profiles.get(Number(id));
         if (!p) continue;
-        p.profile_status = 'personal';
-        p.deleted_at = null;
-        p.dead_strike_count = 3;
-        p.dead_strike_last_date = targetDate;
+        Object.assign(p, { profile_status: 'personal', deleted_at: null, dead_strike_count: 3, dead_strike_last_date: targetDate });
         churnedIds.push(p.id);
       }
       return [{ churned_count: churnedIds.length, churned_ids: churnedIds, unlinked_count: churnedIds.length, deactivated_pins_count: churnedIds.length, paused_watchlist_count: churnedIds.length }];
@@ -144,21 +107,39 @@ function makeStatefulUnifiedStrikeDb(initialRows = []) {
   return { sql, state };
 }
 
-describe('264.1 SSOT-L11-A — Anti-Poisoning Creator Fetcher (5 SSR Outcomes & resolveFallbackNotFound)', () => {
-  it('classifies all 5 fetchUserProfileUnauth outcomes accurately and NEVER fabricates 404 on HTTP 200', async () => {
-    const softBlockPaths = ['/login/?next=%2Fshopltk%2F', '/challenge/', '/captcha/verify', '/checkpoint/', '/auth/signin'];
-    for (const p of softBlockPaths) {
+describe('264.1 SSOT-L11-A — Anti-Poisoning Creator Fetcher (SSR Outcomes, Breaker, Wrong-User & Truth Table)', () => {
+  it('classifies SSR outcomes, locale soft-blocks/show_error, valid handles & rejects wrong-user redux hijack', async () => {
+    const softBlockUrls = [
+      'https://www.pinterest.com/login/?next=%2Fshopltk%2F', 'https://www.pinterest.com/fr/login/',
+      'https://www.pinterest.com/pt-br/sign-in/', 'https://www.pinterest.com/signin/',
+      'https://www.pinterest.com/security_check/', 'https://www.pinterest.com/en-gb/verify/',
+      'https://www.pinterest.com/challenge/', 'https://www.pinterest.com/captcha/verify',
+      'https://www.pinterest.com/checkpoint/', 'https://www.pinterest.com/auth/signin',
+      'https://www.pinterest.com/cdn-cgi/challenge-platform/h/b/chl', 'https://accounts.pinterest.com/challenge/'
+    ];
+    for (const u of softBlockUrls) {
       await withMockedGlobalFetch(
-        async () => makeResponseWithUrl('<html><body>Login</body></html>', { status: 200, url: `https://www.pinterest.com${p}` }),
+        async () => makeResponseWithUrl('<html><body>Blocked</body></html>', { status: 200, url: u }),
         async () => {
           const r = await fetchUserProfileUnauth('shopltk', { circuitBreaker: null });
-          assert.deepEqual(
-            [r.ok, r.hardTransient, r.transient, r.softBlocked, r.status, r.httpStatus, r.error],
-            [false, true, true, true, 403, 200, 'ssr_soft_block_redirect'],
-            `Expected soft-block redirect for ${p}`
-          );
+          assert.deepEqual([r.ok, r.hardTransient, r.transient, r.softBlocked, r.status, r.httpStatus, r.error], [false, true, true, true, 403, 200, 'ssr_soft_block_redirect'], `Soft-block expected for ${u}`);
         }
       );
+    }
+
+    // RT-NEW-14: valid handles challenge/captcha/checkpoint/auth at own profile root or locale root must NOT soft-block
+    for (const h of ['challenge', 'captcha', 'checkpoint', 'auth']) {
+      for (const profileUrl of [`https://www.pinterest.com/${h}/`, `https://www.pinterest.com/fr/${h}/`]) {
+        const okHtml = `<script>${JSON.stringify({ initialReduxState: { users: { u1: { username: h, full_name: `Brand ${h}`, profile_reach: 50000, profile_views: 100000 } } } })}</script>`;
+        await withMockedGlobalFetch(async () => makeResponseWithUrl(okHtml, { status: 200, url: profileUrl }), async () => {
+          const r = await fetchUserProfileUnauth(h, { circuitBreaker: null });
+          assert.deepEqual([r.ok, r.username, r.softBlocked], [true, h, undefined], `Valid handle ${h} at ${profileUrl} must succeed`);
+        });
+      }
+      await withMockedGlobalFetch(async () => makeResponseWithUrl('<html>acc</html>', { status: 200, url: `https://accounts.pinterest.com/${h}/` }), async () => {
+        const r = await fetchUserProfileUnauth(h, { circuitBreaker: null });
+        assert.deepEqual([r.ok, r.softBlocked, r.status], [false, true, 403], `accounts.pinterest.com/${h}/ must still soft-block`);
+      });
     }
 
     for (const st of [429, 403, 502, 503]) {
@@ -171,101 +152,130 @@ describe('264.1 SSOT-L11-A — Anti-Poisoning Creator Fetcher (5 SSR Outcomes & 
       );
     }
 
-    await withMockedGlobalFetch(
-      async () => { throw new Error('ETIMEDOUT simulated'); },
-      async () => {
-        const r = await fetchUserProfileUnauth('shopltk', { circuitBreaker: null });
-        assert.deepEqual([r.ok, r.hardTransient, r.transient, r.status, r.error], [false, true, true, 503, 'ETIMEDOUT simulated']);
-      }
-    );
+    await withMockedGlobalFetch(async () => { throw new Error('ETIMEDOUT simulated'); }, async () => {
+      const r = await fetchUserProfileUnauth('shopltk', { circuitBreaker: null });
+      assert.deepEqual([r.ok, r.hardTransient, r.transient, r.status, r.error], [false, true, true, 503, 'ETIMEDOUT simulated']);
+    });
 
     for (const st of [404, 410]) {
-      await withMockedGlobalFetch(
-        async () => makeResponseWithUrl('Not Found', { status: st, url: 'https://www.pinterest.com/dead_brand/' }),
-        async () => {
-          const r = await fetchUserProfileUnauth('dead_brand', { circuitBreaker: null });
-          assert.deepEqual([r.ok, r.notFound, r.status, r.httpStatus, r.source, r.error], [false, true, st, st, 'ssr_http', 'user_not_found']);
-        }
-      );
+      await withMockedGlobalFetch(async () => makeResponseWithUrl('Not Found', { status: st, url: 'https://www.pinterest.com/dead_brand/' }), async () => {
+        const r = await fetchUserProfileUnauth('dead_brand', { circuitBreaker: null });
+        assert.deepEqual([r.ok, r.notFound, r.ssrExplicitNotFound, r.status, r.httpStatus, r.source, r.error], [false, true, true, st, st, 'ssr_http', 'user_not_found']);
+      });
     }
 
-    await withMockedGlobalFetch(
-      async () => makeResponseWithUrl('<html>Home</html>', { status: 200, url: 'https://www.pinterest.com/?show_error=true' }),
-      async () => {
+    for (const errUrl of ['https://www.pinterest.com/?show_error=true', 'https://www.pinterest.com/fr/?show_error=true', 'https://www.pinterest.com/en-gb?show_error=true']) {
+      await withMockedGlobalFetch(async () => makeResponseWithUrl('<html>Home</html>', { status: 200, url: errUrl }), async () => {
         const r = await fetchUserProfileUnauth('vanished_user', { circuitBreaker: null });
-        assert.deepEqual(
-          [r.ok, r.notFound, r.ssrShowError, r.ssrMissingUserState, r.transient, r.status, r.httpStatus, r.error],
-          [false, false, true, true, true, 200, 200, 'ssr_show_error_redirect']
-        );
-      }
-    );
+        assert.deepEqual([r.ok, r.notFound, r.ssrShowError, r.ssrExplicitNotFound, r.ssrMissingUserState, r.transient, r.error], [false, false, true, true, true, true, 'ssr_show_error_redirect']);
+      });
+    }
 
     for (const markerHtml of ['<html><body>User not found</body></html>', '<html><body>Sorry! We couldn&#39;t find that page</body></html>']) {
-      await withMockedGlobalFetch(
-        async () => makeResponseWithUrl(markerHtml, { status: 200, url: 'https://www.pinterest.com/vanished_user/' }),
-        async () => {
-          const r = await fetchUserProfileUnauth('vanished_user', { circuitBreaker: null });
-          assert.deepEqual([r.ok, r.notFound, r.ssrShowError, r.ssrMissingUserState, r.transient, r.error], [false, false, true, true, true, 'ssr_show_error_redirect']);
-        }
-      );
+      await withMockedGlobalFetch(async () => makeResponseWithUrl(markerHtml, { status: 200, url: 'https://www.pinterest.com/vanished_user/' }), async () => {
+        const r = await fetchUserProfileUnauth('vanished_user', { circuitBreaker: null });
+        assert.deepEqual([r.ok, r.notFound, r.ssrShowError, r.ssrExplicitNotFound, r.ssrMissingUserState, r.transient, r.error], [false, false, true, true, true, true, 'ssr_show_error_redirect']);
+      });
     }
 
-    await withMockedGlobalFetch(
-      async () => makeResponseWithUrl('<html><body><div id="app">shell without redux</div></body></html>', { status: 200, url: 'https://www.pinterest.com/shopltk/' }),
-      async () => {
+    // RT-NEW-09: wrong-user initialReduxState.users must NEVER hijack cleanUser; bare shell sets ssrExplicitNotFound=false
+    const wrongUserHtml = `<script>${JSON.stringify({ initialReduxState: { users: { viewer: { username: 'other_viewer', full_name: 'Viewer', profile_reach: 999 } } } })}</script>`;
+    for (const html of ['<html><body><div id="app">shell without redux</div></body></html>', wrongUserHtml]) {
+      await withMockedGlobalFetch(async () => makeResponseWithUrl(html, { status: 200, url: 'https://www.pinterest.com/shopltk/' }), async () => {
         const r = await fetchUserProfileUnauth('shopltk', { circuitBreaker: null });
-        assert.deepEqual(
-          [r.ok, r.notFound, r.ssrMissingUserState, r.transient, r.status, r.httpStatus, r.error],
-          [false, false, true, true, 200, 200, 'ssr_missing_user_state']
-        );
-      }
-    );
+        assert.deepEqual([r.ok, r.notFound, r.ssrExplicitNotFound, r.ssrMissingUserState, r.transient, r.status, r.httpStatus, r.error], [false, false, false, true, true, 200, 200, 'ssr_missing_user_state']);
+      });
+    }
   });
 
-  it('enforces the full resolveFallbackNotFound matrix and eliminates shopltk-class false 404s in fetchUserResource', async () => {
+  it('enforces resolveFallbackNotFound matrix, WAF bare-200 veto, inner rrHttpStatus short-circuit & HALF_OPEN breaker propagation', async () => {
     const okProfile = { ok: true, username: 'shopltk', monthly_reach: 10000000 };
     assert.equal(resolveFallbackNotFoundForTest(404, okProfile), okProfile);
 
-    // Primary 404 vetoed by hardTransient SSR fallback (softBlocked / 429 / 403 / 503) -> 0 strikes
+    // Primary 404 vetoed by hardTransient OR bare-200 WAF/Relay shell -> 0 strikes (notFound: false)
     for (const ssr of [
       { ok: false, hardTransient: true, transient: true, softBlocked: true, status: 403, httpStatus: 200, error: 'ssr_soft_block_redirect' },
-      { ok: false, hardTransient: true, transient: true, rate_limited: true, status: 429, httpStatus: 429, error: 'HTTP 429' },
-      { ok: false, status: 502, httpStatus: 502, error: 'HTTP 502' }
+      { ok: false, hardTransient: true, transient: true, rate_limited: true, circuitBreakerOpen: true, status: 429, httpStatus: 429, error: 'cb_open' },
+      { ok: false, status: 502, httpStatus: 502, error: 'HTTP 502' },
+      { ok: false, notFound: false, ssrExplicitNotFound: false, ssrMissingUserState: true, transient: true, status: 200, httpStatus: 200, error: 'ssr_missing_user_state' }
     ]) {
       const out = resolveFallbackNotFoundForTest(404, ssr);
-      assert.deepEqual([out.ok, out.transient, out.notFound], [false, true, undefined]);
+      assert.deepEqual([out.ok, out.transient, out.notFound], [false, true, false]);
+      if (ssr.circuitBreakerOpen) assert.equal(out.circuitBreakerOpen, true);
     }
 
-    // Authentic primary 404/410 + non-hardTransient SSR (show_error or missing state or raw 404) -> confirmed notFound
-    const c1 = resolveFallbackNotFoundForTest(404, { ok: false, notFound: false, ssrShowError: true, ssrMissingUserState: true, transient: true, status: 200, error: 'ssr_show_error_redirect' });
-    assert.deepEqual([c1.ok, c1.notFound, c1.status, c1.httpStatus, c1.source, c1.error], [false, true, 404, 404, 'primary_and_ssr_error', 'user_not_found']);
-    const c2 = resolveFallbackNotFoundForTest(410, { ok: false, notFound: true, status: 410, httpStatus: 410, source: 'ssr_http' });
+    // Confirmed notFound on primary 404/410/400/200 + explicit SSR not-found or HTTP 404/410
+    const ssrExplicit = { ok: false, notFound: false, ssrShowError: true, ssrExplicitNotFound: true, ssrMissingUserState: true, transient: true, status: 200, error: 'ssr_show_error_redirect' };
+    for (const [pSt, expCode] of [[404, 404], [410, 410], [400, 404], [200, 404]]) {
+      const c = resolveFallbackNotFoundForTest(pSt, ssrExplicit);
+      assert.deepEqual([c.ok, c.notFound, c.status, c.httpStatus, c.source, c.error], [false, true, expCode, expCode, 'primary_and_ssr_error', 'user_not_found']);
+    }
+    const c2 = resolveFallbackNotFoundForTest(410, { ok: false, notFound: true, ssrExplicitNotFound: true, status: 410, httpStatus: 410, source: 'ssr_http' });
     assert.deepEqual([c2.ok, c2.notFound, c2.status, c2.source], [false, true, 410, 'primary_and_ssr_http']);
-    const c3 = resolveFallbackNotFoundForTest(200, { ok: false, notFound: true, status: 404, httpStatus: 404, source: 'ssr_http' });
+    const c3 = resolveFallbackNotFoundForTest(200, { ok: false, notFound: true, ssrExplicitNotFound: true, status: 404, httpStatus: 404, source: 'ssr_http' });
     assert.deepEqual([c3.ok, c3.notFound, c3.status, c3.source], [false, true, 404, 'ssr_http']);
 
-    // shopltk-class glitch: primary HTTP 200 null data + bare HTTP 200 SSR missing user state -> transient (0 strikes!)
-    const glitch = resolveFallbackNotFoundForTest(200, { ok: false, notFound: false, ssrMissingUserState: true, transient: true, status: 200, httpStatus: 200, error: 'ssr_missing_user_state' }, 'no_data');
-    assert.deepEqual([glitch.ok, glitch.transient, glitch.notFound, glitch.status, glitch.error], [false, true, undefined, 200, 'ssr_missing_user_state']);
+    // Primary network throw (0) + SSR show_error 200 -> fail-safe transient; + SSR HTTP 404 -> confirmed notFound; + SSR breaker -> preserves circuitBreakerOpen
+    const netShowErr = resolveFallbackNotFoundForTest(0, ssrExplicit, 'ETIMEDOUT');
+    assert.deepEqual([netShowErr.ok, netShowErr.notFound, netShowErr.transient], [false, false, true]);
+    const netSsr404 = resolveFallbackNotFoundForTest(0, { ok: false, notFound: true, ssrExplicitNotFound: true, status: 404, httpStatus: 404, source: 'ssr_http' }, 'ETIMEDOUT');
+    assert.deepEqual([netSsr404.ok, netSsr404.notFound, netSsr404.status], [false, true, 404]);
 
-    // End-to-end fetchUserResource: primary 200 empty data + SSR 200 shell -> transient (never notFound)
-    await withMockedGlobalFetch(async (url) => {
-      if (String(url).includes('UserResource')) {
-        return makeResponseWithUrl(JSON.stringify({ resource_response: { status: 'success', data: null } }), { status: 200, headers: { 'content-type': 'application/json' } });
-      }
-      return makeResponseWithUrl('<html><body>minimal shell</body></html>', { status: 200, url: 'https://www.pinterest.com/shopltk/' });
-    }, async () => {
-      const res = await fetchUserResource('shopltk', '', { circuitBreaker: null });
-      assert.deepEqual([res.ok, res.transient, res.notFound, res.status, res.error], [false, true, undefined, 200, 'ssr_missing_user_state']);
+    // End-to-end fetchUserResource: primary 404/200 + bare-200 shell -> transient; primary 200/400 + /fr/?show_error=true -> notFound
+    for (const pResp of [
+      () => makeResponseWithUrl('Not Found', { status: 404 }),
+      () => makeResponseWithUrl(JSON.stringify({ resource_response: { status: 'success', data: null } }), { status: 200, headers: { 'content-type': 'application/json' } })
+    ]) {
+      await withMockedGlobalFetch(async (u) => (String(u).includes('UserResource') ? pResp() : makeResponseWithUrl('<html><body>WAF JS shell</body></html>', { status: 200, url: 'https://www.pinterest.com/shopltk/' })), async () => {
+        const res = await fetchUserResource('shopltk', '', { circuitBreaker: null });
+        assert.deepEqual([res.ok, res.transient, res.notFound, res.status, res.error], [false, true, false, 200, 'ssr_missing_user_state']);
+      });
+    }
+    for (const pResp of [
+      () => makeResponseWithUrl(JSON.stringify({ resource_response: { status: 'success', data: null } }), { status: 200, headers: { 'content-type': 'application/json' } }),
+      () => makeResponseWithUrl('Bad Request', { status: 400 })
+    ]) {
+      await withMockedGlobalFetch(async (u) => (String(u).includes('UserResource') ? pResp() : makeResponseWithUrl('<html>err</html>', { status: 200, url: 'https://www.pinterest.com/fr/?show_error=true' })), async () => {
+        const res = await fetchUserResource('dead_user', '', { circuitBreaker: null });
+        assert.deepEqual([res.ok, res.notFound, res.status, res.source], [false, true, 404, 'primary_and_ssr_error']);
+      });
+    }
+
+    // RT-NEW-10: inner JSON rrHttpStatus 429/403/503 short-circuits BEFORE SSR
+    for (const rrSt of [429, 403, 503]) {
+      let calls = 0;
+      await withMockedGlobalFetch(async () => {
+        calls += 1;
+        return makeResponseWithUrl(JSON.stringify({ resource_response: { status: 'failure', http_status: rrSt, error: { message: `inner_${rrSt}` } } }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }, async () => {
+        const res = await fetchUserResource('shopltk', '', { circuitBreaker: null });
+        assert.deepEqual([calls, res.ok, res.status, res.httpStatus, res.transient, Boolean(res.rate_limited), res.error], [1, false, rrSt, rrSt, true, rrSt === 429, `inner_${rrSt}`]);
+      });
+    }
+
+    // RT-NEW-08: HALF_OPEN CircuitBreakerOpenError & AbortError short-circuit without SSR; primary network throw preserves SSR circuitBreakerOpen
+    const halfOpenBreaker = { state: 'HALF_OPEN', isOpen: () => false, tryAcquireExecution: () => ({ allowed: false }), getRemainingCooldownMs: () => 5000 };
+    let cbCalls = 0;
+    await withMockedGlobalFetch(async () => { cbCalls += 1; return makeResponseWithUrl('ok', { status: 200 }); }, async () => {
+      const rPrim = await fetchUserResource('shopltk', '', { circuitBreaker: halfOpenBreaker });
+      const rSsr = await fetchUserProfileUnauth('shopltk', { circuitBreaker: halfOpenBreaker });
+      assert.deepEqual([cbCalls, rPrim.ok, rPrim.circuitBreakerOpen, rPrim.rate_limited, rSsr.ok, rSsr.circuitBreakerOpen], [0, false, true, true, false, true]);
     });
-
-    // End-to-end fetchUserResource: primary 404 + SSR login redirect -> vetoed as transient
-    await withMockedGlobalFetch(async (url) => {
-      if (String(url).includes('UserResource')) return makeResponseWithUrl('Not Found', { status: 404 });
-      return makeResponseWithUrl('<html>login</html>', { status: 200, url: 'https://www.pinterest.com/login/' });
+    const ac = new AbortController();
+    ac.abort(new DOMException('cancelled', 'AbortError'));
+    let abortCalls = 0;
+    await withMockedGlobalFetch(async () => { abortCalls += 1; return makeResponseWithUrl('ok', { status: 200 }); }, async () => {
+      const rAb = await fetchUserResource('shopltk', '', { circuitBreaker: null, signal: ac.signal });
+      assert.deepEqual([abortCalls, rAb.ok, rAb.aborted, rAb.transient], [0, false, true, true]);
+    });
+    let netCalls = 0;
+    await withMockedGlobalFetch(async () => {
+      netCalls += 1;
+      if (netCalls === 1) throw new Error('ECONNRESET');
+      throw new CircuitBreakerOpenError('HALF_OPEN probe in flight', { status: 429 });
     }, async () => {
-      const res = await fetchUserResource('shopltk', '', { circuitBreaker: null });
-      assert.deepEqual([res.ok, res.transient, res.notFound, res.status, res.error], [false, true, undefined, 403, 'ssr_soft_block_redirect']);
+      const rNetCb = await fetchUserResource('shopltk', '', { circuitBreaker: null });
+      assert.deepEqual([netCalls, rNetCb.ok, rNetCb.circuitBreakerOpen, rNetCb.rate_limited, rNetCb.status, rNetCb.transient, rNetCb.notFound], [2, false, true, true, 429, true, false]);
     });
   });
 });
@@ -395,13 +405,33 @@ describe('264.3 Stage-4 Finalize Flags, Redacted Logging, Single-Pass Autolink &
       assert.ok(logs.some((l) => l.includes('Creator #701') && l.includes('httpStatus=404') && l.includes('source=primary_and_ssr_error')));
       assert.ok(logs.some((l) => l.includes('strikeRecorded=2')));
       assert.equal(logs.some((l) => l.includes('secret_handle_404') || l.includes('secret_handle_pers')), false, 'Logs must NEVER leak raw creator handles');
+
+      // RT-NEW-08: HALF_OPEN probe rejection (circuitBreakerOpen: true while isOpen()===false) defers cleanly with 0 errors & 0 attempted_at stamp
+      const cbSql = mkWorkerSql([{ id: 703, username: 'cb_half_open_biz', profile_status: 'active', metadata: {} }]);
+      const cbRes = await runWorkerForTest(
+        cbSql,
+        { mode: 'due_only', workspaceId: 2, folderId: null, forceRefresh: false, skipAutoLink: true, manifestKey: '', workerIndex: 0, workerTotal: 1, concurrency: 2 },
+        {
+          skipJitter: true,
+          circuitBreaker: { isOpen: () => false, getRemainingCooldownMs: () => 5000 },
+          fetchUserResourceFn: async () => ({ ok: false, status: 429, httpStatus: 429, rate_limited: true, transient: true, circuitBreakerOpen: true, error: 'HALF_OPEN' })
+        }
+      );
+      assert.deepEqual([cbRes.errors, cbRes.circuitBreakerOpen, cbRes.circuitBreakerDeferred], [0, true, 1]);
+      assert.equal(cbSql.calls.some((c) => /UPDATE competitor_profiles/i.test(c.sql)), false);
     });
   });
 
   it('emits materialized pin_handles, single-pass autolink INSERT, runCreatorMetricsFinalize WS scoping & SARGable _scoped_kw_terms', async () => {
     const spy = createMockSql(() => []);
     const autolinkCtes = buildEligibleAutolinkCtesSqlForTest(spy, { workspaceId: 2, folderId: 14 });
+    assert.match(autolinkCtes.text, /surface_folder_pins AS MATERIALIZED \(/i);
+    assert.match(autolinkCtes.text, /distinct_surface_pins AS MATERIALIZED \(/i);
     assert.match(autolinkCtes.text, /pin_handles AS MATERIALIZED \(/i);
+    const mpcMatch = autolinkCtes.text.match(/matched_pin_creators AS MATERIALIZED \(([\s\S]*?)\),\s*candidate_links AS \(/i);
+    assert.ok(mpcMatch, 'matched_pin_creators CTE must remain AS MATERIALIZED');
+    assert.equal(/ph\.username\s*!~/i.test(mpcMatch[1]), false, 'AIS-RT-07A: validHandleSql must NOT sit inside matched_pin_creators');
+    assert.match(autolinkCtes.text, /candidate_links AS \([\s\S]*WHERE[\s\S]*mpc\.username\s*!~[\s\S]*mpc\.username\s*~[\s\S]*NOT \(mpc\.username = ANY\(/i);
     const dryRes = await linkEligibleCampaignCreatorsToFoldersSql(
       createMockSql(() => [{ folder_id: 14, workspace_id: 2, competitor_id: 91 }]),
       { workspaceId: 2, folderId: 14, keywordIds: [33], dryRun: true }

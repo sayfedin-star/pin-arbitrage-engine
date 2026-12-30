@@ -112,12 +112,13 @@ describe('255.1 PR-12 L1: Wire-RTT-Only AIMD, Floor-Latch Fix, >=6h Idle Reset, 
     for (let i = 0; i < 20; i++) lastProp = evaluateAimdSuccessProposal(slot);
     assert.deepEqual([lastProp.shouldCas, lastProp.action, lastProp.nextTargetRps], [true, 'additive_increase', 0.4]);
 
-    // At latencyFloorRps=1.0 and minRps=0.25, >=5000ms brownout NEVER ratchets below 1.0 or wipes windows
+    // At latencyFloorRps=1.0 and minRps=0.25, >=5000ms brownout resets consecutiveHealthyCount=0 while keeping recentLatenciesMs sliding
     for (const floorRps of [1.0, 0.25]) {
-      const latched = { aimdTargetRps: floorRps, aimdGeneration: 4, backoffStrikeCount: 0, consecutiveHealthyCount: 15, recentLatenciesMs: [] };
+      const latched = { aimdTargetRps: floorRps, aimdGeneration: 4, backoffStrikeCount: 2, consecutiveHealthyCount: 15, recentLatenciesMs: [] };
       let trig = null;
       for (let i = 0; i < 20; i++) trig = recordSlotLatencyAndCheckStepDown(latched, 5500);
-      assert.deepEqual([trig.latencyStepDownTriggered, trig.stepDownProposal, latched.consecutiveHealthyCount, latched.recentLatenciesMs.length], [false, null, 15, 20]);
+      assert.equal(latched.consecutiveHealthyCount, 0);
+      assert.deepEqual([trig.latencyStepDownTriggered, trig.brownoutActive, trig.stepDownProposal, latched.recentLatenciesMs.length], [false, true, null, 20]);
     }
   });
 
@@ -243,7 +244,8 @@ describe('255.2 PR-12 L4 & L7: Order-Preserving Dedupe, workerTotal>=1 Work-Stea
     });
     const claimCall = sql.calls.find((c) => /FOR\s+UPDATE\s+OF\s+wk\s+SKIP\s+LOCKED/i.test(c.sql));
     assert.ok(claimCall, 'workerTotal=1 must run 3-CTE round-robin FOR UPDATE OF wk SKIP LOCKED claim loop');
-    assert.match(claimCall.sql, /WITH\s+eligible\s+AS[\s\S]*MIN\(kfi\.folder_id\)[\s\S]*AS\s+primary_folder_id[\s\S]*ranked\s+AS[\s\S]*ROW_NUMBER\(\)\s+OVER[\s\S]*PARTITION\s+BY\s+e\.workspace_id,\s*e\.primary_folder_id[\s\S]*AS\s+folder_rn[\s\S]*claimed\s+AS[\s\S]*ORDER\s+BY\s+r\.stale_day\s+ASC\s+NULLS\s+FIRST,\s*r\.folder_rn\s+ASC,\s*r\.primary_folder_id\s+ASC/i);
+    assert.match(claimCall.sql, /kw_folder_agg\s+AS\s+MATERIALIZED[\s\S]*MIN\(kfi\.folder_id\)\s+FILTER[\s\S]*AS\s+active_min_folder_id[\s\S]*folder_progressed_count[\s\S]*ranked\s+AS[\s\S]*ROW_NUMBER\(\)\s+OVER[\s\S]*PARTITION\s+BY\s+e\.workspace_id,\s*e\.primary_folder_id,\s*DATE_TRUNC\('day',\s*e\.last_crawled_at\s+AT\s+TIME\s+ZONE\s+'UTC'\)[\s\S]*AS\s+effective_round[\s\S]*claimed\s+AS[\s\S]*ORDER\s+BY[\s\S]*r\.stale_day\s+ASC\s+NULLS\s+FIRST,\s*r\.effective_round\s+ASC,\s*r\.folder_rn\s+ASC,\s*hashtext\(/i);
+    assert.equal(/\bNOT\s+EXISTS\b/i.test(claimCall.sql), false, '0-SubPlan lease claim must contain ZERO NOT EXISTS SubPlans');
     const rankedBlock = claimCall.sql.match(/ranked\s+AS\s*\(([\s\S]*?)\),\s*claimed\s+AS/i)?.[1] || '';
     assert.equal(/\bLIMIT\b/i.test(rankedBlock), false, 'ranked CTE must contain ZERO LIMIT so 4-shard SKIP LOCKED never exits prematurely');
   });

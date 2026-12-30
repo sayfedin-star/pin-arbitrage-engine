@@ -332,6 +332,25 @@ describe('220.3 Dual Cron Drift Anchors, digest_manual: Isolation & wake_shield_
       ['warning', ['wake_shield_missed_rescue'], 3, false]
     );
     assert.ok(store.has(`${OVERNIGHT_STATE_CACHE_KIND}|US|digest:2026-12-25`));
+
+    // RT-NEW-16: same-day 03:17 github_schedule rescue after 01:17 wake_shield_cron already fired must NOT increment consecutive_misses
+    const firedKey = `${OVERNIGHT_STATE_CACHE_KIND}|US|wake_shield_state`;
+    store.set(firedKey, {
+      cache_kind: OVERNIGHT_STATE_CACHE_KIND, country: 'US', filter_key: 'wake_shield_state',
+      payload: { armed: true, last_fired_utc_date: '2026-12-26', last_fired_at: '2026-12-26T01:17:02.000Z', consecutive_misses: 0, last_miss_utc_date: null },
+      expires_at: '2027-12-26T00:00:00.000Z', updated_at: '2026-12-26T01:17:02.000Z'
+    });
+    const sameDayRescue = await runOvernightDigest({
+      sql, nowMs: Date.parse('2026-12-26T06:00:00.000Z'), logger: { log() {}, error() {} },
+      env: {
+        GITHUB_RUN_ID: 'gh_rescue_26', PREFLIGHT_UTC_DATE: '2026-12-26',
+        PREFLIGHT_TRIGGER_ORIGIN: 'github_schedule', PREFLIGHT_SCHEDULED_FOR_UTC: '2026-12-26T03:17:00.000Z',
+        PREFLIGHT_RUN_STARTED_AT: '2026-12-26T03:20:00.000Z',
+        STAGE0_RESULT: 'success', STAGE1_RESULT: 'success', STAGE2_RESULT: 'success', STAGE3_RESULT: 'success',
+        STAGE4_RESULT: 'success', STAGE5_RESULT: 'success', STAGE6_RESULT: 'success', STAGE7_RESULT: 'success'
+      }
+    });
+    assert.deepEqual([sameDayRescue.wake_shield_state.consecutive_misses, sameDayRescue.wake_shield_state.last_miss_utc_date], [0, null]);
   });
 });
 
