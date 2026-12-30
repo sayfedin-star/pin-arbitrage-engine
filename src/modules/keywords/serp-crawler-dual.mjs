@@ -13,26 +13,19 @@ import { isAbortError } from '../../lib/validators.mjs';
 import { activeNewbornCampaignFilterSql, effectiveSerpTopNSql, makeRawSqlFragment } from '../../lib/sql-guards.mjs';
 import { fetchSerpSearchPages } from './serp-crawler-fetch.mjs';
 import { executeZoneASerpAuthBurst } from './serp-crawler-shard-ctx.mjs';
-import {
-  buildAuthSignatureDictionary,
-  extractGuestOrganicCandidates,
-  resolveGuestCandidatesWithMultiSignal
-} from './serp-guest-resolver.mjs';
+import { buildAuthSignatureDictionary, extractGuestOrganicCandidates, resolveGuestCandidatesWithMultiSignal } from './serp-guest-resolver.mjs';
 
 export function parseCrawlSerpArgs(optionsOrCookie = {}, maybeOptions = {}) {
-  let explicitCookie = undefined;
-  let options = {};
+  let explicitCookie = undefined, options = {};
   if (typeof optionsOrCookie === 'string') {
     explicitCookie = optionsOrCookie;
     options = (maybeOptions && typeof maybeOptions === 'object') ? { ...maybeOptions } : {};
   } else if (optionsOrCookie && typeof optionsOrCookie === 'object') {
     options = { ...optionsOrCookie };
-    if (options.cookie !== undefined) explicitCookie = options.cookie;
-    else if (options.pinterestCookie !== undefined) explicitCookie = options.pinterestCookie;
+    explicitCookie = options.cookie !== undefined ? options.cookie : options.pinterestCookie;
   } else if (!optionsOrCookie && maybeOptions && typeof maybeOptions === 'object') {
     options = { ...maybeOptions };
-    if (options.cookie !== undefined) explicitCookie = options.cookie;
-    else if (options.pinterestCookie !== undefined) explicitCookie = options.pinterestCookie;
+    explicitCookie = options.cookie !== undefined ? options.cookie : options.pinterestCookie;
   }
   return { explicitCookie, force: Boolean(options.force), options };
 }
@@ -131,31 +124,15 @@ export async function releaseKeywordCrawlLease(sql, { workspaceId, keywordId, ef
   }
 }
 
-export function computeDualSerpEvictionThresholds({
-  effectiveTarget = 25,
-  priorActiveCount = 0,
-  priorGuestCount = 0
-} = {}) {
+export function computeDualSerpEvictionThresholds({ effectiveTarget = 25, priorActiveCount = 0, priorGuestCount = 0 } = {}) {
   const safeTarget = Math.max(1, Math.round(Number(effectiveTarget) || 25));
   const safePriorAuth = Math.max(0, Math.round(Number(priorActiveCount) || 0));
   const safePriorGuest = Math.max(0, Math.round(Number(priorGuestCount) || 0));
-
   const expectedCount = safePriorAuth > 0 ? Math.min(safeTarget, safePriorAuth) : safeTarget;
-  const minRequiredForEviction = safePriorAuth === 0
-    ? Math.min(5, safeTarget)
-    : Math.min(Math.max(5, Math.floor(expectedCount * 0.70)), Math.max(5, expectedCount));
-
+  const minRequiredForEviction = safePriorAuth === 0 ? Math.min(5, safeTarget) : Math.min(Math.max(5, Math.floor(expectedCount * 0.70)), Math.max(5, expectedCount));
   const expectedGuestCount = safePriorGuest > 0 ? Math.min(safeTarget, safePriorGuest) : safeTarget;
-  const guestMinRequiredForEviction = safePriorGuest === 0
-    ? Math.min(5, safeTarget)
-    : Math.min(Math.max(5, Math.floor(expectedGuestCount * 0.70)), Math.max(5, expectedGuestCount));
-
-  return {
-    expectedCount,
-    minRequiredForEviction,
-    expectedGuestCount,
-    guestMinRequiredForEviction
-  };
+  const guestMinRequiredForEviction = safePriorGuest === 0 ? Math.min(5, safeTarget) : Math.min(Math.max(5, Math.floor(expectedGuestCount * 0.70)), Math.max(5, expectedGuestCount));
+  return { expectedCount, minRequiredForEviction, expectedGuestCount, guestMinRequiredForEviction };
 }
 
 export function evaluateSerpSideCompletion({
@@ -218,9 +195,11 @@ export async function executeDualSerpPasses(sql, {
   workspaceId, keywordId, keywordText, query, rawCookie,
   cookieId = null, cookieSource = undefined, targetCount, maxPages,
   excludePromoted, excludeBoardsAndSuggestions, excludeIgnoredPins, ignoredPinSet,
-  skipTopEnrich = false, skipGuestPass = false, sharedGuestFetchResult = null,
+  skipTopEnrich = false, skipGuestPass = false, skipAuthPass = false, skipTier3Pidgets = false,
+  hasEnabledPoolCookie = false, sharedGuestFetchResult = null,
   authHooks: hoistedAuthHooks = null, poolSession = null, env = null, shardIndex = null,
-  prefetchTasks = null, onHeartbeat = null, signal = null, folderId = null, explicitFolderId = null, authLane = null
+  prefetchTasks = null, onHeartbeat = null, signal = null, folderId = null, explicitFolderId = null,
+  authLane = null, authLeaseMode = null, authLeaseMaxWaitMs = undefined, maxCooldownWaitMs = undefined
 }) {
   let authFetchRes = null, authPassAttempted = false, authPassSucceeded = false, authLeaseReason = null;
   const authBusyDegraded = false;
@@ -230,7 +209,7 @@ export async function executeDualSerpPasses(sql, {
     : defaultMaxPages;
   const effectiveCookieSource = cookieSource !== undefined ? String(cookieSource || '').trim() : '';
 
-  let guestFetchRes = sharedGuestFetchResult || null, guestPassSucceeded = false, guestFetchErr = null;
+  let guestFetchRes = skipGuestPass ? null : (sharedGuestFetchResult || null), guestPassSucceeded = false, guestFetchErr = null;
   let cachedGuestExtracted = null;
   const getGuestExtracted = () => {
     if (!cachedGuestExtracted) {
@@ -279,7 +258,7 @@ export async function executeDualSerpPasses(sql, {
         if (!authFetchRes.authHooksHandled && authHooks?.onAuthCooldown) {
           await authHooks.onAuthCooldown({
             status: authFetchRes.authRateLimitStatus || 429,
-            retryAfterSec: authFetchRes.authRetryAfterSec || 90,
+            retryAfterSec: authFetchRes.authRetryAfterSec ?? undefined,
             retryAfter: authFetchRes.authRetryAfterHeader, reason: 'serp_auth_rate_limit'
           });
         }
@@ -307,7 +286,7 @@ export async function executeDualSerpPasses(sql, {
       if ((errStatus === 429 || errStatus === 403) && !authErr?._authCooldownRecorded && authHooks?.onAuthCooldown) {
         if (authErr && typeof authErr === 'object') authErr._authCooldownRecorded = true;
         const cd = await authHooks.onAuthCooldown({
-          status: errStatus, retryAfterSec: authErr.retryAfterSec || 90,
+          status: errStatus, retryAfterSec: authErr.retryAfterSec ?? undefined,
           retryAfter: authErr.retryAfter, reason: 'serp_auth_rate_limit'
         });
         if (cd?.triggered) return { failover: true };
@@ -318,91 +297,86 @@ export async function executeDualSerpPasses(sql, {
   };
 
   const hasAuthCandidate = Boolean(rawCookie || (poolSession && poolSession.size > 0));
-  const authTask = hasAuthCandidate
-    ? (() => {
-        authPassAttempted = true;
-        return executeZoneASerpAuthBurst(sql, {
-          workspaceId, keywordId, cookieId, cookieSource: effectiveCookieSource,
-          rawCookie, hoistedAuthHooks, poolSession, env, shardIndex, signal, runBurstFn: runAuthBurst,
-          authLane: authLane || ((explicitFolderId ?? folderId) ? 'folder_intake' : 'stage1a_serp')
-        }).then((out) => { authLeaseReason = out?.authLeaseReason || null; });
-      })()
-    : Promise.resolve();
-
-  const extraTasks = Array.isArray(prefetchTasks)
-    ? prefetchTasks.map((fn) => Promise.resolve().then(() => (typeof fn === 'function' ? fn() : fn)))
-    : [];
-  const settled = await Promise.allSettled([guestTask, authTask, ...extraTasks]);
-  for (const s of settled) {
-    if (s.status === 'rejected' && (isFatalPgSqlError(s.reason) || isAbortError(s.reason, signal))) throw s.reason;
+  const resolvedMaxWaitMs = maxCooldownWaitMs ?? authLeaseMaxWaitMs ?? null;
+  let authTask = Promise.resolve();
+  if (skipAuthPass) {
+    if (hasEnabledPoolCookie) { authPassAttempted = true; authPassSucceeded = false; authLeaseReason = 'cooldown_active'; }
+  } else if (hasAuthCandidate) {
+    authPassAttempted = true;
+    authTask = executeZoneASerpAuthBurst(sql, {
+      workspaceId, keywordId, cookieId, cookieSource: effectiveCookieSource,
+      rawCookie, hoistedAuthHooks, poolSession, env, shardIndex, signal, runBurstFn: runAuthBurst,
+      authLane: authLane || ((explicitFolderId ?? folderId) ? 'folder_intake' : 'stage1a_serp'),
+      authLeaseMode, maxCooldownWaitMs: resolvedMaxWaitMs
+    }).then((out) => { authLeaseReason = out?.authLeaseReason || null; });
   }
+
+  const extraTasks = Array.isArray(prefetchTasks) ? prefetchTasks.map((fn) => Promise.resolve().then(() => (typeof fn === 'function' ? fn() : fn))) : [];
+  const settled = await Promise.allSettled([guestTask, authTask, ...extraTasks]);
+  for (const s of settled) { if (s.status === 'rejected' && (isFatalPgSqlError(s.reason) || isAbortError(s.reason, signal))) throw s.reason; }
   const prefetchResults = settled.slice(2).map((s) => (s.status === 'fulfilled' ? s.value : null));
   if (guestFetchErr && !authPassSucceeded) throw guestFetchErr;
 
   const authSignatureDict = buildAuthSignatureDictionary(authFetchRes?.rawResults || []);
   const { candidates: guestCandidates, e1TokenCount: guestE1Count } = getGuestExtracted();
-
   const guestResolution = guestCandidates.length > 0
-    ? await resolveGuestCandidatesWithMultiSignal(sql, {
-        workspaceId, keywordId, guestCandidates, authSignatureDict, ignoredPinSet, excludeIgnoredPins
-      })
-    : {
-        resolvedGuestPins: [], unresolvedGuestPins: [], signatureToPinId: new Map(),
-        stats: { total_guest_organic: 0, direct_numeric: 0, tier1_auth_sig_resolved: 0, tier2_db_sig_resolved: 0, resolved_count: 0, unresolved_count: 0 }
-      };
-
+    ? await resolveGuestCandidatesWithMultiSignal(sql, { workspaceId, keywordId, guestCandidates, authSignatureDict, ignoredPinSet, excludeIgnoredPins, skipTier3Pidgets: Boolean(skipTier3Pidgets) })
+    : { resolvedGuestPins: [], unresolvedGuestPins: [], signatureToPinId: new Map(), stats: { total_guest_organic: 0, direct_numeric: 0, tier1_auth_sig_resolved: 0, tier2_db_sig_resolved: 0, resolved_count: 0, unresolved_count: 0 } };
   if (guestResolution.resolvedGuestPins.length > 0 || guestResolution.unresolvedGuestPins.length > 0) guestPassSucceeded = true;
 
-  return {
-    authFetchRes, authPassAttempted, authPassSucceeded, authBusyDegraded, authLeaseReason,
-    authSignatureDict, guestFetchRes, guestPassSucceeded, guestE1Count, guestResolution, prefetchResults
-  };
+  return { authFetchRes, authPassAttempted, authPassSucceeded, authBusyDegraded, authLeaseReason, authSignatureDict, guestFetchRes, guestPassSucceeded, guestE1Count, guestResolution, prefetchResults };
 }
 
 export function buildDualSerpMetadataAndStatus({
-  keywordRow, authPassAttempted, authPassSucceeded, guestPassSucceeded, runGuestPass, authFetchRes,
+  keywordRow, authPassAttempted, authPassSucceeded, guestPassSucceeded, runGuestPass = true, authFetchRes,
   crawledCount, guestResolution, totalGuestObserved, totalPromotedObserved, capturePromotedAds = false,
   isSuspectedIncompleteCrawl, guestIncomplete, climbedCount, droppedCount, stableCount, newEntryCount, droppedOutList
 }) {
   const baseMetadata = parseJsonObject(keywordRow.metadata, { fallback: {}, unwrapDoubleEncoded: true });
+  const prevSummary = (baseMetadata?.last_crawl_summary && typeof baseMetadata.last_crawl_summary === 'object' && !Array.isArray(baseMetadata.last_crawl_summary))
+    ? baseMetadata.last_crawl_summary
+    : null;
+  const curGuestResolved = guestResolution?.resolvedGuestPins?.length || 0;
+  const curGuestUnresolved = guestResolution?.unresolvedGuestPins?.length || 0;
+  const guestResolvedCount = runGuestPass ? curGuestResolved : (prevSummary?.guest_resolved_count ?? prevSummary?.guest_resolved_pins ?? 0);
+  const guestUnresolvedCount = runGuestPass ? curGuestUnresolved : (prevSummary?.guest_unresolved_count ?? prevSummary?.guest_unresolved_e1_pins ?? 0);
+  const guestResolvedPins = runGuestPass ? curGuestResolved : (prevSummary?.guest_resolved_pins ?? prevSummary?.guest_resolved_count ?? 0);
+  const guestUnresolvedE1Pins = runGuestPass ? curGuestUnresolved : (prevSummary?.guest_unresolved_e1_pins ?? prevSummary?.guest_unresolved_count ?? 0);
+  const guestOrganicPins = runGuestPass
+    ? Number(totalGuestObserved || 0)
+    : (prevSummary?.guest_organic_pins ?? (Number(guestResolvedPins || 0) + Number(guestUnresolvedE1Pins || 0)));
+  const guestIncompleteSummary = runGuestPass
+    ? Boolean(guestIncomplete)
+    : (typeof prevSummary?.guest_incomplete === 'boolean' ? prevSummary.guest_incomplete : false);
   const updatedMetadata = {
     ...baseMetadata,
     last_crawled_pins_count: authPassSucceeded ? crawledCount : totalGuestObserved,
     last_crawl_summary: {
-      total: crawledCount,
-      auth_count: crawledCount,
-      guest_resolved_count: guestResolution.resolvedGuestPins.length,
-      guest_unresolved_count: guestResolution.unresolvedGuestPins.length,
+      total: crawledCount, auth_count: crawledCount,
+      guest_resolved_count: guestResolvedCount, guest_unresolved_count: guestUnresolvedCount,
+      guest_organic_pins: guestOrganicPins, guest_resolved_pins: guestResolvedPins,
+      guest_unresolved_e1_pins: guestUnresolvedE1Pins, guest_incomplete: guestIncompleteSummary,
       promoted_count: capturePromotedAds ? Number(totalPromotedObserved || 0) : 0,
       auth_expired: Boolean(authFetchRes?.authExpired),
-      climbed: isSuspectedIncompleteCrawl ? (baseMetadata.last_crawl_summary?.climbed || 0) : climbedCount,
-      dropped: isSuspectedIncompleteCrawl ? (baseMetadata.last_crawl_summary?.dropped || 0) : droppedCount,
-      stable: isSuspectedIncompleteCrawl ? (baseMetadata.last_crawl_summary?.stable || 0) : stableCount,
-      new_entries: isSuspectedIncompleteCrawl ? (baseMetadata.last_crawl_summary?.new_entries || 0) : newEntryCount,
-      dropped_out: isSuspectedIncompleteCrawl ? (baseMetadata.last_crawl_summary?.dropped_out || 0) : droppedOutList.length
+      climbed: isSuspectedIncompleteCrawl ? (prevSummary?.climbed || 0) : climbedCount,
+      dropped: isSuspectedIncompleteCrawl ? (prevSummary?.dropped || 0) : droppedCount,
+      stable: isSuspectedIncompleteCrawl ? (prevSummary?.stable || 0) : stableCount,
+      new_entries: isSuspectedIncompleteCrawl ? (prevSummary?.new_entries || 0) : newEntryCount,
+      dropped_out: isSuspectedIncompleteCrawl ? (prevSummary?.dropped_out || 0) : droppedOutList.length
     }
   };
-  delete updatedMetadata.crawl_lock;
-  delete updatedMetadata.last_dropped_pins;
-  delete updatedMetadata.popular_pins;
-  delete updatedMetadata.velocity_history;
+  delete updatedMetadata.crawl_lock; delete updatedMetadata.last_dropped_pins;
+  delete updatedMetadata.popular_pins; delete updatedMetadata.velocity_history;
 
   const nowIso = new Date().toISOString();
-  const anyCleanPass = (authPassSucceeded && !isSuspectedIncompleteCrawl) || (guestPassSucceeded && !guestIncomplete);
+  const anyCleanPass = (authPassSucceeded && !isSuspectedIncompleteCrawl) || (runGuestPass && guestPassSucceeded && !guestIncomplete);
   const lastCrawledAtVal = anyCleanPass
     ? nowIso
     : (keywordRow.last_crawled_at ? new Date(keywordRow.last_crawled_at).toISOString() : null);
   const lastAuthCrawledAtVal = (authPassSucceeded && !isSuspectedIncompleteCrawl) ? nowIso : null;
-  const lastGuestCrawledAtVal = (guestPassSucceeded && !guestIncomplete) ? nowIso : null;
+  const lastGuestCrawledAtVal = (runGuestPass && guestPassSucceeded && !guestIncomplete) ? nowIso : null;
   const crawlStatus = anyCleanPass
     ? ((authPassAttempted && !authPassSucceeded) || isSuspectedIncompleteCrawl || (runGuestPass && (!guestPassSucceeded || guestIncomplete)) ? 'partial' : 'ok')
     : 'partial';
-
-  return {
-    updatedMetadata,
-    lastCrawledAtVal,
-    lastAuthCrawledAtVal,
-    lastGuestCrawledAtVal,
-    crawlStatus
-  };
+  return { updatedMetadata, lastCrawledAtVal, lastAuthCrawledAtVal, lastGuestCrawledAtVal, crawlStatus };
 }

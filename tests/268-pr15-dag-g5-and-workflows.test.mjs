@@ -216,7 +216,7 @@ describe('268.2 [AIS-RT-08 / RT-NEW-07] Scoped Manifest SSOT & Split LIMIT 1 Def
       sql: mkDispSql({ target_utc_date: todayIso, trigger_source: 'overnight', scope_key: 'w2:f9', transient_deferred_count: 99 }, 2),
       env: { WORKSPACE_ID: 'all', TRIGGER_SOURCE: 'overnight', ENABLE_SERP_HARVEST: 'false' }
     });
-    assert.deepEqual([daytimeRejected.phase1bTaskCount, foreignScopeRejected.phase1bTaskCount], [20, 20]);
+    assert.deepEqual([daytimeRejected.phase1bTaskCount, foreignScopeRejected.phase1bTaskCount], [12, 12]);
 
     // 3. collectPhase1BTelemetry: 2-branch UNION ALL SQL + bidirectional scope/workspace & trigger_source filtering
     const rows = [

@@ -13,7 +13,7 @@ import { assertSafeTableAlias, makeRawSqlFragment } from '../../lib/sql-guards.m
 
 const UTC_DATE_RE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
 const ISO_TS_RE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])T([01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,6})?(?:Z|[+-](?:0\d|1[0-4]):[0-5]\d)$/;
-const VALID_CLAIM_MODES = new Set(['all', 'dual', 'guest_only']);
+const VALID_CLAIM_MODES = new Set(['all', 'dual', 'guest_only', 'guest_fallback', 'auth_only']);
 
 function assertValidCalendarDatePrefix(dateStr, label, rawInput) {
   const year = Number(dateStr.slice(0, 4));
@@ -69,7 +69,7 @@ function validateOptionalFolderId(folderId) {
 
 function validateClaimMode(claimMode) {
   if (typeof claimMode !== 'string' || !VALID_CLAIM_MODES.has(claimMode)) {
-    throw new TypeError(`Invalid claimMode (expected 'all' | 'dual' | 'guest_only'): ${JSON.stringify(claimMode)}`);
+    throw new TypeError(`Invalid claimMode (expected 'all' | 'dual' | 'guest_only' | 'guest_fallback' | 'auth_only'): ${JSON.stringify(claimMode)}`);
   }
   return claimMode;
 }
@@ -77,11 +77,14 @@ function validateClaimMode(claimMode) {
 function buildPhase1aCompletedFreshRaw({
   wkAlias = 'wk',
   utcDate = null,
+  todayUtcIso = null,
   staleBeforeIso = null,
   claimMode = 'all'
 } = {}) {
   const w = assertSafeTableAlias(wkAlias);
-  const cleanUtcDate = validateOptionalUtcDate(utcDate);
+  const parsedUtcDate = validateOptionalUtcDate(utcDate);
+  const parsedTodayUtcIso = validateOptionalUtcDate(todayUtcIso);
+  const cleanUtcDate = parsedUtcDate ?? parsedTodayUtcIso;
   const cleanStaleIso = validateOptionalStaleBeforeIso(staleBeforeIso);
   if (cleanUtcDate === null && cleanStaleIso === null) {
     throw new TypeError('Phase 1A freshness predicate requires at least one of utcDate or staleBeforeIso.');
@@ -92,10 +95,30 @@ function buildPhase1aCompletedFreshRaw({
       ? `(${w}.${col} IS NOT NULL AND ${w}.${col} >= '${cleanStaleIso}'::timestamptz)`
       : `(${w}.${col} IS NOT NULL AND (${w}.${col} AT TIME ZONE 'UTC')::date >= '${cleanUtcDate}'::date)`
   );
-  if (cleanMode === 'guest_only') {
+  if (cleanMode === 'guest_only' || cleanMode === 'guest_fallback') {
     return `(${fresh('last_guest_crawled_at')} OR (${fresh('last_crawled_at')} AND COALESCE(${w}.last_crawl_status, 'pending') = 'ok'))`;
   }
+  if (cleanMode === 'auth_only') {
+    return `(${fresh('last_auth_crawled_at')} AND COALESCE(${w}.last_crawl_status, 'pending') = 'ok')`;
+  }
   return `(${fresh('last_crawled_at')} AND COALESCE(${w}.last_crawl_status, 'pending') = 'ok')`;
+}
+
+/**
+ * Resolves the canonical Phase 1A claim mode for a workspace from live cookie-pool counts:
+ *  - >= 1 healthy cookie -> `'dual'` (Auth + Guest, or same-day Guest skip)
+ *  - >= 1 enabled cookie (all cooling/unhealthy) -> `'guest_fallback'` (Guest-only pass marked `'partial'`)
+ *  - 0 enabled cookies -> `'guest_only'` (pure K = 0 Guest completion)
+ */
+export function resolveWorkspacePhase1AClaimMode(opts = {}) {
+  const { enabledCookieCount = 0, healthyCookieCount = 0 } = opts || {};
+  if (typeof healthyCookieCount !== 'boolean' && Number.isFinite(Number(healthyCookieCount)) && Number(healthyCookieCount) >= 1) {
+    return 'dual';
+  }
+  if (typeof enabledCookieCount !== 'boolean' && Number.isFinite(Number(enabledCookieCount)) && Number(enabledCookieCount) >= 1) {
+    return 'guest_fallback';
+  }
+  return 'guest_only';
 }
 
 /**

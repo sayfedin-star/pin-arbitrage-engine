@@ -10,12 +10,10 @@
 
 import { clampSerpTopN } from '../../src/lib/validators.mjs';
 import {
-  activeCampaignFolderFilterSql,
-  activeSerpCampaignFilterSql,
-  activeVelocityCampaignFilterSql,
-  activeScopedKeywordWhereSql,
-  effectiveSerpTopNSql
+  activeCampaignFolderFilterSql, activeSerpCampaignFilterSql, activeVelocityCampaignFilterSql,
+  activeScopedKeywordWhereSql, effectiveSerpTopNSql
 } from '../../src/lib/sql-guards.mjs';
+import { isPhase1aDueSql } from '../../src/modules/keywords/phase1a-due-sql.mjs';
 import { toPositiveIntOrNull } from './fleet-matrix.mjs';
 
 export { clampSerpTopN };
@@ -284,14 +282,13 @@ export async function resolveKeywordEffectiveSerpTopN(sql, keywordId, fallback =
   return raw !== null && raw !== undefined ? clampSerpTopN(raw, safeFallback) : safeFallback;
 }
 
-export async function fetchActiveSerpKeywords(sql, { workspaceId = null, globalFallbackSerpPins = 25, forceRefresh = false } = {}) {
-  const whereSql = activeScopedKeywordWhereSql(sql, {
-    workspaceId,
-    filterSqlFn: activeSerpCampaignFilterSql
-  });
+export async function fetchActiveSerpKeywords(sql, { workspaceId = null, globalFallbackSerpPins = 25, forceRefresh = false, todayUtcIso = null } = {}) {
+  const whereSql = activeScopedKeywordWhereSql(sql, { workspaceId, filterSqlFn: activeSerpCampaignFilterSql });
+  const resolvedUtcDate = /^\d{4}-\d{2}-\d{2}$/.test(String(todayUtcIso || '')) ? String(todayUtcIso) : new Date().toISOString().slice(0, 10);
   const wsFreshnessSql = forceRefresh
     ? sql``
-    : sql`AND (wk.last_crawled_at IS NULL OR (wk.last_crawled_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date OR COALESCE(wk.last_crawl_status, 'pending') <> 'ok')`;
+    : sql`AND ${isPhase1aDueSql(sql, { wkAlias: 'wk', utcDate: resolvedUtcDate, claimMode: 'dual' })}`;
+  const globalDueSql = isPhase1aDueSql(sql, { wkAlias: 'wk_due', utcDate: resolvedUtcDate, claimMode: 'dual' });
   const globalFreshnessSql = forceRefresh
     ? sql``
     : sql`AND EXISTS (
@@ -304,7 +301,7 @@ export async function fetchActiveSerpKeywords(sql, { workspaceId = null, globalF
             AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi_u WHERE kfi_u.keyword_id = tk.id AND kfi_u.workspace_id = wk_u.workspace_id)
         ) due_ws
         LEFT JOIN workspace_keywords wk_due ON wk_due.workspace_id = due_ws.workspace_id AND wk_due.keyword_id = tk.id
-        WHERE wk_due.last_crawled_at IS NULL OR (wk_due.last_crawled_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date OR COALESCE(wk_due.last_crawl_status, 'pending') <> 'ok'
+        WHERE ${globalDueSql}
       )`;
   const wsTopNSql = effectiveSerpTopNSql(sql, { kfiAlias: 'kfi2', kfAlias: 'kf2', wsAlias: 'ws_cur' });
   const allTopNSql = effectiveSerpTopNSql(sql, { kfiAlias: 'kfi2', kfAlias: 'kf2', wsAlias: 'ws2' });
@@ -312,72 +309,47 @@ export async function fetchActiveSerpKeywords(sql, { workspaceId = null, globalF
 
   return workspaceId !== null
     ? await sql`
-        SELECT
-          tk.id, tk.keyword, tk.category,
-          q.eff_top_n AS target_pin_count,
-          q.eff_top_n AS effective_serp_top_n,
-          wk.last_crawled_at,
-          (wk.last_crawled_at IS NULL) AS is_uncrawled
+        SELECT tk.id, tk.keyword, tk.category, q.eff_top_n AS target_pin_count, q.eff_top_n AS effective_serp_top_n,
+          wk.last_crawled_at, (wk.last_crawled_at IS NULL) AS is_uncrawled
         FROM tracked_keywords tk
         LEFT JOIN workspace_keywords wk ON wk.workspace_id = ${workspaceId} AND wk.keyword_id = tk.id
         LEFT JOIN workspace_settings ws_cur ON ws_cur.workspace_id = ${workspaceId}
         LEFT JOIN LATERAL (
           SELECT COALESCE((
             SELECT MAX(${wsTopNSql})::int
-            FROM keyword_folder_items kfi2
-            JOIN keyword_folders kf2 ON kf2.id = kfi2.folder_id
-            WHERE kfi2.workspace_id = ${workspaceId}
-              AND kfi2.keyword_id = tk.id
-              AND kfi2.is_active = TRUE
-              AND kf2.workspace_id = ${workspaceId}
-              AND ${activeSerpCampaignFilterSql(sql, 'kf2')}
+            FROM keyword_folder_items kfi2 JOIN keyword_folders kf2 ON kf2.id = kfi2.folder_id
+            WHERE kfi2.workspace_id = ${workspaceId} AND kfi2.keyword_id = tk.id AND kfi2.is_active = TRUE
+              AND kf2.workspace_id = ${workspaceId} AND ${activeSerpCampaignFilterSql(sql, 'kf2')}
           ), ws_cur.default_serp_top_n, ${globalFallbackSerpPins})::int AS eff_top_n
         ) q ON TRUE
         WHERE ${whereSql} ${wsFreshnessSql}
-        ORDER BY wk.last_crawled_at ASC NULLS FIRST, tk.id ASC;
-      `
+        ORDER BY wk.last_crawled_at ASC NULLS FIRST, tk.id ASC;`
     : await sql`
-        SELECT
-          tk.id, tk.keyword, tk.category,
-          q.eff_top_n AS target_pin_count,
-          q.eff_top_n AS effective_serp_top_n,
-          crawl_state.last_crawled_at,
-          crawl_state.is_uncrawled
+        SELECT tk.id, tk.keyword, tk.category, q.eff_top_n AS target_pin_count, q.eff_top_n AS effective_serp_top_n,
+          crawl_state.last_crawled_at, crawl_state.is_uncrawled
         FROM tracked_keywords tk
         LEFT JOIN LATERAL (
-          SELECT
-            MAX(wk_o.last_crawled_at) AS last_crawled_at,
-            (MAX(wk_o.last_crawled_at) IS NULL) AS is_uncrawled
-          FROM workspace_keywords wk_o
-          WHERE wk_o.keyword_id = tk.id
+          SELECT MAX(wk_o.last_crawled_at) AS last_crawled_at, (MAX(wk_o.last_crawled_at) IS NULL) AS is_uncrawled
+          FROM workspace_keywords wk_o WHERE wk_o.keyword_id = tk.id
         ) crawl_state ON TRUE
         LEFT JOIN LATERAL (
           SELECT COALESCE((
             SELECT MAX(top_n)::int
             FROM (
               SELECT ${allTopNSql}::int AS top_n
-              FROM keyword_folder_items kfi2
-              JOIN keyword_folders kf2 ON kf2.id = kfi2.folder_id
+              FROM keyword_folder_items kfi2 JOIN keyword_folders kf2 ON kf2.id = kfi2.folder_id
               LEFT JOIN workspace_settings ws2 ON ws2.workspace_id = kf2.workspace_id
-              WHERE kfi2.keyword_id = tk.id
-                AND kfi2.is_active = TRUE
-                AND ${activeSerpCampaignFilterSql(sql, 'kf2')}
+              WHERE kfi2.keyword_id = tk.id AND kfi2.is_active = TRUE AND ${activeSerpCampaignFilterSql(sql, 'kf2')}
               UNION ALL
               SELECT ${ungroupedTopNSql}::int AS top_n
-              FROM workspace_keywords wk_u2
-              LEFT JOIN workspace_settings ws_u2 ON ws_u2.workspace_id = wk_u2.workspace_id
-              WHERE wk_u2.keyword_id = tk.id
-                AND wk_u2.is_active = TRUE
-                AND NOT EXISTS (
-                  SELECT 1 FROM keyword_folder_items kfi_u2
-                  WHERE kfi_u2.keyword_id = tk.id AND kfi_u2.workspace_id = wk_u2.workspace_id
-                )
+              FROM workspace_keywords wk_u2 LEFT JOIN workspace_settings ws_u2 ON ws_u2.workspace_id = wk_u2.workspace_id
+              WHERE wk_u2.keyword_id = tk.id AND wk_u2.is_active = TRUE
+                AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi_u2 WHERE kfi_u2.keyword_id = tk.id AND kfi_u2.workspace_id = wk_u2.workspace_id)
             ) kw_quotas
           ), ${globalFallbackSerpPins})::int AS eff_top_n
         ) q ON TRUE
         WHERE ${whereSql} ${globalFreshnessSql}
-        ORDER BY crawl_state.last_crawled_at ASC NULLS FIRST, tk.id ASC;
-      `;
+        ORDER BY crawl_state.last_crawled_at ASC NULLS FIRST, tk.id ASC;`;
 }
 
 export async function fetchActiveVelocityKeywords(sql, { workspaceId = null } = {}) {

@@ -7,11 +7,12 @@
 
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { sleepAbortable } from '../../src/utils.mjs';
+import { PHASE1A_PARETO_POLICY } from '../../src/lib/cookie-runtime-policy.mjs';
 import { activeSerpCampaignFilterSql, shardModSql } from '../../src/lib/sql-guards.mjs';
 import { redactFolder } from '../../src/lib/ci-redaction.mjs';
 import { clampInt, isWildcardTarget, splitCsv, toPositiveIntOrNull } from './fleet-matrix.mjs';
 import { appendStepSummary } from './fleet-runner.mjs';
-import { recordDailyPulsePhase1ASoftWallClockHit } from './keyword-fleet-manifest.mjs';
+import { recordDailyPulsePhase1ASoftWallClockHit, recordDailyPulsePhase1AAuthDeferrals } from './keyword-fleet-manifest.mjs';
 import { runPhase1ASerpBatch, runStage1ExpansionSafe } from './keyword-velocity-pools.mjs';
 import { shouldFailVelocitySliceExit } from './keyword-velocity-phase1b.mjs';
 import { runPhase1BDynamicQueueWorker } from './phase1b-work-batches.mjs';
@@ -20,6 +21,7 @@ import { resolvePhase1BEmptyAnnotationRetryConfig } from './keyword-velocity-hyd
 export { runSingleKeywordPartitionMode } from './keyword-velocity-mode-b.mjs';
 
 const PHASE1A_SOFT_WALL_CLOCK_MS = 50 * 60 * 1000;
+const isTestEnv = () => process.env.NODE_ENV === 'test' || Boolean(process.env.NODE_TEST_CONTEXT);
 
 async function queryModeCCompactFolderSerpSlice(sql, { folderId, workspaceId = null, terms = [], workerIndex = 0, workerTotal = 1 } = {}) {
   const fid = toPositiveIntOrNull(folderId);
@@ -98,6 +100,7 @@ export async function runFolderPinPartitionMode({ sql, signal = null, cfg, runPh
   let phase1aTotalFailureC = false;
   let phase1aSoftWallClockHit = false;
   let phase1aSuccessCount = 0;
+  let phase1aAuthDeferredCount = 0;
   const rawPhase1aWall = cfg.phase1aSoftWallClockMs ?? process.env.PHASE1A_SOFT_WALL_CLOCK_MS ?? (fleetPhase === 'phase1a' ? process.env.SOFT_WALL_CLOCK_MS : undefined);
   const phase1aSoftWallMs = rawPhase1aWall !== undefined && rawPhase1aWall !== null && String(rawPhase1aWall).trim() !== ''
     ? clampInt(rawPhase1aWall, PHASE1A_SOFT_WALL_CLOCK_MS, 0, 120 * 60 * 1000) : PHASE1A_SOFT_WALL_CLOCK_MS;
@@ -117,11 +120,12 @@ export async function runFolderPinPartitionMode({ sql, signal = null, cfg, runPh
     }
     try {
       const batchRes = await runPhase1ASerpBatchFn(sql, mySerpKeywordIds, {
-        concurrency: Math.min(2, Math.max(1, mySerpKeywordIds.length)),
+        concurrency: PHASE1A_PARETO_POLICY.concurrency,
         cookie, explicitMaxSerpPins, explicitFolderId: fid, explicitWorkspaceId: effectiveFolderWid,
         redactCtx: folderRedactCtx, signal: phase1aCtrl.signal, logStartPerKeyword: true, workerIndex, workerTotal
       });
       phase1aSuccessCount = Number(batchRes?.serpSuccessCount || 0);
+      phase1aAuthDeferredCount += Number(batchRes?.authDeferredCount || 0);
       if (batchRes.allFailed && !phase1aSoftWallClockHit) {
         phase1aTotalFailureC = true;
         console.warn(`[Phase 1A Warning] All ${batchRes.serpErrorCount} assigned keyword SERP harvests failed on runner ${workerIndex + 1}/${workerTotal}.`);
@@ -132,6 +136,10 @@ export async function runFolderPinPartitionMode({ sql, signal = null, cfg, runPh
       if (phase1aSoftWallClockHit && manifestKey && typeof sql === 'function') {
         await recordDailyPulsePhase1ASoftWallClockHit(sql, { manifestKey, workerIndex, completedCount: phase1aSuccessCount, assignedCount: mySerpKeywordIds.length })
           .catch((err) => { if (isFatalPgSqlError(err)) throw err; console.warn(`[Phase 1A] Soft wall-clock stamp warning: ${err?.message || err}`); });
+      }
+      if (phase1aAuthDeferredCount > 0 && manifestKey && typeof sql === 'function') {
+        await recordDailyPulsePhase1AAuthDeferrals(sql, { manifestKey, workerIndex, deferredCount: phase1aAuthDeferredCount })
+          .catch((err) => { if (isFatalPgSqlError(err)) throw err; console.warn(`[Phase 1A] Auth deferral stamp warning: ${err?.message || err}`); });
       }
     }
   } else if (runPhase1A && !effectiveSerpHarvest) {
@@ -162,8 +170,8 @@ export async function runFolderPinPartitionMode({ sql, signal = null, cfg, runPh
     return;
   }
 
-  if (workerTotal > 1 && workerIndex > 0) {
-    await sleepAbortable(Math.min(1200, workerIndex * 60), signal).catch((err) => {
+  if (workerTotal > 1 && workerIndex > 0 && !isTestEnv()) {
+    await sleepAbortable(Math.min(15_000, workerIndex * 850), signal).catch((err) => {
       if (!signal?.aborted) throw err;
     });
   }

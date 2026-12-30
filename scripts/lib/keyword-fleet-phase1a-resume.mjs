@@ -183,7 +183,10 @@ export async function evaluatePhase1AResumeCore(sql, {
     effectiveHit = await sql`
       SELECT payload FROM trends_cache
       WHERE cache_kind = ${DAILY_PULSE_MANIFEST_CACHE_KIND} AND country = 'GL' AND filter_key = ${resolvedManifestKey} AND expires_at > NOW() LIMIT 1;`
-      .then((rows) => Boolean(parseJsonObject(rows?.[0]?.payload, { fallback: null })?.phase1a_soft_wall_clock_hit === true))
+      .then((rows) => {
+        const payload = parseJsonObject(rows?.[0]?.payload, { fallback: null });
+        return Boolean(payload?.phase1a_soft_wall_clock_hit === true || Number(payload?.phase1a_auth_deferred_count) > 0);
+      })
       .catch((err) => { if (isFatalPgSqlError(err)) throw err; return false; });
   }
   if (stage1aResult === 'success' && !effectiveHit) {

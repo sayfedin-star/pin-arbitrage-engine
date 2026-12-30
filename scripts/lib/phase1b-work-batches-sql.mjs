@@ -11,20 +11,14 @@
 
 import crypto from 'node:crypto';
 import { jsonbParam, runInTx } from '../../src/db/client.mjs';
-import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { sleepAbortable } from '../../src/utils.mjs';
 import { clampInt, toPositiveIntOrNull } from './fleet-matrix.mjs';
 import { discoverOrderedDueVelocityPins } from './phase1b-due-pins-sql.mjs';
 
-const PHASE1B_MAX_BATCH_PINS = 250;
-const PHASE1B_DB_MAX_BATCH_PINS = 500;
-const SEED_LEASE_SECONDS = 90;
-const DEFAULT_MAX_SEED_WAIT_MS = 120_000;
+const PHASE1B_MAX_BATCH_PINS = 250, PHASE1B_DB_MAX_BATCH_PINS = 500;
+const SEED_LEASE_SECONDS = 90, DEFAULT_MAX_SEED_WAIT_MS = 120_000;
 const DAILY_PULSE_MANIFEST_CACHE_KIND = 'daily_pulse_manifest';
-
-export const PHASE1B_BATCH_LEASE_SECONDS = 300;
-export const MAX_PHASE1B_BATCH_ATTEMPTS = 3;
-export const MAX_PHASE1B_BATCH_REQUEUES = 10;
+export const PHASE1B_BATCH_LEASE_SECONDS = 300, MAX_PHASE1B_BATCH_ATTEMPTS = 3, MAX_PHASE1B_BATCH_REQUEUES = 10;
 export const VALID_PHASE1B_MODES = new Set(['keyword_sweep', 'folder_pin_partition', 'pin_partition']);
 
 export function resolveAdaptivePhase1BBatchSize(totalPins, workerTotal = 1) {
@@ -40,10 +34,9 @@ function buildWorkBatchRows(duePins, workerTotal) {
   if (duePins.length === 0 || batchSize <= 0) return [];
   const rows = [];
   for (let i = 0; i < duePins.length; i += batchSize) {
-    const slice = duePins.slice(i, i + batchSize);
     let minTier = 3;
     const pinIds = [];
-    for (const item of slice) {
+    for (const item of duePins.slice(i, i + batchSize)) {
       const pid = String(item?.pin_id ?? '').trim();
       if (!pid) continue;
       pinIds.push(pid);
@@ -84,19 +77,6 @@ async function tryAcquirePhase1BSeedLease(db, { cleanKey, cleanMode, cleanWid, c
     WHERE public.phase1b_work_batches.status = 'seeding' AND public.phase1b_work_batches.lease_until < NOW()
     RETURNING batch_id, lease_token;`;
   return Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
-}
-
-async function pruneExpiredGlobalPhase1BWorkBatches(db) {
-  const rows = await db`
-    WITH doomed AS (
-      SELECT wb.batch_id FROM public.phase1b_work_batches wb
-      WHERE wb.workspace_id IS NULL AND wb.created_at < NOW() - INTERVAL '24 hours'
-      ORDER BY wb.created_at ASC LIMIT 500 FOR UPDATE OF wb SKIP LOCKED
-    )
-    DELETE FROM public.phase1b_work_batches target USING doomed d
-    WHERE target.batch_id = d.batch_id AND target.workspace_id IS NULL AND target.created_at < NOW() - INTERVAL '24 hours'
-    RETURNING target.batch_id;`;
-  return Array.isArray(rows) ? rows.length : 0;
 }
 
 export async function ensurePhase1BWorkBatchesSeeded(sql, {
@@ -149,6 +129,25 @@ export async function ensurePhase1BWorkBatchesSeeded(sql, {
               SELECT batch_id FROM public.phase1b_work_batches
               WHERE run_key = ${cleanKey} AND batch_no = -1 AND status = 'seeding' AND lease_token = ${seedToken} FOR UPDATE;`;
             if (!Array.isArray(locked) || locked.length === 0) return { lostLease: true };
+            if (cleanWid !== null) {
+              await tx`
+                DELETE FROM public.phase1b_work_batches wb
+                WHERE wb.workspace_id IS NOT NULL AND wb.workspace_id = ${cleanWid}
+                  AND wb.mode = ${cleanMode} AND wb.folder_id IS NOT DISTINCT FROM ${cleanFid} AND wb.run_key <> ${cleanKey}
+                  AND EXISTS (SELECT 1 FROM public.phase1b_work_batches wb_inc WHERE wb_inc.run_key = wb.run_key
+                    AND ((wb_inc.batch_no >= 0 AND wb_inc.status <> 'completed') OR (wb_inc.batch_no = -1 AND wb_inc.status = 'seeding')))
+                  AND NOT EXISTS (SELECT 1 FROM public.phase1b_work_batches wb_act WHERE wb_act.run_key = wb.run_key
+                    AND wb_act.status IN ('claimed', 'seeding') AND wb_act.lease_until IS NOT NULL AND wb_act.lease_until >= NOW());`;
+            } else {
+              await tx`
+                DELETE FROM public.phase1b_work_batches wb
+                WHERE wb.workspace_id IS NULL
+                  AND wb.mode = ${cleanMode} AND wb.folder_id IS NOT DISTINCT FROM ${cleanFid} AND wb.run_key <> ${cleanKey}
+                  AND EXISTS (SELECT 1 FROM public.phase1b_work_batches wb_inc WHERE wb_inc.run_key = wb.run_key
+                    AND ((wb_inc.batch_no >= 0 AND wb_inc.status <> 'completed') OR (wb_inc.batch_no = -1 AND wb_inc.status = 'seeding')))
+                  AND NOT EXISTS (SELECT 1 FROM public.phase1b_work_batches wb_act WHERE wb_act.run_key = wb.run_key
+                    AND wb_act.status IN ('claimed', 'seeding') AND wb_act.lease_until IS NOT NULL AND wb_act.lease_until >= NOW());`;
+            }
             if (batchRows.length > 0) {
               await tx`
                 INSERT INTO public.phase1b_work_batches (run_key, mode, workspace_id, folder_id, batch_no, priority_tier, pin_ids)
@@ -173,12 +172,6 @@ export async function ensurePhase1BWorkBatchesSeeded(sql, {
           });
 
           if (commitRes?.lostLease) { missingSentinelStreak = 0; continue; }
-          if (commitRes.seeded && cleanWid === null) {
-            try { await pruneExpiredGlobalPhase1BWorkBatches(sql); } catch (pruneErr) {
-              if (isFatalPgSqlError(pruneErr)) throw pruneErr;
-              console.warn(`[Phase1B] Opportunistic global batch prune warning: ${pruneErr?.message || String(pruneErr)}`);
-            }
-          }
           return commitRes;
         } catch (seedErr) {
           try {
@@ -309,11 +302,8 @@ export async function completePhase1BWorkBatch(sql, { batchId, leaseToken } = {}
 export async function requeuePhase1BWorkBatch(sql, {
   batchId, leaseToken, remainingPinIds = [], lastError = null, backoffMs = 0, penalizeAttempt = false
 } = {}) {
-  const bid = toPositiveIntOrNull(batchId);
-  const cleanToken = String(leaseToken || '').trim().slice(0, 96);
-  const cleanPinIds = Array.from(new Set(
-    (Array.isArray(remainingPinIds) ? remainingPinIds : []).map((id) => String(id ?? '').trim()).filter(Boolean)
-  )).slice(0, PHASE1B_DB_MAX_BATCH_PINS);
+  const bid = toPositiveIntOrNull(batchId), cleanToken = String(leaseToken || '').trim().slice(0, 96);
+  const cleanPinIds = Array.from(new Set((Array.isArray(remainingPinIds) ? remainingPinIds : []).map((id) => String(id ?? '').trim()).filter(Boolean))).slice(0, PHASE1B_DB_MAX_BATCH_PINS);
   if (bid === null || !cleanToken || cleanPinIds.length === 0 || typeof sql !== 'function') return false;
   const errTag = lastError ? String(lastError).trim().slice(0, 240) : null;
   const safeBackoffMs = clampInt(backoffMs, 0, 0, 120_000);
@@ -334,13 +324,10 @@ export async function requeuePhase1BWorkBatch(sql, {
 export async function failPhase1BWorkBatch(sql, {
   batchId, leaseToken, remainingPinIds = null, lastError = 'max_requeues_exceeded'
 } = {}) {
-  const bid = toPositiveIntOrNull(batchId);
-  const cleanToken = String(leaseToken || '').trim().slice(0, 96);
+  const bid = toPositiveIntOrNull(batchId), cleanToken = String(leaseToken || '').trim().slice(0, 96);
   if (bid === null || !cleanToken || typeof sql !== 'function') return false;
   const errTag = (String(lastError || '').trim() || 'max_requeues_exceeded').slice(0, 240);
-  const cleanPinIds = Array.isArray(remainingPinIds)
-    ? Array.from(new Set(remainingPinIds.map((id) => String(id ?? '').trim()).filter(Boolean))).slice(0, PHASE1B_DB_MAX_BATCH_PINS)
-    : [];
+  const cleanPinIds = Array.isArray(remainingPinIds) ? Array.from(new Set(remainingPinIds.map((id) => String(id ?? '').trim()).filter(Boolean))).slice(0, PHASE1B_DB_MAX_BATCH_PINS) : [];
   const rows = cleanPinIds.length > 0
     ? await sql`
         UPDATE public.phase1b_work_batches SET pin_ids = ${cleanPinIds}::text[], status = 'failed', claimed_by = NULL,

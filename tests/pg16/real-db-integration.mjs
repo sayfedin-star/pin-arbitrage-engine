@@ -88,6 +88,7 @@ import { runMig018Pr14StorageStrikesAndAutolinkPg16Tests } from './helpers/mig01
 import { runConsolidateModesPg16Tests } from './helpers/consolidate-modes-pg16-tests.mjs';
 import { runL11StrikesAndAutolinkPg16Tests } from './helpers/l11-strikes-autolink-pg16-tests.mjs';
 import { runPr16bStage8DigestAndGuardPg16Tests } from './helpers/pr16b-stage8-digest-and-guard-pg16-tests.mjs';
+import { runPr16aParetoSplitLegAndPhase1bPg16Tests } from './helpers/pr16a-pareto-split-leg-and-phase1b-pg16-tests.mjs';
 
 const DATABASE_URL = String(process.env.DATABASE_URL || '').trim();
 const REQUIRE_PG16 = process.env.PAE_REQUIRE_PG16 === '1';
@@ -385,5 +386,9 @@ describe('PG16 Real-Database Integration (001..014 Canonical Schema & Behavioral
 
   it('proves PR-16B Phase-1A due-SQL SSOT parity (K=0/K=1, paused/ungrouped), Phase-1B work-batch orphans & cross-train manifest fencing, and Contract C2 manual daily run_guard takeover on real PG16', async () => {
     await runPr16bStage8DigestAndGuardPg16Tests(sql);
+  });
+
+  it('proves PR-16A single-cookie Pareto pool separation, Split-Leg guest_fallback -> auth_only recovery preservation, Stage 8 0-degraded parity, atomic Phase-1B prior-run cleanup & SARGable EXPLAIN locks on real PG16', async () => {
+    await runPr16aParetoSplitLegAndPhase1bPg16Tests(sql);
   });
 });

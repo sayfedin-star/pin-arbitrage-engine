@@ -9,9 +9,11 @@ import crypto from 'node:crypto';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { isAbortError } from '../../src/lib/validators.mjs';
 import {
+  PHASE1A_PARETO_POLICY,
   normalizeManualShardsPerCookie,
-  resolveEffectiveZoneAShardCap
+  resolvePhase1AZoneAShardCap
 } from '../../src/lib/cookie-runtime-policy.mjs';
+import { isPhase1aDueSql, resolveWorkspacePhase1AClaimMode } from '../../src/modules/keywords/phase1a-due-sql.mjs';
 import { activeSerpCampaignFilterSql } from '../../src/lib/sql-guards.mjs';
 import { Semaphore, sleepAbortable } from '../../src/utils.mjs';
 import { crawlKeywordSERP } from '../../src/modules/keywords/serp-crawler.mjs';
@@ -44,13 +46,14 @@ export async function loadPhase1AWorkStealingWorkspaces(targetSql, {
   const safeTotal = Math.max(1, Math.trunc(Number(totalWorkers) || 1));
   const cleanStale = typeof staleBeforeIso === 'string' && staleBeforeIso.trim() ? staleBeforeIso.trim() : null;
   const staleFilterSql = cleanStale
-    ? targetSql`AND (wk.last_crawled_at IS NULL OR wk.last_crawled_at < ${cleanStale}::timestamptz OR COALESCE(wk.last_crawl_status, 'pending') <> 'ok')`
+    ? targetSql`AND ${isPhase1aDueSql(targetSql, { wkAlias: 'wk', staleBeforeIso: cleanStale, claimMode: 'dual' })}`
     : targetSql``;
   const rows = await targetSql`
     SELECT
       wk.workspace_id::int AS workspace_id,
       COUNT(DISTINCT wk.keyword_id)::int AS queue_depth,
       ws.auth_max_concurrent_shards_per_cookie::int AS auth_max_concurrent_shards_per_cookie,
+      COUNT(DISTINCT wcp.id) FILTER (WHERE wcp.is_enabled = TRUE)::int AS enabled_count,
       COUNT(DISTINCT wcp.id) FILTER (
         WHERE wcp.is_enabled = TRUE
           AND COALESCE(NULLIF(LOWER(wcp.cookie_health), ''), 'untested') NOT IN ('expired', 'decrypt_failed')
@@ -91,22 +94,27 @@ export async function loadPhase1AWorkStealingWorkspaces(targetSql, {
       const wid = toPositiveIntOrNull(r?.workspace_id);
       if (wid === null) return null;
       const healthyCookieCount = Math.max(0, Math.floor(Number(r?.healthy_count || 0)));
+      const enabledCookieCount = r?.enabled_count !== undefined && r?.enabled_count !== null
+        ? Math.max(0, Math.floor(Number(r.enabled_count) || 0))
+        : healthyCookieCount;
       const queueDepth = Math.max(0, Math.floor(Number(r?.queue_depth || 0)));
       const rawRps = Number(r?.min_target_rps);
       const minTargetRps = Number.isFinite(rawRps) && rawRps > 0 ? rawRps : 2.0;
       const manualShardsPerCookie = normalizeManualShardsPerCookie(r?.auth_max_concurrent_shards_per_cookie, null);
       const guestOnly = false;
-      const activeWorkersOnWorkspace = resolveEffectiveZoneAShardCap({
+      const claimMode = resolveWorkspacePhase1AClaimMode({ enabledCookieCount, healthyCookieCount });
+      const activeWorkersOnWorkspace = resolvePhase1AZoneAShardCap({
         plannedShards: safeTotal,
         guestOnly,
+        enabledCookieCount,
         healthyCookieCount,
-        manualShardsPerCookie,
-        queueDepth,
-        minTargetRps
+        manualShardsPerCookie
       });
       return {
         workspaceId: wid,
+        enabledCookieCount,
         healthyCookieCount,
+        claimMode,
         manualShardsPerCookie,
         queueDepth,
         minTargetRps,
@@ -122,10 +130,11 @@ export async function loadPhase1AWorkStealingWorkspaces(targetSql, {
  * and guaranteed `workspace_keywords` lease release across Modes A, B, and C.
  */
 export async function runPhase1ASerpBatch(sql, keywordIds, {
-  concurrency = 2, cookie = null, explicitMaxSerpPins = null,
+  concurrency = PHASE1A_PARETO_POLICY.concurrency, cookie = null, explicitMaxSerpPins = null,
   explicitFolderId = null, explicitWorkspaceId = null, intakeBatchId = null,
   redactCtx = {}, signal = null, logStartPerKeyword = false,
   workerIndex = null, workerTotal = null, activeWorkersOnWorkspace = null,
+  enabledCookieCount = null, claimMode = null, hasEnabledPoolCookie = undefined, skipTier3Pidgets = undefined,
   leaseToken = null, preClaimedLeaseToken = null, managedBatchLease = false,
   shardContextCache: injectedShardContextCache = null,
   crawlFn: injectedCrawlFn = null,
@@ -142,6 +151,7 @@ export async function runPhase1ASerpBatch(sql, keywordIds, {
     ...(resolvedWorkerIndex !== null ? { shardIndex: resolvedWorkerIndex } : {}),
     workerTotal: effectiveActiveWorkers,
     activeWorkersOnWorkspace: effectiveActiveWorkers,
+    ...(enabledCookieCount !== null && enabledCookieCount !== undefined ? { enabledCookieCount } : {}),
     authLane: resolvedAuthLane
   });
   const [capsuleModeByKwId, preloadedShardData] = await Promise.all([
@@ -149,7 +159,7 @@ export async function runPhase1ASerpBatch(sql, keywordIds, {
     preloadPhase1AShardData(sql, keywordIds, { explicitFolderId, explicitWorkspaceId, explicitMaxSerpPins })
   ]);
   const sem = new Semaphore(Math.max(1, concurrency));
-  let fatalSerpDbErr = null, serpSuccessCount = 0, serpErrorCount = 0;
+  let fatalSerpDbErr = null, serpSuccessCount = 0, serpErrorCount = 0, authDeferredCount = 0;
   try {
     if (!skipPhaseStagger && !signal?.aborted && (!isTestEnv() || allowPhaseStaggerInTest) && keywordIds.length > 0 && typeof shardContextCache?.getOrLoad === 'function' && !staggeredShardCaches.has(shardContextCache)) {
       let staggerWid = toPositiveIntOrNull(explicitWorkspaceId);
@@ -183,13 +193,31 @@ export async function runPhase1ASerpBatch(sql, keywordIds, {
             skipLeaseRelease: Boolean(managedBatchLease),
             ...(crawlFn ? { crawlFn } : {}),
             explicitFolderId, explicitWorkspaceId, shardContextCache, preloadedShardData, resolveWorkspaceCookie: true,
+            ...(claimMode ? { claimMode } : {}),
+            ...(typeof hasEnabledPoolCookie === 'boolean' ? { hasEnabledPoolCookie } : {}),
+            ...(skipTier3Pidgets !== undefined ? { skipTier3Pidgets } : {}),
             ...(signal ? { signal } : {})
           });
           leaseConfirmedClear = Array.isArray(workspaceResults)
             && workspaceResults.every((wr) => wr?.crawlRes?.lease_released === true || wr?.crawlRes?.in_progress === true);
+          const wsResList = Array.isArray(workspaceResults) && workspaceResults.length > 0 ? workspaceResults : (res ? [{ crawlRes: res }] : []);
+          const isDeferredCooldown = wsResList.length > 0 && wsResList.every(
+            (wr) => wr?.crawlRes?.deferred === true && (!wr?.crawlRes?.auth_lease_reason || wr.crawlRes.auth_lease_reason === 'cooldown_active')
+          );
+          const kwAuthDeferred = Boolean(
+            isDeferredCooldown
+            || (hasEnabledPoolCookie === true && claimMode === 'guest_fallback')
+            || wsResList.some((wr) => wr?.crawlRes?.deferred === true || wr?.crawlRes?.auth_lease_reason === 'cooldown_active'
+              || (hasEnabledPoolCookie === true && wr?.crawlRes?.incomplete === true && wr?.crawlRes?.mode === 'guest_only'))
+          );
+          if (kwAuthDeferred) authDeferredCount++;
+          if (isDeferredCooldown) {
+            console.log(`  [~] [Phase 1A] Keyword ID ${kid} Auth cooldown deferred (reason=${res?.reason || 'auth_cooldown_deferred'})`);
+            return;
+          }
           const authCount = Number(res?.crawled_pins || 0);
           const guestCount = Number(res?.guest_pins_count || 0) + Number(res?.unresolved_guest_count || 0);
-          if (res && res.success === false && !res.in_progress) {
+          if (res && res.success === false && !res.in_progress && !res.deferred) {
             serpErrorCount++;
             console.error(`  [!] [Phase 1A] Keyword ID ${kid} SERP FAILED/SOFT_BLOCKED (reason=${res.reason || 'zero_organic_results'}, e1_tokens=${res.e1_token_count || 0}, promoted=${res.promoted_count || 0})`);
             return;
@@ -233,7 +261,11 @@ export async function runPhase1ASerpBatch(sql, keywordIds, {
     wrapped.cause = fatalSerpDbErr;
     throw wrapped;
   }
-  return { serpSuccessCount, serpErrorCount, allFailed: serpErrorCount > 0 && serpSuccessCount === 0 };
+  return {
+    serpSuccessCount, serpErrorCount,
+    ...(authDeferredCount > 0 ? { authDeferredCount } : {}),
+    allFailed: serpErrorCount > 0 && serpSuccessCount === 0 && authDeferredCount === 0
+  };
 }
 
 /**

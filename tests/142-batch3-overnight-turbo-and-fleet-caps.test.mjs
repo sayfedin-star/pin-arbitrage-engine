@@ -75,15 +75,15 @@ describe('142.1 [Lock #4] Cookie-Aware Shard Cap on Daily Pulse & Related Pins +
     });
 
     const envPulse = { TARGET_KEYWORD: 'all', WORKSPACE_ID: '1', TRIGGER_SOURCE: 'overnight', DYNAMIC_SHARD_SIZING: 'true' };
-    // Overnight Daily Pulse: K=2, M=4 -> Phase 1A capped to 8, Zone-B Phase 1B stays full 20
+    // Overnight Daily Pulse: K=2, M=4 -> Phase 1A capped to 8, Zone-B Phase 1B capped to Envoy ceiling 12
     const resCapped = await runKeywordFleetDispatch({ sql: makePulseSql({ healthyCookies: 2, maxPerCookie: 4, guestOnly: false }), env: envPulse });
-    assert.deepEqual([resCapped.phase1aMatrixTasks.length, resCapped.matrixTasks.length], [8, 20]);
+    assert.deepEqual([resCapped.phase1aMatrixTasks.length, resCapped.matrixTasks.length], [8, 12]);
 
-    // Daily Pulse SERP ignores Discovery-only guest_only_discovery (caps to K*M=2), K=0 stays 20, legacy M=0 normalizes to Auto Adaptive (K=1, queue=500>200 @2.0 RPS -> 4)
+    // Daily Pulse SERP ignores Discovery-only guest_only_discovery (caps to K*M=2), K=0 stays 20, legacy M=0 normalizes to Pareto default (K=1 -> 2)
     const resDiscGuest = await runKeywordFleetDispatch({ sql: makePulseSql({ healthyCookies: 1, maxPerCookie: 2, guestOnly: true }), env: envPulse });
     const resZeroK = await runKeywordFleetDispatch({ sql: makePulseSql({ healthyCookies: 0, maxPerCookie: 4, guestOnly: false }), env: envPulse });
     const resLegacyZeroM = await runKeywordFleetDispatch({ sql: makePulseSql({ healthyCookies: 1, maxPerCookie: 0, guestOnly: false }), env: envPulse });
-    assert.deepEqual([resDiscGuest.phase1aMatrixTasks.length, resZeroK.phase1aMatrixTasks.length, resLegacyZeroM.phase1aMatrixTasks.length], [2, 20, 4]);
+    assert.deepEqual([resDiscGuest.phase1aMatrixTasks.length, resZeroK.phase1aMatrixTasks.length, resLegacyZeroM.phase1aMatrixTasks.length], [2, 20, 2]);
     assert.deepEqual([
       applyCookieAwareShardCap({ plannedShards: 20, healthyPoolCount: 1, authMaxConcurrentShardsPerCookie: 2, guestOnly: true }),
       applyCookieAwareShardCap({ plannedShards: 20, healthyPoolCount: 1, authMaxConcurrentShardsPerCookie: 0 }),

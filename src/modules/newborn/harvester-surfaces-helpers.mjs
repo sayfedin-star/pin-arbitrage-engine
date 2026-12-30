@@ -1,28 +1,15 @@
 /**
- * src/modules/newborn/harvester-surfaces-helpers.mjs
- *
- * Internal Zone-A multi-cookie burst runner (non-permanent cooldown handling + pool failover),
- * Stage-0 pivot Ideas execution, and deadlock-free cross-shard board claim + discovery path
- * helpers extracted from `harvester-surfaces.mjs` (`<= 380 NL`).
+ * src/modules/newborn/harvester-surfaces-helpers.mjs — Zone-A multi-cookie burst runner,
+ * Stage-0 pivot Ideas execution, and deadlock-free cross-shard board claim helpers (`<= 376 NL`).
  */
 
 import { Semaphore } from '../../utils.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { runWorkspaceAuthSession } from '../workspaces/auth-session-guard.mjs';
-import {
-  harvestFreshBoardsSurface,
-  harvestBoardFeedSurface,
-  harvestBoardMoreIdeasSurface
-} from './surface-search-boards.mjs';
-import {
-  claimBoardsBatch,
-  resolveCanonicalBoardWorkKey
-} from './work-items-repo.mjs';
+import { harvestFreshBoardsSurface, harvestBoardFeedSurface, harvestBoardMoreIdeasSurface } from './surface-search-boards.mjs';
+import { claimBoardsBatch, resolveCanonicalBoardWorkKey } from './work-items-repo.mjs';
 import { runIsolatedWorkItem } from './work-item-isolation.mjs';
-import {
-  createGuestFallbackRouterView,
-  syncRouterAuthDegradation
-} from './harvester-guest-fallback.mjs';
+import { createGuestFallbackRouterView, syncRouterAuthDegradation } from './harvester-guest-fallback.mjs';
 
 export function createZoneABurstRunner({ sql, router, wid, cookieSource = '', signal = null, surfaceDiagnostics = {}, isRateLimitError }) {
   let zoneAPermanentlyDisabledReason = null;
@@ -38,10 +25,11 @@ export function createZoneABurstRunner({ sql, router, wid, cookieSource = '', si
     if (surfaceDiagnostics && typeof surfaceDiagnostics === 'object') surfaceDiagnostics.auth_degraded = true;
   };
 
+  const parsePosSec = (v) => ((typeof v === 'number' || (typeof v === 'string' && v.trim() !== '')) && Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : undefined);
   const getSingleCookieCooldownMs = () => Math.max(zoneACooldownUntilMs, Number(router?._authState?.cooldownUntilMs || 0));
   const recordCooldownMs = (cd) => {
     if (!cd?.triggered) return;
-    const untilMs = cd.cooldownUntil ? Date.parse(cd.cooldownUntil) : (Date.now() + (cd.retryAfterSec || 90) * 1000);
+    const untilMs = cd.cooldownUntil ? Date.parse(cd.cooldownUntil) : (Date.now() + (parsePosSec(cd.retryAfterSec) ?? 15) * 1000);
     if (Number.isFinite(untilMs)) zoneACooldownUntilMs = Math.max(zoneACooldownUntilMs, untilMs);
   };
   const isZoneADisabled = () => {
@@ -108,7 +96,7 @@ export function createZoneABurstRunner({ sql, router, wid, cookieSource = '', si
           } else if (res?.usedAuthCookie === true) {
             const status = Number(res?.status || 0);
             if (status === 429) {
-              const cd = await sessionCtx.reportCooldown({ status: 429, retryAfterSec: Number(res?.retryAfter) || 90, retryAfter: res?.retryAfter, reason: 'newborn_zone_a_429' })
+              const cd = await sessionCtx.reportCooldown({ status: 429, retryAfterSec: parsePosSec(res?.retryAfter), retryAfter: res?.retryAfter, reason: 'newborn_zone_a_429' })
                 .catch((cdErr) => { if (isFatalPgSqlError(cdErr)) throw cdErr; });
               recordCooldownMs(cd);
             } else if (res?.ok && status >= 200 && status < 300) {
@@ -124,7 +112,7 @@ export function createZoneABurstRunner({ sql, router, wid, cookieSource = '', si
       } catch (err) {
         if ((isRateLimitError(err) || Number(err?.httpStatus ?? err?.status ?? 0) === 429) && !err?._authCooldownRecorded) {
           if (err && typeof err === 'object') err._authCooldownRecorded = true;
-          const cd = await sessionCtx.reportCooldown({ status: 429, retryAfterSec: Number(err?.retryAfterSec || 90), retryAfter: err?.retryAfter, reason: 'newborn_zone_a_429' })
+          const cd = await sessionCtx.reportCooldown({ status: 429, retryAfterSec: parsePosSec(err?.retryAfterSec ?? err?.retryAfter), retryAfter: err?.retryAfter, reason: 'newborn_zone_a_429' })
             .catch((cdErr) => { if (isFatalPgSqlError(cdErr)) throw cdErr; });
           recordCooldownMs(cd);
         }

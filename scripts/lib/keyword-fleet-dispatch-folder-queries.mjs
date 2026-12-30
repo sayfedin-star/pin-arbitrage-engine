@@ -9,9 +9,11 @@
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { clampSerpTopN } from '../../src/lib/validators.mjs';
 import {
+  PHASE1B_ENVOY_MAX_SHARDS,
   normalizeManualShardsPerCookie,
-  resolveEffectiveZoneAShardCap
+  resolvePhase1AZoneAShardCap
 } from '../../src/lib/cookie-runtime-policy.mjs';
+import { isPhase1aDueSql } from '../../src/modules/keywords/phase1a-due-sql.mjs';
 import { getWorkspaceCookiePoolSummary } from '../../src/modules/workspaces/cookie-pool.mjs';
 import {
   activeSerpCampaignFilterSql,
@@ -44,21 +46,13 @@ export async function resolvePhase1ACookieAwareCap(sql, { plannedShards = 0, wor
   try {
     if (wid !== null) {
       const summary = await getWorkspaceCookiePoolSummary(sql, wid, { queueDepth: cleanKwIds.length });
-      const summaryMinRps = Number(summary?.min_target_rps);
-      const healthyCookies = Array.isArray(summary?.cookies)
-        ? summary.cookies.filter((c) => c?.is_enabled !== false && c?.cookie_health !== 'expired' && c?.cookie_health !== 'decrypt_failed' && !c?.is_cooling_down)
-        : [];
-      const minRpsVals = healthyCookies.map((c) => Number(c?.aimd_target_rps)).filter((n) => Number.isFinite(n) && n > 0);
-      const minTargetRps = Number.isFinite(summaryMinRps) && summaryMinRps > 0
-        ? summaryMinRps
-        : (minRpsVals.length > 0 ? Math.min(...minRpsVals) : 2.0);
-      return resolveEffectiveZoneAShardCap({
+      const enabledCookieCount = Number(summary?.enabled_count ?? (Array.isArray(summary?.cookies) ? summary.cookies.filter((c) => c?.is_enabled !== false).length : 0) ?? 0);
+      return resolvePhase1AZoneAShardCap({
         plannedShards: base,
         guestOnly: false,
+        enabledCookieCount,
         healthyCookieCount: Number(summary?.healthy_count || 0),
         manualShardsPerCookie: normalizeManualShardsPerCookie(summary?.auth_max_concurrent_shards_per_cookie, null),
-        queueDepth: cleanKwIds.length,
-        minTargetRps,
         repoCap: base
       });
     }
@@ -80,6 +74,7 @@ export async function resolvePhase1ACookieAwareCap(sql, { plannedShards = 0, wor
         aw.workspace_id::int AS workspace_id,
         aw.queue_depth::int AS queue_depth,
         ws.auth_max_concurrent_shards_per_cookie::int AS auth_max_concurrent_shards_per_cookie,
+        COUNT(wcp.id) FILTER (WHERE wcp.is_enabled = TRUE)::int AS enabled_count,
         COUNT(wcp.id) FILTER (
           WHERE wcp.is_enabled = TRUE
             AND COALESCE(NULLIF(LOWER(wcp.cookie_health), ''), 'untested') NOT IN ('expired', 'decrypt_failed')
@@ -98,14 +93,12 @@ export async function resolvePhase1ACookieAwareCap(sql, { plannedShards = 0, wor
     if (wsRows.length === 0) return base;
     let sumCap = 0;
     for (const row of wsRows) {
-      const rawRps = Number(row?.min_target_rps);
-      sumCap += resolveEffectiveZoneAShardCap({
+      sumCap += resolvePhase1AZoneAShardCap({
         plannedShards: base,
         guestOnly: false,
+        enabledCookieCount: Number(row?.enabled_count || 0),
         healthyCookieCount: Number(row?.healthy_count || 0),
         manualShardsPerCookie: normalizeManualShardsPerCookie(row?.auth_max_concurrent_shards_per_cookie, null),
-        queueDepth: Number(row?.queue_depth || 0),
-        minTargetRps: Number.isFinite(rawRps) && rawRps > 0 ? rawRps : 2.0,
         repoCap: base
       });
     }
@@ -133,12 +126,13 @@ async function fetchFolderRowForDispatch(sql, { folderId, workspaceId = null }) 
 }
 
 async function fetchFolderKeywordsForDispatch(sql, {
-  folderId, scopedTerms = null, effectiveSerpEnabled = true, velocityEnabled = true, forceRefresh = false
+  folderId, scopedTerms = null, effectiveSerpEnabled = true, velocityEnabled = true, forceRefresh = false, todayUtcIso = null
 }) {
   const scopedClause = scopedTerms ? sql`AND LOWER(tk.keyword) = ANY(${scopedTerms})` : sql``;
+  const resolvedUtcDate = /^\d{4}-\d{2}-\d{2}$/.test(String(todayUtcIso || '')) ? String(todayUtcIso) : new Date().toISOString().slice(0, 10);
   const freshnessClause = forceRefresh
     ? sql``
-    : sql`AND (wk.last_crawled_at IS NULL OR (wk.last_crawled_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date OR COALESCE(wk.last_crawl_status, 'pending') <> 'ok')`;
+    : sql`AND ${isPhase1aDueSql(sql, { wkAlias: 'wk', utcDate: resolvedUtcDate, claimMode: 'dual' })}`;
   const topNSql = effectiveSerpTopNSql(sql, { kfiAlias: 'kfi', kfAlias: 'kf', wsAlias: 'ws' });
   return Promise.all([
     effectiveSerpEnabled
@@ -231,12 +225,13 @@ export async function dispatchFolderPinPartitionMode(sql, ctx) {
   }
 
   const forceRefresh = Boolean(ctx.forceRefresh ?? (parseBoolFlag(ctx.env?.FORCE_REFRESH, false) || parseBoolFlag(ctx.env?.FORCE_DEEP_REFRESH, false)));
+  const todayUtcIso = ctx.todayUtcIso || new Date().toISOString().slice(0, 10);
   const resolvedMaxSerpPins = ctx.explicitEnvSerpPins !== null ? String(ctx.explicitEnvSerpPins) : '';
   const resolvedMaxCatalogInspect = ctx.maxCatalogInspect;
   const scopedTerms = !ctx.intakeBatchId && !ctx.isSweepAll && ctx.commaKeywords.length > 0 ? ctx.commaKeywords : null;
   const [folderKeywords, folderVelocityKeywords] = batchFolderInfo
     ? [effectiveSerpEnabled ? batchFolderInfo.serpTargetRows : [], velocityEnabled ? batchFolderInfo.velocityTargetRows : []]
-    : await fetchFolderKeywordsForDispatch(sql, { folderId: fid, scopedTerms, effectiveSerpEnabled, velocityEnabled, forceRefresh });
+    : await fetchFolderKeywordsForDispatch(sql, { folderId: fid, scopedTerms, effectiveSerpEnabled, velocityEnabled, forceRefresh, todayUtcIso });
   console.log(`  [+] Target Folder: ${redactFolder(folderRow.name, { id: folderRow.id, env: ctx.env })} | ${folderKeywords.length} SERP-active / ${folderVelocityKeywords.length} velocity-active / ${expansionTargetRows.length} expansion keyword(s) | Default Top-N=${folderFallbackTopN}`);
 
   if (
@@ -248,7 +243,6 @@ export async function dispatchFolderPinPartitionMode(sql, ctx) {
     return { earlyResult: { mode, taskCount: 0, matrixTasks: [], expansionSummary } };
   }
 
-  const todayUtcIso = ctx.todayUtcIso || new Date().toISOString().slice(0, 10);
   const existingDuePinsToday = velocityEnabled
     ? await countDueVelocityPins(sql, {
         todayUtcIso,
@@ -289,7 +283,7 @@ export async function dispatchFolderPinPartitionMode(sql, ctx) {
         velocityTargetRows: folderVelocityKeywords,
         explicitEnvSerpPins: ctx.explicitEnvSerpPins,
         fallbackTopN: folderFallbackTopN,
-        maxShards: laneBudget.maxShards
+        maxShards: Math.min(laneBudget.maxShards, PHASE1B_ENVOY_MAX_SHARDS)
       })
     : { shardCount: 0 };
   const phase1bWorkers = phase1bPlan.shardCount;

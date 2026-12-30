@@ -26,11 +26,8 @@ function chunkIntArray(list, size = PHASE1A_PRELOAD_CHUNK_SIZE) {
   for (let i = 0; i < list.length; i += size) out.push(list.slice(i, i + size));
   return out;
 }
-
 async function runChunkedFatalSafe(chunks, fn) {
-  for (const chunk of chunks) {
-    try { await fn(chunk); } catch (err) { if (isFatalPgSqlError(err)) throw err; return false; }
-  }
+  for (const chunk of chunks) { try { await fn(chunk); } catch (err) { if (isFatalPgSqlError(err)) throw err; return false; } }
   return true;
 }
 
@@ -231,21 +228,18 @@ export async function preloadPhase1AShardData(targetSql, keywordIds, {
 }
 
 export function classifyFatalSerpSqlError(err) {
-  if (isTransientPgConnectionError(err) || isStatementTimeoutError(err)) return false;
-  return isFatalPgSqlError(err);
+  return (isTransientPgConnectionError(err) || isStatementTimeoutError(err)) ? false : isFatalPgSqlError(err);
 }
 
 export async function releaseKeywordCrawlLease(sql, kid, leaseToken, workspaceId = null) {
   if (leaseToken != null && (typeof leaseToken !== 'string' || !RFC4122_UUID_RE.test(leaseToken))) {
     throw new TypeError('releaseKeywordCrawlLease requires a valid RFC-4122 UUID leaseToken');
   }
-  const leaseSql = sql?.noRetry || sql;
-  const cleanWid = toPositiveIntOrNull(workspaceId);
+  const leaseSql = sql?.noRetry || sql, cleanWid = toPositiveIntOrNull(workspaceId);
   if (typeof leaseSql !== 'function' || !kid || !leaseToken) return;
   await withDbRetry(() => leaseSql`
     UPDATE workspace_keywords SET crawl_lease_token = NULL, crawl_lease_until = NULL, updated_at = NOW()
-    WHERE keyword_id = ${kid} AND crawl_lease_token = ${leaseToken}::uuid AND (${cleanWid}::int IS NULL OR workspace_id = ${cleanWid});
-  `, { maxRetries: 2, baseDelayMs: 500, maxDelayMs: 2000 });
+    WHERE keyword_id = ${kid} AND crawl_lease_token = ${leaseToken}::uuid AND (${cleanWid}::int IS NULL OR workspace_id = ${cleanWid});`, { maxRetries: 2, baseDelayMs: 500, maxDelayMs: 2000 });
 }
 
 export async function resolveSerpCookieForKeyword(targetSql, keywordId, {
@@ -255,10 +249,7 @@ export async function resolveSerpCookieForKeyword(targetSql, keywordId, {
   const cache = cookieCache instanceof Map ? cookieCache : new Map();
   const workspaceIds = await resolveKeywordOwnerWorkspaces(targetSql, keywordId, { explicitFolderId, explicitWorkspaceId, activeOnly: false });
   if (workspaceIds.length === 0) return { cookie: '', cookieId: null, cookieSource: '', workspaceId: null };
-
-  const targetWorkspaceId = workspaceIds[0];
-  const safeTtlMs = Math.max(0, Number(ttlMs) || 0);
-  const existing = cache.get(targetWorkspaceId);
+  const targetWorkspaceId = workspaceIds[0], safeTtlMs = Math.max(0, Number(ttlMs) || 0), existing = cache.get(targetWorkspaceId);
   if (existing) {
     if (existing.__ttlEntry !== true) return existing;
     if ((nowMs - existing.fetchedAt) < safeTtlMs) return existing.result;
@@ -266,14 +257,10 @@ export async function resolveSerpCookieForKeyword(targetSql, keywordId, {
 
   let rawCookie = existing?.__ttlEntry === true ? String(existing.rawCookie || '') : '';
   let cookieId = existing?.__ttlEntry === true ? (existing.cookieId ?? null) : null;
-  let cookieSource = existing?.__ttlEntry === true ? String(existing.cookieSource || '') : '';
-  let authBlockedReason = null;
-
+  let cookieSource = existing?.__ttlEntry === true ? String(existing.cookieSource || '') : '', authBlockedReason = null;
   if (targetSql && typeof targetSql === 'function') {
     if (!existing) {
-      const bundle = await getWorkspaceSettingsBundle(targetSql, targetWorkspaceId, {
-        includeCookieEnc: true, shardIndex, env: typeof process !== 'undefined' ? process.env : null
-      });
+      const bundle = await getWorkspaceSettingsBundle(targetSql, targetWorkspaceId, { includeCookieEnc: true, shardIndex, env: typeof process !== 'undefined' ? process.env : null });
       rawCookie = String(bundle?.resolvedCookie?.rawCookie || '').trim();
       cookieId = bundle?.resolvedCookie?.cookieId ?? null;
       cookieSource = String(bundle?.resolvedCookie?.source || '');
@@ -303,12 +290,22 @@ export function createPhase1AShardContextCache(sql, opts = {}) {
     || ((opts.explicitFolderId || opts.folderId || opts.intakeBatchId || (typeof process !== 'undefined' && (process.env?.FOLDER_ID || process.env?.INTAKE_BATCH_ID))) ? 'folder_intake' : 'stage1a_serp');
   const cache = createShardWorkspaceContextCache(sql, {
     env: typeof process !== 'undefined' ? process.env : null, guardTtlMs: opts.guardTtlMs ?? DEFAULT_GUARD_TTL_MS,
-    ...opts, authLane: resolvedAuthLane, fleetPacing, ...(defaultShardIdx !== null && defaultShardIdx !== undefined ? { shardIndex: defaultShardIdx } : {})
+    ...opts, authLane: resolvedAuthLane, fleetPacing,
+    ...(opts.enabledCookieCount !== undefined ? { enabledCookieCount: opts.enabledCookieCount } : {}),
+    ...(defaultShardIdx !== null && defaultShardIdx !== undefined ? { shardIndex: defaultShardIdx } : {})
   });
+  const loadedEntries = new Map();
+  const getOrLoad = async (workspaceId) => {
+    const entry = await cache.getOrLoad(workspaceId);
+    const wid = toPositiveIntOrNull(workspaceId);
+    if (wid !== null && entry) loadedEntries.set(wid, entry);
+    return entry;
+  };
   return {
-    getOrLoad: cache.getOrLoad, flushAll: cache.flushAll, get size() { return cache.size; },
+    getOrLoad, flushAll: cache.flushAll, get size() { return cache.size; },
+    peek: (workspaceId) => loadedEntries.get(toPositiveIntOrNull(workspaceId)) || null,
     async getActiveAimdTargetRps(workspaceId) {
-      const rps = Number((await cache.getOrLoad(workspaceId))?.poolSession?.getActiveAimdTargetRps?.());
+      const rps = Number((await getOrLoad(workspaceId))?.poolSession?.getActiveAimdTargetRps?.());
       return Number.isFinite(rps) && rps > 0 ? rps : 2.0;
     }
   };
@@ -318,35 +315,32 @@ export async function runPhase1ASerpHarvestForKeyword(targetSql, keywordId, {
   cookie = null, explicitMaxSerpPins = null, leaseToken = null, preClaimedLeaseToken = null, skipLeaseRelease = false,
   crawlFn = crawlKeywordSERP, explicitFolderId = null, explicitWorkspaceId = null, cookieCache = null,
   shardContextCache = null, preloadedShardData = null, resolveWorkspaceCookie = false,
+  claimMode = null, hasEnabledPoolCookie = undefined, skipTier3Pidgets = undefined,
   authLeaseMode = 'fleet', nowMs = Date.now(), signal = null
 } = {}) {
   if (signal?.aborted) throw signal.reason || new DOMException('The operation was aborted.', 'AbortError');
-  const fid = toPositiveIntOrNull(explicitFolderId);
-  const kidNum = Number(keywordId);
+  const fid = toPositiveIntOrNull(explicitFolderId), kidNum = Number(keywordId);
   const hasPreloadedOwners = Boolean(preloadedShardData?.ownerWorkspacesReliable && preloadedShardData.ownerWorkspacesByKw?.has(kidNum));
   let ownerWorkspaces = hasPreloadedOwners
     ? preloadedShardData.ownerWorkspacesByKw.get(kidNum)
     : await resolveKeywordOwnerWorkspaces(targetSql, keywordId, { explicitFolderId: fid, explicitWorkspaceId, activeOnly: true });
-  if (ownerWorkspaces.length === 0 && !hasPreloadedOwners) {
-    ownerWorkspaces = await resolveKeywordOwnerWorkspaces(targetSql, keywordId, { explicitFolderId: fid, explicitWorkspaceId, activeOnly: false });
-  }
+  if (ownerWorkspaces.length === 0 && !hasPreloadedOwners) ownerWorkspaces = await resolveKeywordOwnerWorkspaces(targetSql, keywordId, { explicitFolderId: fid, explicitWorkspaceId, activeOnly: false });
   if (ownerWorkspaces.length === 0) return { crawlRes: null, workspaceResults: [], dynamicMaxTopN: null, resolvedSerpQuota: explicitMaxSerpPins };
 
   const workspaceResults = [];
   let lastDynamicMaxTopN = null, lastResolvedSerpQuota = explicitMaxSerpPins, sharedGuestFetchResult = null;
-  if (ownerWorkspaces.length > 1 && crawlFn === crawlKeywordSERP && typeof targetSql === 'function') {
+  const refNow = Number.isFinite(Number(nowMs)) ? new Date(Number(nowMs)) : new Date();
+  const todayUtcStartMs = Date.UTC(refNow.getUTCFullYear(), refNow.getUTCMonth(), refNow.getUTCDate());
+  const allOwnersGuestFreshToday = authLeaseMode === 'fleet' && claimMode === 'dual' && ownerWorkspaces.length > 0 && ownerWorkspaces.every((w) => {
+    const rawTs = preloadedShardData?.crawlContextByWsKw?.get(`${w}:${kidNum}`)?.last_guest_crawled_at;
+    const ms = rawTs instanceof Date ? rawTs.getTime() : (rawTs != null && rawTs !== '' ? Date.parse(String(rawTs)) : Number.NaN);
+    return Number.isFinite(ms) && ms >= todayUtcStartMs;
+  });
+  if (ownerWorkspaces.length > 1 && crawlFn === crawlKeywordSERP && typeof targetSql === 'function' && claimMode !== 'auth_only' && !allOwnersGuestFreshToday) {
     try {
       let kwText = ownerWorkspaces.map((w) => preloadedShardData?.crawlContextByWsKw?.get(`${w}:${kidNum}`)?.keyword).find(Boolean) || '';
-      if (!kwText) {
-        const [kwRow] = await targetSql`SELECT keyword FROM tracked_keywords WHERE id = ${keywordId} LIMIT 1;`;
-        kwText = kwRow?.keyword ? String(kwRow.keyword) : '';
-      }
-      if (kwText) {
-        sharedGuestFetchResult = await fetchSerpSearchPages({
-          query: encodeURIComponent(kwText), rawCookie: '', mode: 'guest',
-          targetCount: explicitMaxSerpPins || 25, skipTopEnrich: true, ...(signal ? { signal } : {})
-        });
-      }
+      if (!kwText) { const [kwRow] = await targetSql`SELECT keyword FROM tracked_keywords WHERE id = ${keywordId} LIMIT 1;`; kwText = kwRow?.keyword ? String(kwRow.keyword) : ''; }
+      if (kwText) sharedGuestFetchResult = await fetchSerpSearchPages({ query: encodeURIComponent(kwText), rawCookie: '', mode: 'guest', targetCount: explicitMaxSerpPins || 25, skipTopEnrich: true, ...(signal ? { signal } : {}) });
     } catch (err) {
       if (isFatalPgSqlError(err) || isAbortError(err, signal)) throw err;
       sharedGuestFetchResult = null;
@@ -362,7 +356,6 @@ export async function runPhase1ASerpHarvestForKeyword(targetSql, keywordId, {
     const resolvedSerpQuota = explicitMaxSerpPins !== null ? explicitMaxSerpPins : dynamicMaxTopN;
     lastDynamicMaxTopN = dynamicMaxTopN;
     lastResolvedSerpQuota = resolvedSerpQuota;
-
     const hoistedCtx = shardContextCache && typeof shardContextCache.getOrLoad === 'function' ? await shardContextCache.getOrLoad(wid) : null;
     const hasCallerCookieOverride = cookie !== null && cookie !== undefined && !resolveWorkspaceCookie;
     let effectiveCookie = '', effectiveCookieId = null, effectiveCookieSource = '';
@@ -374,7 +367,6 @@ export async function runPhase1ASerpHarvestForKeyword(targetSql, keywordId, {
       const cookieResolution = await resolveSerpCookieForKeyword(targetSql, keywordId, { explicitFolderId: fid, explicitWorkspaceId: wid, cookieCache, nowMs });
       effectiveCookie = cookieResolution.cookie || ''; effectiveCookieId = cookieResolution.cookieId ?? null; effectiveCookieSource = cookieResolution.cookieSource || '';
     }
-
     const canReuseSharedGuest = Boolean(sharedGuestFetchResult) && (resolvedSerpQuota === null || resolvedSerpQuota <= 25);
     const preloadedKeywordRow = preloadedShardData?.crawlContextByWsKw?.get(wsKwKey) || null;
     const preloadedIgnoredPins = preloadedShardData?.ignoredPinsReliable ? (preloadedShardData.ignoredPinsByWsKw?.get(wsKwKey) || new Set()) : undefined;
@@ -386,15 +378,15 @@ export async function runPhase1ASerpHarvestForKeyword(targetSql, keywordId, {
       ...(effectiveCookieId ? { cookieId: effectiveCookieId } : {}),
       ...(effectiveCookieSource ? { cookieSource: effectiveCookieSource } : {}),
       workspaceId: wid,
-      ...(hoistedCtx ? {
-        wsSettings: hoistedCtx.wsSettings, resolvedCookie: hoistedCtx.resolvedCookie,
-        ...(!hasCallerCookieOverride ? { poolSession: hoistedCtx.poolSession, authHooks: hoistedCtx.authHooks } : {})
-      } : {}),
+      ...(hoistedCtx ? { wsSettings: hoistedCtx.wsSettings, resolvedCookie: hoistedCtx.resolvedCookie, ...(!hasCallerCookieOverride ? { poolSession: hoistedCtx.poolSession, authHooks: hoistedCtx.authHooks } : {}) } : {}),
       ...(preloadedKeywordRow ? { preloadedKeywordRow } : {}),
       ...(preloadedIgnoredPins !== undefined ? { preloadedIgnoredPins } : {}),
       ...(fid !== null ? { folderId: fid } : {}),
       ...(resolvedSerpQuota !== null ? { max_serp_pins: resolvedSerpQuota } : {}),
       ...(canReuseSharedGuest ? { sharedGuestFetchResult } : {}),
+      ...(claimMode ? { claimMode } : {}),
+      ...(typeof hasEnabledPoolCookie === 'boolean' ? { hasEnabledPoolCookie } : {}),
+      ...(skipTier3Pidgets !== undefined ? { skipTier3Pidgets: Boolean(skipTier3Pidgets) } : (authLeaseMode === 'fleet' ? { skipTier3Pidgets: true } : {})),
       ...(signal ? { signal } : {}),
       authLeaseMode, skip_top_enrich: true, force: true,
       ...(effectiveLeaseToken ? { lease_token: effectiveLeaseToken } : {}),
@@ -402,6 +394,5 @@ export async function runPhase1ASerpHarvestForKeyword(targetSql, keywordId, {
     });
     workspaceResults.push({ workspaceId: wid, crawlRes, dynamicMaxTopN, resolvedSerpQuota, ...(aimdTargetRps !== null ? { aimdTargetRps } : {}) });
   }
-
   return { crawlRes: workspaceResults[0]?.crawlRes || null, workspaceResults, dynamicMaxTopN: lastDynamicMaxTopN, resolvedSerpQuota: lastResolvedSerpQuota };
 }

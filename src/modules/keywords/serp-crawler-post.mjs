@@ -262,6 +262,9 @@ export async function persistSerpTransaction(sql, {
       ? Boolean(keywordRow.capture_promoted_ads)
       : (appSettings?.capture_promoted_ads === true));
 
+  const authLegCommitted = Boolean(authPassRan && canCommitAuthSerp);
+  const guestLegCommitted = Boolean(guestPassRan && canCommitGuestSerp);
+
   if (shouldCapturePromotedAds && (authPassRan || guestPassRan)) {
     txBatch.push(async (db, state) => {
       const adRes = await persistSerpPromotedPinsTx(db, {
@@ -270,7 +273,9 @@ export async function persistSerpTransaction(sql, {
         authPromoted,
         guestPromoted,
         signatureToPinId: mergedSignatureToPinId,
-        deactivateUnseen: (!authPassRan || canCommitAuthSerp) && (!guestPassRan || canCommitGuestSerp)
+        authLegCommitted,
+        guestLegCommitted,
+        deactivateUnseen: Boolean((!authPassRan || canCommitAuthSerp) && (!guestPassRan || canCommitGuestSerp) && (authLegCommitted || guestLegCommitted))
       });
       state.promotedPersistedCount = Number(adRes?.persisted_count || 0);
     });

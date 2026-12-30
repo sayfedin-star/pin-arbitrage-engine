@@ -372,7 +372,7 @@ describe('259.3 L9 Dynamic Phase-1B Queue, Unconditional Consolidate Cleanup & C
         runKeywordFleetDispatch({ sql: mkOvDispSql(42, 2), env: { WORKSPACE_ID: 'all', TRIGGER_SOURCE: 'overnight', ENABLE_SERP_HARVEST: 'false' } }),
         runKeywordFleetDispatch({ sql: mkOvDispSql(0, 1), env: { WORKSPACE_ID: 'all', TRIGGER_SOURCE: 'overnight', ENABLE_SERP_HARVEST: 'false' } })
       ]);
-      assert.deepEqual([p2Cap.phase1bTaskCount, p3Cap.phase1bTaskCount, p2Clean.phase1bTaskCount], [10, 5, 20]);
+      assert.deepEqual([p2Cap.phase1bTaskCount, p3Cap.phase1bTaskCount, p2Clean.phase1bTaskCount], [10, 5, 12]);
 
       // serp-crawler-dual: activeNewbornCampaignFilterSql SSOT + withDbRetry transient recovery & fatal PG rethrow
       let leaseTries = 0;

@@ -114,12 +114,9 @@ function mergeDualSerpPromotedRecords({
  * incrementing `ad_seen_count` at most once per UTC calendar day and marking unseen ads inactive.
  */
 export async function persistSerpPromotedPinsTx(tx, {
-  workspaceId = 1,
-  keywordId,
-  authPromoted = [],
-  guestPromoted = [],
-  signatureToPinId = null,
-  deactivateUnseen = true
+  workspaceId = 1, keywordId, authPromoted = [], guestPromoted = [],
+  signatureToPinId = null, deactivateUnseen = true,
+  authLegCommitted = undefined, guestLegCommitted = undefined
 } = {}) {
   const merged = mergeDualSerpPromotedRecords({ authPromoted, guestPromoted, signatureToPinId });
   const activeKeys = merged.map((m) => m.ad_identity_key);
@@ -222,15 +219,42 @@ export async function persistSerpPromotedPinsTx(tx, {
   }
 
   if (deactivateUnseen) {
-    await tx`
-      UPDATE keyword_serp_promoted_pins
-      SET is_active_latest = FALSE,
-          updated_at = NOW()
-      WHERE workspace_id = ${workspaceId}
-        AND keyword_id = ${keywordId}
-        AND is_active_latest = TRUE
-        AND NOT (ad_identity_key = ANY(${activeKeys}::text[]));
-    `;
+    const hasLegFlags = typeof authLegCommitted === 'boolean' || typeof guestLegCommitted === 'boolean';
+    const authDone = authLegCommitted === true;
+    const guestDone = guestLegCommitted === true;
+    if (!hasLegFlags || (authDone && guestDone)) {
+      await tx`
+        UPDATE keyword_serp_promoted_pins
+        SET is_active_latest = FALSE,
+            updated_at = NOW()
+        WHERE workspace_id = ${workspaceId}
+          AND keyword_id = ${keywordId}
+          AND is_active_latest = TRUE
+          AND NOT (ad_identity_key = ANY(${activeKeys}::text[]));
+      `;
+    } else if (authDone) {
+      await tx`
+        UPDATE keyword_serp_promoted_pins
+        SET is_active_latest = (COALESCE(metadata->>'seen_in_guest', 'false') = 'true'),
+            metadata = CASE WHEN COALESCE(metadata->>'seen_in_guest', 'false') = 'true' AND COALESCE(metadata->>'seen_in_auth', 'false') = 'true'
+              THEN jsonb_set(COALESCE(metadata, '{}'::jsonb), '{seen_in_auth}', 'false'::jsonb, true) ELSE metadata END,
+            updated_at = NOW()
+        WHERE workspace_id = ${workspaceId} AND keyword_id = ${keywordId} AND is_active_latest = TRUE
+          AND NOT (ad_identity_key = ANY(${activeKeys}::text[]))
+          AND (COALESCE(metadata->>'seen_in_guest', 'false') <> 'true' OR COALESCE(metadata->>'seen_in_auth', 'false') = 'true');
+      `;
+    } else if (guestDone) {
+      await tx`
+        UPDATE keyword_serp_promoted_pins
+        SET is_active_latest = (COALESCE(metadata->>'seen_in_auth', 'false') = 'true'),
+            metadata = CASE WHEN COALESCE(metadata->>'seen_in_auth', 'false') = 'true' AND COALESCE(metadata->>'seen_in_guest', 'false') = 'true'
+              THEN jsonb_set(COALESCE(metadata, '{}'::jsonb), '{seen_in_guest}', 'false'::jsonb, true) ELSE metadata END,
+            updated_at = NOW()
+        WHERE workspace_id = ${workspaceId} AND keyword_id = ${keywordId} AND is_active_latest = TRUE
+          AND NOT (ad_identity_key = ANY(${activeKeys}::text[]))
+          AND (COALESCE(metadata->>'seen_in_auth', 'false') <> 'true' OR COALESCE(metadata->>'seen_in_guest', 'false') = 'true');
+      `;
+    }
   }
 
   return { persisted_count: merged.length };

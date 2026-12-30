@@ -10,6 +10,7 @@ import {
   formatOpaqueIdList,
   redactKeyword
 } from '../../src/lib/ci-redaction.mjs';
+import { PHASE1B_ENVOY_MAX_SHARDS } from '../../src/lib/cookie-runtime-policy.mjs';
 import { parseBoolFlag } from './fleet-matrix.mjs';
 import {
   shouldUseCompactMatrix,
@@ -188,7 +189,7 @@ export async function dispatchSinglePinPartitionMode(sql, ctx) {
         velocityTargetRows: [singleRowForPlan],
         explicitEnvSerpPins: ctx.explicitEnvSerpPins,
         fallbackTopN: singleKeywordTargetPins,
-        maxShards: laneBudget.maxShards
+        maxShards: Math.min(laneBudget.maxShards, PHASE1B_ENVOY_MAX_SHARDS)
       })
     : { shardCount: 0 };
   const numWorkers = phase1bPlan.shardCount;

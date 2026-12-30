@@ -42,6 +42,16 @@ export const AIMD_RPS_POLICY = Object.freeze({
 export const GRADUATED_429_COOLDOWN_LADDER_SEC = Object.freeze([15, 45, 120, 300]);
 export const SOFT_BLOCK_COOLDOWN_LADDER_SEC = Object.freeze([180, 360, 600]);
 
+export const PHASE1A_PARETO_POLICY = Object.freeze({
+  shardsPerCookie: 2,
+  concurrency: 1,
+  targetRpsPerCookie: 1.15,
+  singleCookieMaxRps: 1.5,
+  multiCookieMaxRps: 2.0,
+  maxInShardCooldownWaitMs: 20_000
+});
+export const PHASE1B_ENVOY_MAX_SHARDS = 12;
+
 export function parseStrictFiniteNumber(raw) {
   if (typeof raw === 'number') return Number.isFinite(raw) ? raw : null;
   if (typeof raw === 'string') {
@@ -140,4 +150,42 @@ export function shouldWarnManualShardCapAntiBan({
   const rawMaxIps = parseStrictFiniteNumber(recommendedMaxIps);
   const maxIps = rawMaxIps !== null && rawMaxIps >= 0 ? rawMaxIps : ANTI_BAN_RECOMMENDED_MAX_IPS_PER_COOKIE;
   return manual !== null && manual > maxIps;
+}
+
+/**
+ * Resolves the Phase 1A Pareto per-cookie max RPS cap (`1.5 RPS` for `K_enabled <= 1`, `2.0 RPS` for `K_enabled >= 2`).
+ */
+export function resolvePhase1ACookieMaxRps(enabledCookieCount = 1) {
+  const k = Math.max(0, Math.floor(parseStrictFiniteNumber(enabledCookieCount) ?? 0));
+  return k <= 1 ? PHASE1A_PARETO_POLICY.singleCookieMaxRps : PHASE1A_PARETO_POLICY.multiCookieMaxRps;
+}
+
+/**
+ * Resolves the Phase 1A Pareto Zone-A shard cap (`2 shards/cookie` default, honoring explicit manual overrides
+ * and clamping cooled pools by `Math.max(healthyCookieCount, enabledCookieCount)` so `K_enabled >= 1, K_healthy = 0`
+ * never fans out to `18..20` guest shards).
+ */
+export function resolvePhase1AZoneAShardCap({
+  plannedShards,
+  guestOnly = false,
+  enabledCookieCount = 0,
+  healthyCookieCount = 0,
+  manualShardsPerCookie = AUTO_ADAPTIVE_SHARDS_PER_COOKIE,
+  repoCap = MANUAL_SHARDS_PER_COOKIE_MAX
+} = {}) {
+  const rawRepoCap = parseStrictFiniteNumber(repoCap);
+  const safeRepoCap = rawRepoCap !== null && rawRepoCap >= MANUAL_SHARDS_PER_COOKIE_MIN
+    ? Math.min(MANUAL_SHARDS_PER_COOKIE_MAX, Math.floor(rawRepoCap))
+    : MANUAL_SHARDS_PER_COOKIE_MAX;
+  const rawPlanned = parseStrictFiniteNumber(plannedShards);
+  const planned = rawPlanned !== null
+    ? Math.max(MANUAL_SHARDS_PER_COOKIE_MIN, Math.min(safeRepoCap, Math.floor(rawPlanned)))
+    : MANUAL_SHARDS_PER_COOKIE_MIN;
+  const kHealthy = Math.max(0, Math.floor(parseStrictFiniteNumber(healthyCookieCount) ?? 0));
+  const kEnabled = Math.max(0, Math.floor(parseStrictFiniteNumber(enabledCookieCount) ?? 0));
+  const kPool = Math.max(kHealthy, kEnabled);
+  if (guestOnly === true || kPool <= 0) return planned;
+  const manual = normalizeManualShardsPerCookie(manualShardsPerCookie, AUTO_ADAPTIVE_SHARDS_PER_COOKIE);
+  const perCookie = manual ?? PHASE1A_PARETO_POLICY.shardsPerCookie;
+  return Math.max(MANUAL_SHARDS_PER_COOKIE_MIN, Math.min(planned, safeRepoCap, kPool * perCookie));
 }
