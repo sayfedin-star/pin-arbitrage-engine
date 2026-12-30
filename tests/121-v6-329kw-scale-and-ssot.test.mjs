@@ -96,12 +96,12 @@ describe('121.1 Pillar 1 — 350-500 kw Relational Cluster, Global SSOT, Growth 
       [row1.weekly_change, row1.monthly_change, row1.yearly_change, row1.predicted_90d_growth, row1.predicted_peak_date, row1.volume]
     );
 
-    // Hybrid Enrich All: Direct <=9 (HTTP 200), Direct >9 (HTTP 400 DIRECT_ENRICH_LIMIT_EXCEEDED), Fleet default (HTTP 202 cluster_sync)
+    // Enrich All: Test-env direct succeeds without artificial 10-kw cap, Prod forces Fleet 202 even on <=10 kws (zero bounded-direct bypass), Fleet default (HTTP 202 cluster_sync)
     const mkClusterRows = (n) => makeKeywords(n, 'fall centerpiece').map((kw, i) => ({
       keyword: kw, normalized_keyword: kw, slug: kw.replace(/\s+/g, '-'),
       sources: ['trends'], sort_score: 100 - (i % 50), metadata: { volume_enriched: false }
     }));
-    const runEnrich = async (rowCount, payload) => {
+    const runEnrich = async (rowCount, payload, extraEnv = {}) => {
       const ghDispatches = [];
       const rows = mkClusterRows(rowCount);
       const sql = createMockSql((q) => {
@@ -110,7 +110,7 @@ describe('121.1 Pillar 1 — 350-500 kw Relational Cluster, Global SSOT, Growth 
         if (/FROM newborn_cluster_keywords/i.test(q)) return (/COUNT\(\*\)/i.test(q) && !/OVER\s*\(/i.test(q)) ? [{ total: rowCount, enriched_count: 0, failed_count: 0, predicted_count: 0 }] : rows;
         return [];
       });
-      const app = await createPooledTestApp({ sql, env: GH_ENV });
+      const app = await createPooledTestApp({ sql, env: { ...GH_ENV, ...extraEnv } });
       try {
         return await withMockedGlobalFetch(async (url, init) => {
           const u = String(url);
@@ -124,10 +124,10 @@ describe('121.1 Pillar 1 — 350-500 kw Relational Cluster, Global SSOT, Growth 
       } finally { await app.close(); }
     };
 
-    const directOk = await runEnrich(10, { execution_mode: 'direct', batch_limit: 10 });
+    const directOk = await runEnrich(11, { execution_mode: 'direct', batch_limit: 11 });
     assert.deepEqual([directOk.status, directOk.ghDispatches.length], [200, 0]);
-    const directBlocked = await runEnrich(11, { execution_mode: 'direct' });
-    assert.deepEqual([directBlocked.status, directBlocked.body.error, directBlocked.ghDispatches.length], [400, 'DIRECT_ENRICH_LIMIT_EXCEEDED', 0]);
+    const prodForcedFleet = await runEnrich(5, { execution_mode: 'direct' }, { NODE_ENV: 'production' });
+    assert.deepEqual([prodForcedFleet.status, prodForcedFleet.body.execution_mode, prodForcedFleet.body.mode, prodForcedFleet.ghDispatches.length], [202, 'fleet', 'cluster_sync', 1]);
     const fleet202 = await runEnrich(350, {});
     assert.deepEqual([fleet202.status, fleet202.body.execution_mode, fleet202.body.mode, fleet202.ghDispatches.length], [202, 'fleet', 'cluster_sync', 1]);
     assert.ok(fleet202.ghDispatches[0].url.includes('taxonomy-harvester.yml') && fleet202.ghDispatches[0].body.inputs.mode === 'cluster_sync');

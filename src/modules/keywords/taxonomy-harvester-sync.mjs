@@ -73,7 +73,7 @@ async function syncMappedTaxonomyBatchToDomainTables(sql, mappedItems = [], { wo
               OR (POSITION('&' IN COALESCE(keyword, '')) > 0 AND ${kwAmpSql} = ${p.slug}))
             AND (COALESCE(${p.vol}, search_volume) IS DISTINCT FROM search_volume OR COALESCE(${p.interestId}, interest_id) IS DISTINCT FROM interest_id
               OR (CASE WHEN ${p.chain.length > 0} THEN ${chainParam} ELSE seo_breadcrumbs END) IS DISTINCT FROM seo_breadcrumbs
-              OR taxonomy_checked_at IS NULL OR taxonomy_checked_at <= NOW() - INTERVAL '15 minutes')
+              OR taxonomy_checked_at IS NULL OR taxonomy_checked_at <= NOW() - INTERVAL '6 days')
           RETURNING id;`,
       sql`UPDATE keyword_expansions
           SET search_volume = COALESCE(${p.vol}, search_volume), interest_id = COALESCE(${p.interestId}, interest_id),
@@ -108,7 +108,7 @@ async function syncMappedTaxonomyBatchToDomainTables(sql, mappedItems = [], { wo
         WHERE tk.id = m.id
           AND (COALESCE(m.search_volume, tk.search_volume) IS DISTINCT FROM tk.search_volume OR COALESCE(m.interest_id, tk.interest_id) IS DISTINCT FROM tk.interest_id
             OR (CASE WHEN m.seo_breadcrumbs IS NOT NULL AND jsonb_array_length(m.seo_breadcrumbs) > 0 THEN m.seo_breadcrumbs ELSE tk.seo_breadcrumbs END) IS DISTINCT FROM tk.seo_breadcrumbs
-            OR tk.taxonomy_checked_at IS NULL OR tk.taxonomy_checked_at <= NOW() - INTERVAL '15 minutes')
+            OR tk.taxonomy_checked_at IS NULL OR tk.taxonomy_checked_at <= NOW() - INTERVAL '6 days')
         RETURNING tk.id;`,
     sql`WITH incoming AS (
           SELECT slug, search_volume, interest_id, idea_url, workspace_id

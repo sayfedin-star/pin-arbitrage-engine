@@ -6,7 +6,7 @@
  * - Covers all 5 K1 non-dismissed surfaces (`active_serp`, `displaced_vault`, `newborn`, `related`, `tracked`)
  * - 100% isolation from Personal Watchlist, Promoted Ads, and Competitor Creator Catalogs
  * - Top-N sort + LIMIT on narrow candidates BEFORE LEFT JOINing SERP keyword arrays & <= 9 annotations
- *   (`0 kB` sort spill, `< 12 ms` cold PG16 execution)
+ *   (`0 kB` sort spill, `0` correlated SubPlans in `winning_creator_attr`, set-based PG16 execution)
  */
 
 import { parseJsonArray } from '../../utils.mjs';

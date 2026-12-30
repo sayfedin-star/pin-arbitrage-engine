@@ -21,7 +21,7 @@
 import assert from 'node:assert/strict';
 
 import { runMigrations } from '../../../scripts/migrate.mjs';
-import { buildCreatorProfileMetricRecord } from '../../../scripts/lib/creator-profile-metrics-record.mjs';
+import { buildCreatorProfileMetricRecord } from '../../../src/modules/creators/creator-profile-metric-builder.mjs';
 import {
   loadCreatorHistoryBaselinesBatch,
   upsertCreatorProfileMetricsBatch

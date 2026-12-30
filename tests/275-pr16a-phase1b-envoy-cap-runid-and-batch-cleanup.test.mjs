@@ -3,7 +3,7 @@
  *
  * PR-16A Offline Behavioral Suite 3 (`<= 480 NL`, LF-only, 0 BOM, 0 `node:fs`, 0 public IPv4):
  *  (1) Stage 0 `runKeywordFleetDispatch` caps Phase 1B at `12` shards across Modes A, B, and C
- *      while preserving Pass-2 `<= 10`, Pass-3 `<= 5`, and active overnight collision `<= 4`.
+ *      while preserving Pass-2 `<= 10`, Pass-3 `<= 5`, and active overnight collision `<= 2`.
  *  (2) Stamps `github_run_id` across both normal and zero-task overnight `daily_pulse_manifest` rows,
  *      matching PR-16B Stage 8 `collectPhase1BTelemetry` (`scripts/lib/overnight-digest-queries.mjs`).
  *  (3) `ensurePhase1BWorkBatchesSeeded` atomically purges prior-run incomplete `phase1b_work_batches`
@@ -80,11 +80,11 @@ function makeDispatchMockSql({
 }
 
 describe('275.1 Stage 0 Phase 1B Envoy 12-Shard Cap Across Modes A/B/C & Preserved Sub-12 Caps', () => {
-  it('caps Modes A, B, and C at 12 Phase 1B shards while preserving Pass-2 <= 10, Pass-3 <= 5, and collision <= 4', async () => {
+  it('caps Modes A, B, and C at 12 Phase 1B shards while preserving Pass-2 <= 10, Pass-3 <= 5, and collision <= 2', async () => {
     // Mode A (keyword_sweep)
     const { sql: sqlA } = makeDispatchMockSql({ remaining: 50_000, kwCount: 60 });
     const outA = await runKeywordFleetDispatch({ sql: sqlA, env: { WORKSPACE_ID: '2', TRIGGER_SOURCE: 'overnight', ENABLE_SERP_HARVEST: 'true' } });
-    assert.deepEqual([outA.mode, outA.phase1bTaskCount, outA.laneBudget.maxShards], ['keyword_sweep', 12, 20]);
+    assert.deepEqual([outA.mode, outA.phase1bTaskCount, outA.laneBudget.maxShards], ['keyword_sweep', 12, 16]);
 
     // Mode B (pin_partition)
     const { sql: sqlB } = makeDispatchMockSql({ remaining: 12_000, kwCount: 1 });
@@ -112,13 +112,13 @@ describe('275.1 Stage 0 Phase 1B Envoy 12-Shard Cap Across Modes A/B/C & Preserv
     const outP3 = await runKeywordFleetDispatch({ sql: sqlP3, env: { WORKSPACE_ID: 'all', TRIGGER_SOURCE: 'overnight', ENABLE_SERP_HARVEST: 'false' } });
     assert.equal(outP3.phase1bTaskCount, 5, 'Overnight Pass-3 deferred cap <= 5 must be preserved');
 
-    // Preserved active overnight collision cap (<= 4) for daytime manual run
+    // Preserved active overnight collision cap (<= 2) for daytime manual run
     const { sql: sqlColl } = makeDispatchMockSql({
       remaining: 5_000, kwCount: 10,
       overnightHb: { stage: 'creator_sync', workflow: 'crawler-pipeline.yml', workspace_scope: 'all', github_run_id: 'ov-99', expires_at: new Date(Date.now() + 300_000).toISOString() }
     });
     const outColl = await runKeywordFleetDispatch({ sql: sqlColl, env: { WORKSPACE_ID: 'all', TRIGGER_SOURCE: 'manual', ENABLE_SERP_HARVEST: 'false' } });
-    assert.ok(outColl.laneBudget.maxShards <= 4 && outColl.phase1bTaskCount <= 4, 'Active overnight collision must still cap manual Phase 1B to <= 4');
+    assert.ok(outColl.laneBudget.maxShards <= 2 && outColl.phase1bTaskCount <= 2, 'Active overnight collision must still cap manual Phase 1B to <= 2');
   });
 });
 

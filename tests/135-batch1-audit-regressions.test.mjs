@@ -423,7 +423,7 @@ describe('135. Batch 1 — Adversarial Audit Regressions (P1 #1..#4 & P2)', () =
       env: { COOKIE_ENCRYPTION_KEY: TEST_ENCRYPTION_KEY_HEX, PINTEREST_COOKIE_PROBE_FN: async () => ({ valid: false, inconclusive: false, status: 401, error: 'HTTP_401' }) }
     });
     try {
-      const rSib = await sibApp.inject({ method: 'POST', url: '/api/workspaces/cookies/2/test', headers: AUTH(1) });
+      const rSib = await sibApp.inject({ method: 'POST', url: '/api/workspaces/cookies/2/test', headers: AUTH(1), payload: { execution_mode: 'direct' } });
       assert.equal(rSib.statusCode, 200, rSib.body);
       const b = rSib.json();
       assert.deepEqual(

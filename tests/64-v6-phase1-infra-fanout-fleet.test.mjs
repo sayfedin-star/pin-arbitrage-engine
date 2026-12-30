@@ -57,7 +57,7 @@ const mkDeferred = () => {
 describe('64. V6 Phase 1 Track 1 — Dual-Mode Infra, Zero-Secret Workflows, Singleflight Fan-Out & >40-Kw Fleet', () => {
   it('1. [CV-1/CV-2/VPS-1..3/S7-5] verifies live repo workflow hygiene and rejects synthetic regressions', async () => {
     const live = verifyWorkflowVaultAndDualModeHygiene(process.cwd());
-    assert.deepEqual([live.ok, live.workflowCount, live.errors.length], [true, 9, 0]);
+    assert.deepEqual([live.ok, live.workflowCount, live.errors.length], [true, 10, 0]);
 
     const mkBridge = () => [
       '      - uses: ./.github/actions/setup-db-bridge',

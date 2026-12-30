@@ -266,9 +266,11 @@ jobs:
           endpoint: '/api/cache/invalidate'
           event: 'creator_profile_metrics'
           scopes: '["creators", "watchlist", "pins", "folders", "pulse"]'
+          workspace-id: ${{ inputs.workspace_id || 'all' }}
+          folder-id: ${{ inputs.folder_id || '' }}
           timeout-seconds: '15'
           max-attempts: '3'
-          label: 'VPS global cache invalidation [creators,watchlist,pins,folders,pulse]'
+          label: 'VPS cache invalidation [creators,watchlist,pins,folders,pulse]'
 
   # ============================================================================
   # STAGE 3: Fail-Closed Terminal Gate

@@ -213,7 +213,7 @@ export async function persistTermKnowledgeWriteThrough(sql, entries, {
           AND (COALESCE(inc.interest_id, tk.interest_id) IS DISTINCT FROM tk.interest_id
             OR COALESCE(inc.search_volume, tk.search_volume) IS DISTINCT FROM tk.search_volume
             OR (jsonb_typeof(inc.seo_breadcrumbs) = 'array' AND jsonb_array_length(inc.seo_breadcrumbs) > 0 AND inc.seo_breadcrumbs IS DISTINCT FROM tk.seo_breadcrumbs)
-            OR tk.taxonomy_checked_at IS NULL OR tk.taxonomy_checked_at <= NOW() - INTERVAL '15 minutes')
+            OR tk.taxonomy_checked_at IS NULL OR tk.taxonomy_checked_at <= NOW() - INTERVAL '6 days')
         RETURNING tk.id;
       `;
       result.trackedUpdated += Array.isArray(tkRes) ? tkRes.length : 0;

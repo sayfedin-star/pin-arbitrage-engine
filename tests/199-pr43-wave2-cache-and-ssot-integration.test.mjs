@@ -273,22 +273,27 @@ describe('199.2 PR #43 Wave 2 Seam 2 — Unified 5x4 SSOT Delegation & Stage 4 W
     assert.equal(/candidate_graph_nodes/i.test(dryQ), false, 'linkEligibleSerpCreatorsToFoldersSql must strictly exclude candidate_graph_nodes');
   });
 
-  it('rejects synthetic creator-profile-metrics.yml missing "folders" cache invalidation scope', async () => {
+  it('rejects synthetic creator-profile-metrics.yml missing "folders" scope or scoped workspace-id/folder-id wiring', async () => {
     const bridge = [
       '      - uses: ./.github/actions/setup-db-bridge',
       '        env:\n          DATABASE_URL: ${{ secrets.DATABASE_URL }}',
       "        with:\n          api-secret-key: ${{ secrets.API_SECRET_KEY }}\n          app-public-url: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}"
     ].join('\n');
-    await withTempSyntheticRepo('pae-199-wf-', {
+    const mkCpm = (withBlock) => `env:\n  PG_POOL_MAX: '2'\njobs:\n  plan-metrics:\n    timeout-minutes: 30\n    steps:\n${bridge}\n  sync-metrics:\n    strategy:\n      max-parallel: 20\n    env:\n      PG_POOL_MAX: '1'\n    steps:\n${bridge}\n  finalize-and-notify:\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    steps:\n${bridge}\n      - run: node scripts/creator-profile-metrics.mjs --finalize\n      - uses: ./.github/actions/notify-fanout\n        with:\n          app-public-url: \${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}\n          api-secret-key: \${{ secrets.API_SECRET_KEY }}\n${withBlock}`;
+    const baseFiles = {
       '.github/actions/setup-db-bridge/action.yml': "runs:\n  using: 'node24'\n  main: 'main.mjs'\n  post: 'post.mjs'\n",
       '.github/actions/setup-db-bridge/main.mjs': 'export {};\n',
-      '.github/actions/setup-db-bridge/post.mjs': 'export {};\n',
-      '.github/workflows/creator-profile-metrics.yml': `env:\n  PG_POOL_MAX: '2'\njobs:\n  plan-metrics:\n    timeout-minutes: 30\n    steps:\n${bridge}\n  sync-metrics:\n    strategy:\n      max-parallel: 20\n    env:\n      PG_POOL_MAX: '1'\n    steps:\n${bridge}\n  finalize-and-notify:\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    steps:\n${bridge}\n      - run: node scripts/creator-profile-metrics.mjs --finalize\n      - uses: ./.github/actions/notify-fanout\n        with:\n          app-public-url: \${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}\n          api-secret-key: \${{ secrets.API_SECRET_KEY }}\n          scopes: '["creators","watchlist","pins","pulse"]'\n`
-    }, async (tmpRoot) => {
-      assert.throws(
-        () => verifyWorkflowVaultAndDualModeHygiene(tmpRoot),
-        (err) => err.message.includes('creator-profile-metrics.yml: cache invalidation missing scope "folders"')
-      );
-    });
+      '.github/actions/setup-db-bridge/post.mjs': 'export {};\n'
+    };
+    const cases = [
+      ["          scopes: '[\"creators\",\"watchlist\",\"pins\",\"pulse\"]'\n          workspace-id: ${{ inputs.workspace_id || 'all' }}\n          folder-id: ${{ inputs.folder_id || '' }}\n", 'creator-profile-metrics.yml: cache invalidation missing scope "folders"'],
+      ["          scopes: '[\"creators\",\"watchlist\",\"pins\",\"folders\",\"pulse\"]'\n          folder-id: ${{ inputs.folder_id || '' }}\n", 'must wire workspace-id:'],
+      ["          scopes: '[\"creators\",\"watchlist\",\"pins\",\"folders\",\"pulse\"]'\n          workspace-id: ${{ inputs.workspace_id || 'all' }}\n          folder-id: ${{ inputs.folder_id || '' }}\n          workspace-id-mode: 'raw'\n", 'must NOT set workspace-id-mode: raw']
+    ];
+    for (const [withBlock, expectedSubstr] of cases) {
+      await withTempSyntheticRepo('pae-199-wf-', { ...baseFiles, '.github/workflows/creator-profile-metrics.yml': mkCpm(withBlock) }, async (tmpRoot) => {
+        assert.throws(() => verifyWorkflowVaultAndDualModeHygiene(tmpRoot), (err) => err.message.includes(expectedSubstr));
+      });
+    }
   });
 });

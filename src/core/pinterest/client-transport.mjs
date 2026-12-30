@@ -71,20 +71,15 @@ export const STRICT_ZERO_COOKIE_URL_PATTERNS = Object.freeze([
 
 function isTrendsPostRequest(url, method) {
   if (String(method || 'GET').trim().toUpperCase() !== 'POST') return false;
-  try {
-    return new URL(String(url || '')).hostname.toLowerCase() === 'trends.pinterest.com';
-  } catch (_) {
-    return /^https?:\/\/trends\.pinterest\.com(?:\/|\?|#|$)/i.test(String(url || ''));
-  }
+  try { return new URL(String(url || '')).hostname.toLowerCase() === 'trends.pinterest.com'; }
+  catch (_) { return /^https?:\/\/trends\.pinterest\.com(?:\/|\?|#|$)/i.test(String(url || '')); }
 }
 
 export function formatPinterestAuthCookie(rawCookie) {
-  if (!rawCookie || typeof rawCookie !== 'string') return '';
-  const trimmed = rawCookie.trim();
+  const trimmed = typeof rawCookie === 'string' ? rawCookie.trim() : '';
   if (!trimmed) return '';
   const normalized = normalizePinterestCookie(trimmed, { authFlag: 1 });
-  if (!normalized || !normalized.includes('_auth=1')) return '';
-  return normalized;
+  return (normalized && normalized.includes('_auth=1')) ? normalized : '';
 }
 
 export const CANONICAL_FINGERPRINT = {
@@ -97,6 +92,39 @@ export const CANONICAL_FINGERPRINT = {
 function normalizeZone(rawZone) {
   const upper = String(rawZone || 'ZERO_COOKIE').trim().toUpperCase();
   return (upper === 'AUTH_COOKIE' || upper === 'AUTH_SESSION') ? 'AUTH_COOKIE' : 'ZERO_COOKIE';
+}
+
+export function isVpsRuntimeZeroAuthEgress(env = process.env) {
+  const eff = (env && typeof env === 'object') ? env : (typeof process !== 'undefined' ? process.env : null);
+  return String(eff?.PAE_VPS_RUNTIME || '').trim() === '1';
+}
+
+const TRENDS_SYNTHETIC_CSRF_COOKIE_RE = /^csrftoken=[0-9a-f]{16,128}$/i;
+const SESSION_OR_AUTH_COOKIE_RE = /(?:^|;\s*)(?:_pinterest_sess\s*=|_auth\s*=\s*1(?:\s*;|$))/i;
+
+function buildVpsAuthEgressBlockedError(detail = 'Authenticated Pinterest cookie egress is blocked on VPS runtime.') {
+  return Object.assign(new Error(detail), { status: 503, code: 'VPS_AUTH_COOKIE_EGRESS_BLOCKED' });
+}
+
+export function assertVpsZeroAuthCookieEgress({ zone, headers, url = '', method = '', env = process.env } = {}) {
+  if (!isVpsRuntimeZeroAuthEgress(env)) return;
+  if (normalizeZone(zone) === 'AUTH_COOKIE') throw buildVpsAuthEgressBlockedError();
+  const norm = normalizeHeadersToPlainObject(headers, { skipNullValues: true, stringifyPlainValues: true });
+  let cookieVal = '', csrfVal = '', cookieCount = 0, csrfCount = 0;
+  for (const [k, v] of Object.entries(norm)) {
+    const lower = k.toLowerCase();
+    const str = String(v ?? '').trim();
+    if (!str) continue;
+    if (lower === 'cookie') { cookieCount += 1; cookieVal = str; }
+    else if (lower === 'x-csrftoken') { csrfCount += 1; csrfVal = str; }
+  }
+  if (cookieCount === 0 && csrfCount === 0) return;
+  if (SESSION_OR_AUTH_COOKIE_RE.test(cookieVal)) throw buildVpsAuthEgressBlockedError();
+  const isValidTrendsCsrf = isTrendsPostRequest(url, method)
+    && cookieCount === 1 && csrfCount === 1
+    && TRENDS_SYNTHETIC_CSRF_COOKIE_RE.test(cookieVal)
+    && cookieVal.slice('csrftoken='.length) === csrfVal;
+  if (!isValidTrendsCsrf) throw buildVpsAuthEgressBlockedError();
 }
 
 function isBaseSearchBoardsUrl(url) {
@@ -339,22 +367,15 @@ function readResponseHeaderCaseInsensitive(res, lowerName) {
   const headers = res?.headers;
   if (!headers || typeof headers !== 'object') return null;
   if (typeof headers.get === 'function') return headers.get(lowerName) ?? null;
-  for (const [k, v] of Object.entries(headers)) {
-    if (String(k).toLowerCase() === lowerName) return v ?? null;
-  }
+  for (const [k, v] of Object.entries(headers)) if (String(k).toLowerCase() === lowerName) return v ?? null;
   return null;
 }
 
 export function extractRetryAfterHeader(res) {
   const retryAfter = readResponseHeaderCaseInsensitive(res, 'retry-after');
-  if (retryAfter !== null && retryAfter !== undefined && String(retryAfter).trim() !== '') {
-    return retryAfter;
-  }
+  if (retryAfter !== null && retryAfter !== undefined && String(retryAfter).trim() !== '') return retryAfter;
   const xRetryAfter = readResponseHeaderCaseInsensitive(res, 'x-retry-after');
-  if (xRetryAfter !== null && xRetryAfter !== undefined && String(xRetryAfter).trim() !== '') {
-    return xRetryAfter;
-  }
-  return null;
+  return (xRetryAfter !== null && xRetryAfter !== undefined && String(xRetryAfter).trim() !== '') ? xRetryAfter : null;
 }
 
 export function isPinterestRateLimitedHeader(res) {
@@ -365,30 +386,19 @@ export function isPinterestRateLimitedHeader(res) {
 }
 
 export function randomJitterMs(min = 2500, max = 4000) {
-  const low = Math.min(min, max);
-  const high = Math.max(min, max);
+  const low = Math.min(min, max), high = Math.max(min, max);
   return low + Math.floor(Math.random() * (high - low + 1));
 }
 
-export function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, Math.max(0, ms)));
-}
+export function sleep(ms) { return new Promise((resolve) => setTimeout(resolve, Math.max(0, ms))); }
 
 export function parseRetryAfterSeconds(headerValue, defaultSec = 3) {
   if (headerValue === null || headerValue === undefined || headerValue === '') return defaultSec;
-  if (typeof headerValue === 'number') {
-    return Number.isFinite(headerValue) && headerValue > 0 ? Math.max(1, Math.ceil(headerValue)) : defaultSec;
-  }
+  if (typeof headerValue === 'number') return Number.isFinite(headerValue) && headerValue > 0 ? Math.max(1, Math.ceil(headerValue)) : defaultSec;
   const trimmed = String(headerValue).trim();
   if (!trimmed) return defaultSec;
-  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
-    const num = Number(trimmed);
-    return Number.isFinite(num) && num > 0 ? Math.max(1, Math.ceil(num)) : defaultSec;
-  }
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) { const num = Number(trimmed); return Number.isFinite(num) && num > 0 ? Math.max(1, Math.ceil(num)) : defaultSec; }
   const parsedDate = Date.parse(trimmed);
-  if (!Number.isNaN(parsedDate)) {
-    const diff = Math.ceil((parsedDate - Date.now()) / 1000);
-    return diff > 0 ? diff : defaultSec;
-  }
+  if (!Number.isNaN(parsedDate)) { const diff = Math.ceil((parsedDate - Date.now()) / 1000); return diff > 0 ? diff : defaultSec; }
   return defaultSec;
 }

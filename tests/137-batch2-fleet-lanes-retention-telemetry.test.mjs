@@ -34,18 +34,18 @@ import { TWO_WORKSPACES_FIXTURE, createMockSql, makeTestApp, makeWsHeaders, with
 describe('137.1 Free-Tier 20-Runner Lane Budgets & PG_POOL_MAX=2 Fleet Parity', () => {
   it('enforces 2-regime resolveFleetLaneBudget caps across all 7 workflows and verifies PG_POOL_MAX tiers on all live workflows', () => {
     const dpSched = resolveFleetLaneBudget({ workflow: 'daily_pulse', env: { GITHUB_EVENT_NAME: 'schedule' } });
-    assert.deepEqual([dpSched.regime, dpSched.lane, dpSched.repoCap, dpSched.baseCap, dpSched.maxShards], ['overnight', 'overnight', 20, 20, 20]);
-    assert.equal(resolveFleetLaneBudget({ workflow: 'creator_sync', triggerSource: 'overnight' }).maxShards, 20);
+    assert.deepEqual([dpSched.regime, dpSched.lane, dpSched.repoCap, dpSched.baseCap, dpSched.maxShards], ['overnight', 'overnight', 20, 16, 16]);
+    assert.equal(resolveFleetLaneBudget({ workflow: 'creator_sync', triggerSource: 'overnight' }).maxShards, 16);
     for (const wf of ['taxonomy', 'creator_metrics', 'domain_intel']) {
       const b = resolveFleetLaneBudget({ workflow: wf, triggerSource: 'cron' });
-      assert.deepEqual([b.regime, b.lane, b.maxShards, b.maxConcurrentRunsPerWorkspace, b.repoCap], ['overnight', 'overnight', 20, 1, 20]);
+      assert.deepEqual([b.regime, b.lane, b.maxShards, b.maxConcurrentRunsPerWorkspace, b.repoCap], ['overnight', 'overnight', 16, 1, 20]);
     }
 
-    // Overnight tail lanes (scheduled_rehunt & overnight_tail): 20/20 overnight regime + 1 concurrent run/workspace
+    // Overnight tail lanes (scheduled_rehunt & overnight_tail): 16/20 overnight regime + 1 concurrent run/workspace
     const rehunt = resolveFleetLaneBudget({ workflow: 'newborn', runType: 'scheduled_rehunt' });
-    assert.deepEqual([rehunt.regime, rehunt.lane, rehunt.maxShards, rehunt.maxConcurrentRunsPerWorkspace], ['overnight', 'overnight_tail', 20, 1]);
+    assert.deepEqual([rehunt.regime, rehunt.lane, rehunt.maxShards, rehunt.maxConcurrentRunsPerWorkspace], ['overnight', 'overnight_tail', 16, 1]);
     const tailBudget = resolveFleetLaneBudget({ workflow: 'related_pins', triggerSource: 'overnight_tail' });
-    assert.deepEqual([tailBudget.regime, tailBudget.lane, tailBudget.maxShards, tailBudget.maxConcurrentRunsPerWorkspace], ['overnight', 'overnight_tail', 20, 1]);
+    assert.deepEqual([tailBudget.regime, tailBudget.lane, tailBudget.maxShards, tailBudget.maxConcurrentRunsPerWorkspace], ['overnight', 'overnight_tail', 16, 1]);
 
     // Fanout lane: 6 shards each (3 simultaneous prongs = 18 <= 20 free-tier cap!)
     const fanSum = ['creator_metrics', 'domain_intel', 'taxonomy']
@@ -61,10 +61,10 @@ describe('137.1 Free-Tier 20-Runner Lane Budgets & PG_POOL_MAX=2 Fleet Parity', 
     assert.equal(resolveFleetLaneBudget({ workflow: 'creator_sync', keywordCount: 500 }).maxShards, 20);
     assert.equal(resolveFleetLaneBudget({ workflow: 'related_pins', triggerSource: 'manual' }).maxShards, 20);
 
-    // Live workflow audit confirms 9 workflows, 26 DB jobs, and 0 violations
+    // Live workflow audit confirms 10 workflows, 27 DB jobs, and 0 violations
     const audit = verifyWorkflowVaultAndDualModeHygiene(process.cwd());
     assert.equal(audit.ok, true, `Workflow hygiene failed: ${audit.errors.join(' | ')}`);
-    assert.deepEqual([audit.workflowCount, audit.dbJobCount], [9, 26]);
+    assert.deepEqual([audit.workflowCount, audit.dbJobCount], [10, 27]);
   });
 });
 

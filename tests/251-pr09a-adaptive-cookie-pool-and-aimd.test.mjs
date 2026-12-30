@@ -44,7 +44,7 @@ import { computePerWorkerPacingRps } from '../src/modules/workspaces/cookie-flee
 import {
   COOKIE_PROBE_TIMEOUT_MS,
   defaultLivePinterestCookieProbe
-} from '../src/routes/workspaces-cookie-probe.mjs';
+} from '../src/modules/workspaces/cookie-probe.mjs';
 import { encryptSecret, buildWorkspaceCookieAad } from '../src/lib/secret-crypto.mjs';
 import { sleepAbortable } from '../src/utils.mjs';
 import { PAE_SHELL_TEXT } from '../src/ui/shell-asset.mjs';
@@ -403,7 +403,7 @@ describe('251.5 Probe Semaphore(4), 8s Timeout, 500ms 412 Retry & Settings UI Au
           }
         }
       }, async (app) => {
-        const res = await app.inject({ method: 'POST', url: '/api/workspaces/cookies/test', headers: { 'x-api-key': TEST_API_KEY }, payload: {} });
+        const res = await app.inject({ method: 'POST', url: '/api/workspaces/cookies/test', headers: { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' }, payload: { execution_mode: 'direct' } });
         assert.equal(res.statusCode, 200);
         const body = res.json();
         assert.ok(peakInFlight >= 2 && peakInFlight <= 4, `Semaphore(4) peak must be in [2..4], got ${peakInFlight}`);

@@ -18,7 +18,9 @@ const STAGE_FINALIZE_GATE_SPECS = Object.freeze({
   'crawler-pipeline.yml': ['dispatch', 'crawl-fleet', 'consolidate'],
   'taxonomy-harvester.yml': ['plan-fleet', 'harvest-shard', 'finalize-and-notify'],
   'creator-profile-metrics.yml': ['plan-metrics', 'sync-metrics', 'finalize-and-notify'],
-  'domain-intelligence.yml': ['plan-domains', 'enrich-domains', 'notify-cache']
+  'domain-intelligence.yml': ['plan-domains', 'enrich-domains', 'notify-cache'],
+  'newborn-hunter.yml': ['dispatch', 'hunter-fleet', 'consolidate'],
+  'related-pins-crawler.yml': ['check-seeds', 'crawl-seeds', 'plan-enrich', 'enrich-candidates', 'consolidate']
 });
 const OVERNIGHT_TOGGLE_OUTPUTS = Object.freeze([
   'run_stage2_creator_sync', 'stage2_has_due', 'run_stage3_taxonomy', 'run_stage4_creator_metrics', 'run_stage5_domain_intel'

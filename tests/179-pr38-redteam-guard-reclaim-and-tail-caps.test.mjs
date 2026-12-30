@@ -4,8 +4,8 @@
  * PR #38 Red-Team Remediation Regression Suite (`<= 490 NL`, 0 `node:fs`, Node 24 ref-safe):
  * - 179.1 [P1-1 & P1-2 store]: Atomic expired / `cancelled` / `preflight_failed` run_guard reclaim
  * - 179.2 [P1-5 guard]: `syncStage0OvernightHeartbeatOrCap` `overnight_tail` exemption & heartbeat preservation
- * - 179.3 [P1-5 related-pins]: `cluster-intel-runner.mjs` (`plan-crawl` & `plan-enrich`) manual <= 4 vs `overnight_tail` uncapped
- * - 179.4 [P1-5 newborn]: `newborn-fleet-dispatch.mjs` (`db_run` & `auto_cycle`) manual <= 4 vs `overnight_tail` uncapped
+ * - 179.3 [P1-5 related-pins]: `cluster-intel-runner.mjs` (`plan-crawl` & `plan-enrich`) manual <= 2 vs `overnight_tail` uncapped
+ * - 179.4 [P1-5 newborn]: `newborn-fleet-dispatch.mjs` (`db_run` & `auto_cycle`) manual <= 2 vs `overnight_tail` uncapped
  * - 179.5 [P2-3 manifest]: `keyword-fleet-manifest.mjs` 24-hour TTL across snapshot, soft-wall-clock, and deferral writes
  */
 
@@ -179,13 +179,13 @@ describe('179.2 [P1-5] syncStage0OvernightHeartbeatOrCap Exempts overnight_tail 
     });
     assert.deepEqual(
       { maxShards: manualSync.maxShards, capped: manualSync.capped, overnightActive: manualSync.overnightActive, activeStage: manualSync.activeStage },
-      { maxShards: 4, capped: true, overnightActive: true, activeStage: 'maintenance_retention' }
+      { maxShards: 2, capped: true, overnightActive: true, activeStage: 'maintenance_retention' }
     );
   });
 });
 
-describe('179.3 [P1-5] Related Pins Stage 0 (plan-crawl & plan-enrich) <= 4 Manual Cap vs overnight_tail Uncapped', () => {
-  it('caps manual plan-crawl and plan-enrich to <= 4 shards while overnight is active and leaves overnight_tail uncapped', async () => {
+describe('179.3 [P1-5] Related Pins Stage 0 (plan-crawl & plan-enrich) <= 2 Manual Cap vs overnight_tail Uncapped', () => {
+  it('caps manual plan-crawl and plan-enrich to <= 2 shards while overnight is active and leaves overnight_tail uncapped', async () => {
     const nowMs = Date.now();
     const seeds20 = Array.from({ length: 20 }, (_, i) => ({
       pin_id: String(700000000000 + i), workspace_id: 1, label: `Seed ${i + 1}`, max_pages: 60, campaign_links: []
@@ -207,21 +207,21 @@ describe('179.3 [P1-5] Related Pins Stage 0 (plan-crawl & plan-enrich) <= 4 Manu
     );
 
     const crawlManual = await runPlan('plan-crawl', 'manual');
-    assert.deepEqual([crawlManual.maxShards, crawlManual.shardCount], [4, 4]);
+    assert.deepEqual([crawlManual.maxShards, crawlManual.shardCount], [2, 2]);
 
     const enrichManual = await runPlan('plan-enrich', 'manual');
-    assert.deepEqual([enrichManual.maxShards, enrichManual.enrichShardCount], [4, 4]);
+    assert.deepEqual([enrichManual.maxShards, enrichManual.enrichShardCount], [2, 2]);
 
     const crawlTail = await runPlan('plan-crawl', 'overnight_tail');
-    assert.ok(crawlTail.maxShards > 4 && crawlTail.shardCount > 4, `Expected overnight_tail crawl uncapped, got ${crawlTail.shardCount}/${crawlTail.maxShards}`);
+    assert.ok(crawlTail.maxShards > 2 && crawlTail.shardCount > 2, `Expected overnight_tail crawl uncapped, got ${crawlTail.shardCount}/${crawlTail.maxShards}`);
 
     const enrichTail = await runPlan('plan-enrich', 'overnight_tail');
-    assert.ok(enrichTail.maxShards > 4 && enrichTail.enrichShardCount > 4, `Expected overnight_tail enrich uncapped, got ${enrichTail.enrichShardCount}/${enrichTail.maxShards}`);
+    assert.ok(enrichTail.maxShards > 2 && enrichTail.enrichShardCount > 2, `Expected overnight_tail enrich uncapped, got ${enrichTail.enrichShardCount}/${enrichTail.maxShards}`);
   });
 });
 
-describe('179.4 [P1-5] Newborn Stage 0 (db_run & auto_cycle) <= 4 Manual Cap vs overnight_tail Uncapped', () => {
-  it('caps manual db_run and multi-workspace auto_cycle to <= 4 shards during active overnight while keeping overnight_tail uncapped', async () => {
+describe('179.4 [P1-5] Newborn Stage 0 (db_run & auto_cycle) <= 2 Manual Cap vs overnight_tail Uncapped', () => {
+  it('caps manual db_run and multi-workspace auto_cycle to <= 2 shards during active overnight while keeping overnight_tail uncapped', async () => {
     const nowMs = Date.now();
     const manyKeywords = Array.from({ length: 16 }, (_, i) => `cozy autumn lamp ${i + 1}`);
     const wsIds6 = [1, 2, 3, 4, 5, 6];
@@ -253,26 +253,26 @@ describe('179.4 [P1-5] Newborn Stage 0 (db_run & auto_cycle) <= 4 Manual Cap vs 
       sql, parsedArgs: { targetMode: 'db_run', runId: 501, workspaceId: 1, shards: 12 },
       env: { TRIGGER_SOURCE: 'manual' }, nowMs: nowMs + 1000
     });
-    assert.equal(dbManual.taskCount, 4, `Expected manual db_run capped to 4 shards, got ${dbManual.taskCount}`);
+    assert.equal(dbManual.taskCount, 2, `Expected manual db_run capped to 2 shards, got ${dbManual.taskCount}`);
 
     const dbTail = await runNewbornFleetDispatch({
       sql, parsedArgs: { targetMode: 'db_run', runId: 501, workspaceId: 1, shards: 12 },
       env: { TRIGGER_SOURCE: 'overnight_tail' }, nowMs: nowMs + 1000
     });
-    assert.ok(dbTail.taskCount > 4, `Expected overnight_tail db_run uncapped (>4), got ${dbTail.taskCount}`);
+    assert.ok(dbTail.taskCount > 2, `Expected overnight_tail db_run uncapped (>2), got ${dbTail.taskCount}`);
 
-    // auto_cycle across 6 active workspaces (each requesting 4 shards = 24 desired) -> manual MUST cap <= 4!
+    // auto_cycle across 6 active workspaces (each requesting 4 shards = 24 desired) -> manual MUST cap <= 2!
     const autoManual = await runNewbornFleetDispatch({
       sql, parsedArgs: { targetMode: 'discovery', workspaceId: null, seedQueries: manyKeywords, shards: 4 },
       env: { TRIGGER_SOURCE: 'manual' }, nowMs: nowMs + 1000
     });
-    assert.equal(autoManual.taskCount, 4, `Expected manual auto_cycle capped to 4 even across 6 workspaces, got ${autoManual.taskCount}`);
+    assert.equal(autoManual.taskCount, 2, `Expected manual auto_cycle capped to 2 even across 6 workspaces, got ${autoManual.taskCount}`);
 
     const autoTail = await runNewbornFleetDispatch({
       sql, parsedArgs: { targetMode: 'discovery', workspaceId: null, seedQueries: manyKeywords, shards: 4 },
       env: { TRIGGER_SOURCE: 'overnight_tail' }, nowMs: nowMs + 1000
     });
-    assert.ok(autoTail.taskCount > 4, `Expected overnight_tail auto_cycle uncapped (>4), got ${autoTail.taskCount}`);
+    assert.ok(autoTail.taskCount > 2, `Expected overnight_tail auto_cycle uncapped (>2), got ${autoTail.taskCount}`);
   });
 });
 

@@ -1,7 +1,7 @@
 /**
  * Canonical GitHub Actions Workflow Dispatch Schemas (`src/http/github-workflow-schemas.mjs`)
  *
- * Layer-0 pure schema SSOT for all 9 repository workflows (zero imports, zero cycles).
+ * Layer-0 pure schema SSOT for all 10 repository workflows (zero imports, zero cycles).
  * Shared by `src/http/github-workflow.mjs` for fail-closed choice, declared-input, and boolean guards.
  */
 
@@ -37,6 +37,7 @@ export const VALID_WORKFLOW_CHOICES = Object.freeze({
   'overnight-orchestrator.yml': Object.freeze({
     trigger_origin: Object.freeze(['manual', 'wake_shield_cron', 'github_schedule'])
   }),
+  'cookie-probe.yml': Object.freeze({}),
   'ci.yml': Object.freeze({
     mode: Object.freeze(['verify_only', 'deploy_and_verify'])
   })
@@ -69,6 +70,7 @@ export const DECLARED_WORKFLOW_INPUTS = Object.freeze({
     'mode', 'workspace_id', 'folder_id', 'max_limit', 'force_refresh', 'skip_wakeup', 'trigger_source'
   ]),
   'overnight-orchestrator.yml': new Set(['workspace_id', 'trigger_origin', 'scheduled_for_utc', 'claim_daily_guard']),
+  'cookie-probe.yml': new Set(['workspace_id', 'cookie_id']),
   'ci.yml': new Set(['mode'])
 });
 

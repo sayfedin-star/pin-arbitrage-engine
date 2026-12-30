@@ -16,10 +16,8 @@ import {
 import {
   domainFactsEligibleBatchCteSql,
   queryEligibleDomainFactsBatch,
-  buildFolderExternalDomainsCteSql,
-  buildRollupExternalDomainsCteSql,
-  buildWsExternalDomainsCteSql,
-  buildGlobalExternalDomainsCteSql
+  buildScopedPinBackedExternalDomainsSql,
+  buildRollupExternalDomainsCteSql
 } from './enrichment-due-sql.mjs';
 
 export { runDomainCandidateBatch };
@@ -91,10 +89,13 @@ export async function queryDomainsWithDossierSet(sql, workspaceId, candidateDoma
 export function buildWorkspaceExternalDomainsCteSql(workspaceId = null, { folderId = null, useRollupSource = false } = {}) {
   const wid = parseStrictPositiveInt(workspaceId);
   const fid = parseStrictPositiveInt(folderId);
-  if (fid !== null) return buildFolderExternalDomainsCteSql(fid, wid);
-  if (useRollupSource) return buildRollupExternalDomainsCteSql(wid);
-  if (wid !== null) return buildWsExternalDomainsCteSql(wid);
-  return buildGlobalExternalDomainsCteSql();
+  if (fid === null && useRollupSource) return buildRollupExternalDomainsCteSql(wid);
+  return buildScopedPinBackedExternalDomainsSql({
+    workspaceId: wid,
+    folderId: fid,
+    includeDirectDomains: true,
+    includeWorkspaceId: false
+  });
 }
 
 /**

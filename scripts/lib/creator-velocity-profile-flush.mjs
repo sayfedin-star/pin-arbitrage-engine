@@ -7,11 +7,12 @@
  */
 
 import { jsonbParam } from '../../src/db/client.mjs';
+import { creatorPositiveTelemetrySql } from '../../src/lib/sql-guards.mjs';
 import {
   buildCreatorCeilingExprSql,
   buildCreatorCeilingDeltaExprSql
 } from '../../src/modules/creators/competitors-snapshot-upsert-sql.mjs';
-import { toCanonicalFleetProfileFields } from './creator-profile-metrics-record.mjs';
+import { toCanonicalFleetProfileFields } from '../../src/modules/creators/creator-profile-metric-builder.mjs';
 import { toPositiveIntOrNull } from './fleet-matrix.mjs';
 
 /**
@@ -48,7 +49,7 @@ export async function flushCreatorProfilesChunk(targetSql, sortedChunk) {
   const pinsExpr = () => targetSql`GREATEST(cp.total_pins, COALESCE(u.total_pins, 0))`;
   const boardsExpr = () => targetSql`GREATEST(cp.total_boards, COALESCE(u.total_boards, 0))`;
   const followingExpr = () => targetSql`GREATEST(cp.following_count, COALESCE(u.following_count, 0))`;
-  const positiveTelemetrySql = () => targetSql`((COALESCE(u.monthly_reach, 0) > 0 OR COALESCE(u.profile_views, 0) > 0) AND NOT (COALESCE(u.monthly_reach, 0) = 1 AND COALESCE(u.profile_views, 0) = 1))`;
+  const positiveTelemetrySql = () => creatorPositiveTelemetrySql(targetSql, 'u', { coalesce: true });
   return targetSql`
     WITH incoming AS (
       SELECT *

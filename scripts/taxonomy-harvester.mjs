@@ -238,7 +238,7 @@ async function runFromManifest({
       try {
         await withShortManagedSqlFn(`pae-taxonomy-sig-s${workerSlot}of${workerTotal}`, (sql) => (
           recordSignalFn(sql, {
-            key: manifestKey, country: effCountry, softWallClockHit: summary.soft_wall_clock_hit,
+            key: manifestKey, country: effCountry, workerIndex, softWallClockHit: summary.soft_wall_clock_hit,
             rateLimited: summary.rate_limited, aborted: summary.aborted,
             transientErrors: summary.transient_errors, remainingUnprocessed: summary.remaining_unprocessed
           })

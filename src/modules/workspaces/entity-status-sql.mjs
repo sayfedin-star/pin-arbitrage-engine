@@ -1,7 +1,7 @@
 /**
  * src/modules/workspaces/entity-status-sql.mjs
  *
- * Kernel 2 — Entity Lifecycle & Creator Attribution SQL Builders (`Layer 3`, `< 200 NL`).
+ * Kernel 2 — Entity Lifecycle & Creator Attribution SQL Builders (`Layer 3`, `<= 270 NL`).
  * Resolves `{ has_creator_studio, is_campaign_tracked, is_watchlisted, account_kind, profile_status }`
  * across `Saved By`, `Origin Creator`, and `Official Domain Owner` using `competitor_profiles.profile_status`.
  */
@@ -161,7 +161,7 @@ export function creatorAttributionFlagsSql(sql, {
           'account_kind', CASE WHEN st.profile_status = 'personal' THEN 'personal' ELSE 'business' END,
           'profile_status', st.profile_status
         )
-        FROM (SELECT (${raw(profStatusRaw)})::text AS profile_status) st
+        FROM (SELECT (${raw(profStatusRaw)})::text AS profile_status OFFSET 0) st
       )`;
     }
 
@@ -187,7 +187,102 @@ export function creatorAttributionFlagsSql(sql, {
           WHEN (${raw(personalHintRaw)}) IS TRUE OR (${raw(cacheOnlyPersonalRaw)}) THEN 'personal'
           ELSE 'active'
         END)::text AS profile_status
+        OFFSET 0
       ) st
     )`;
   });
+}
+
+/**
+ * Set-based Kernel 2 Creator Attribution Batch SQL Builder (`0` correlated SubPlans/InitPlans,
+ * `0` Seq Scans). Computes `(clean_handle, has_creator_studio, creator_is_personal,
+ * creator_is_removed_404, creator_profile_status)` over `handlesCte` using a single
+ * `LEFT JOIN competitor_profiles`, single `LEFT JOIN trends_cache` (`trends_cache_pkey`),
+ * and grouped index-backed joins on `folder_competitor_items` (`idx_fci_ws_comp`) &
+ * `workspace_watchlist` unique `(workspace_id, entity_type, entity_key)`.
+ */
+export function buildCreatorAttributionBatchSql(sql, {
+  handlesCte,
+  handleCol = 'clean_handle',
+  workspaceId = DEFAULT_WORKSPACE_ID
+} = {}) {
+  const cteName = assertSafeTableAlias(handlesCte);
+  const colName = assertSafeTableAlias(handleCol);
+  const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
+
+  return buildSqlOrFrag(sql, (t, raw) => t`
+    SELECT _cab.*
+    FROM (
+      WITH _cab_base AS MATERIALIZED (
+        SELECT
+          h.clean_handle,
+          cp.id AS competitor_id,
+          cp.deleted_at,
+          CASE
+            WHEN cp.id IS NOT NULL AND (cp.profile_status = 'removed_404' OR cp.deleted_at IS NOT NULL) THEN 'removed_404'
+            WHEN (cp.profile_status = 'personal') IS TRUE OR (
+              tc_np.filter_key IS NOT NULL
+              AND jsonb_typeof(tc_np.payload) = 'object'
+              AND (
+                tc_np.payload->>'classification' = 'personal'
+                OR (CASE
+                  WHEN jsonb_typeof(tc_np.payload->'is_personal_account') = 'boolean' THEN (tc_np.payload->>'is_personal_account')::boolean
+                  ELSE LOWER(COALESCE(tc_np.payload->>'is_personal_account', '')) = 'true'
+                END) IS TRUE
+              )
+            ) THEN 'personal'
+            ELSE COALESCE(NULLIF(cp.profile_status, ''), 'active')
+          END::text AS creator_profile_status
+        FROM (
+          SELECT DISTINCT src.${raw(colName)} AS clean_handle
+          FROM ${raw(cteName)} src
+          WHERE src.${raw(colName)} IS NOT NULL
+        ) h
+        LEFT JOIN competitor_profiles cp ON cp.username = h.clean_handle
+        LEFT JOIN trends_cache tc_np
+          ON tc_np.cache_kind = ${raw(CREATOR_NON_BUSINESS_KIND_SQL)}
+         AND tc_np.country = 'GL'
+         AND tc_np.filter_key = h.clean_handle
+         AND tc_np.expires_at > NOW()
+      ),
+      _cab_fci AS (
+        SELECT fci.competitor_id
+        FROM _cab_base b
+        JOIN folder_competitor_items fci
+          ON fci.workspace_id = ${wid}
+         AND fci.competitor_id = b.competitor_id
+         AND fci.is_active = TRUE
+        WHERE b.competitor_id IS NOT NULL
+          AND b.deleted_at IS NULL
+          AND b.creator_profile_status = 'active'
+        GROUP BY fci.competitor_id
+      ),
+      _cab_ww AS (
+        SELECT ww.entity_key AS clean_handle
+        FROM _cab_base b
+        JOIN workspace_watchlist ww
+          ON ww.workspace_id = ${wid}
+         AND ww.entity_type = 'creator'
+         AND ww.entity_key = b.clean_handle
+        WHERE b.competitor_id IS NOT NULL
+          AND b.deleted_at IS NULL
+          AND b.creator_profile_status = 'active'
+        GROUP BY ww.entity_key
+      )
+      SELECT
+        b.clean_handle,
+        (
+          b.competitor_id IS NOT NULL
+          AND b.deleted_at IS NULL
+          AND b.creator_profile_status = 'active'
+          AND (fci_agg.competitor_id IS NOT NULL OR ww_agg.clean_handle IS NOT NULL)
+        ) AS has_creator_studio,
+        (b.creator_profile_status = 'personal') AS creator_is_personal,
+        (b.creator_profile_status = 'removed_404') AS creator_is_removed_404,
+        b.creator_profile_status
+      FROM _cab_base b
+      LEFT JOIN _cab_fci fci_agg ON fci_agg.competitor_id = b.competitor_id
+      LEFT JOIN _cab_ww ww_agg ON ww_agg.clean_handle = b.clean_handle
+    ) _cab
+  `);
 }

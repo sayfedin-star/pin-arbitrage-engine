@@ -210,7 +210,7 @@ describe('107C. Settings Workspace Guards, zone_a_guard (0 Cookie Bytes) & Copy 
 
       // POST /cookies adds a healthy pool cookie (201), POST /cookies/test & DELETE /cookies return fresh zone_a_guard
       const postC = await app.inject({ method: 'POST', url: '/api/workspaces/cookies', headers: AUTH(2), payload: { cookie: secretVal2 } });
-      const testC = await app.inject({ method: 'POST', url: '/api/workspaces/cookies/test', headers: AUTH(2), payload: {} });
+      const testC = await app.inject({ method: 'POST', url: '/api/workspaces/cookies/test', headers: AUTH(2), payload: { execution_mode: 'direct' } });
       const delC = await app.inject({ method: 'DELETE', url: '/api/workspaces/cookies', headers: AUTH(2) });
       assert.deepEqual([postC.statusCode, postC.json().zone_a_guard.is_cooling_down, postC.json().zone_a_guard.parallel_mode, postC.json().zone_a_guard.daily_requests], [201, false, true, 77]);
       assert.deepEqual([delC.statusCode, delC.json().zone_a_guard.is_cooling_down, delC.json().zone_a_guard.parallel_mode], [200, false, true]);

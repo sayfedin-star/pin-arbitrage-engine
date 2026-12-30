@@ -5,7 +5,7 @@
  * - `GET / POST /api/newborn/launchpad`
  * - `GET /api/newborn/idea-intelligence`
  * - `POST /api/newborn/cluster/build`
- * - `POST /api/newborn/cluster/enrich` (Hybrid: Fleet 202 default, explicit Direct when 1..9)
+ * - `POST /api/newborn/cluster/enrich` (Zero-VPS-Egress SSOT: Fleet 202 in production)
  * - `POST /api/newborn/cluster/hunt`
  */
 
@@ -53,7 +53,6 @@ import {
 } from './newborn-cluster-guards.mjs';
 
 const MAX_CLUSTER_HUNT_KEYWORDS = 500;
-const MAX_DIRECT_ENRICH_KEYWORDS = 10;
 const VALID_CAPSULE_MODES = new Set(['smart_compound', 'raw_capsule']);
 const INVALID_COUNTRY_MSG = 'Invalid country code. Must be a 2-letter ISO-3166 alpha-2 code (e.g. US).';
 const buildRouterOpts = (env) => ({ env, ...(typeof env?.NEWBORN_FETCH_IMPL === 'function' ? { fetchImpl: env.NEWBORN_FETCH_IMPL } : {}) });
@@ -223,7 +222,7 @@ export function registerNewbornClusterRoutes(app, { dispatchHuntExecution }) {
     }
   });
 
-  // 3B. POST /api/newborn/cluster/enrich (Fleet 202 default; Direct allowed when targeted count <= 10)
+  // 3B. POST /api/newborn/cluster/enrich (Fleet 202 default; Direct strictly test/opt-in via resolveEffectiveExecutionMode)
   app.post('/api/newborn/cluster/enrich', async (request, reply) => {
     const { sql, workspaceId, env } = request.paeApi;
     const body = await request.json().catch(() => ({}));
@@ -236,8 +235,7 @@ export function registerNewbornClusterRoutes(app, { dispatchHuntExecution }) {
         return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer batch_limit is required.' }, 400, -1);
       }
       const rawExecMode = body?.execution_mode ?? body?.executionMode;
-      resolveEffectiveExecutionMode({ requestedMode: rawExecMode ?? null, env });
-      const normReqExec = typeof rawExecMode === 'string' ? rawExecMode.trim().toLowerCase() : '';
+      const execMode = resolveEffectiveExecutionMode({ requestedMode: rawExecMode ?? null, env });
 
       const rawRetry = Array.isArray(body?.retry_keywords) ? body.retry_keywords : (Array.isArray(body?.retryKeywords) ? body.retryKeywords : null);
       if (rawRetry && rawRetry.some((v) => v !== null && v !== undefined && typeof v !== 'string' && typeof v !== 'number')) {
@@ -256,19 +254,6 @@ export function registerNewbornClusterRoutes(app, { dispatchHuntExecution }) {
           ? (counts.failed || Number(clusterRow.failed_volume_count || 0))
           : (counts.total > 0 ? counts.remaining : Number(clusterRow.remaining_unenriched_count || 0)));
       const targetedCount = parsedBatchLimit !== null ? Math.min(rawTargetedCount, parsedBatchLimit) : rawTargetedCount;
-
-      if (normReqExec === 'direct' && targetedCount > MAX_DIRECT_ENRICH_KEYWORDS) {
-        return jsonResponse({
-          success: false,
-          error: 'DIRECT_ENRICH_LIMIT_EXCEEDED',
-          message: `Direct VPS enrichment is limited to ${MAX_DIRECT_ENRICH_KEYWORDS} keywords (targeted ${targetedCount}). Use Fleet (Background) mode instead.`
-        }, 400, -1);
-      }
-      const execMode = resolveEffectiveExecutionMode({
-        requestedMode: rawExecMode ?? null,
-        allowBoundedDirect: normReqExec === 'direct' && targetedCount <= MAX_DIRECT_ENRICH_KEYWORDS,
-        env
-      });
 
       if (execMode === 'direct') {
         const cb = await checkClusterCircuitBreakers(env);

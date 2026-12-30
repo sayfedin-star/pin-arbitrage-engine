@@ -451,7 +451,7 @@ describe('109E. Track D Relational newborn_cluster_keywords, Global Knowledge SS
     const syncedHeader = syncSeedIdeaPageFromCanonicalRow({ found: true, weekly_change: 10 }, 'autumn porch', { volume: 64000, weekly_change: 50, monthly_change: 88, yearly_change: 650, predicted_90d_growth: 50, predicted_peak_date: '2026-11-15', last_enriched_at: '2026-12-02T12:00:00Z' });
     assert.deepEqual([syncedHeader.internal_search_count, syncedHeader.weekly_change, syncedHeader.predicted_90d_growth, syncedHeader.predicted_peak_date], [64000, 50, 50, '2026-11-15']);
 
-    // HTTP routes: GET /clusters/:id, GET /clusters/:id/keywords (< 65 KiB), POST /cluster/enrich (Fleet 202 default + Direct <=9 / >9 400)
+    // HTTP routes: GET /clusters/:id, GET /clusters/:id/keywords (< 65 KiB), POST /cluster/enrich (Fleet 202 default + prod forces Fleet even on execution_mode=direct)
     let pendingMockCount = 12;
     const routeSql = createMockSql((q) => {
       if (/FROM workspaces w/i.test(q)) return [{ id: 1, name: 'WS1', slug: 'ws1', icon: 'briefcase', is_default: true, campaign_count: 1 }];
@@ -478,8 +478,13 @@ describe('109E. Track D Relational newborn_cluster_keywords, Global Knowledge SS
         const rFleet = await app.inject({ method: 'POST', url: '/api/newborn/cluster/enrich', headers: hdr, payload: JSON.stringify({ cluster_id: 55 }) });
         assert.deepEqual([rFleet.statusCode, rFleet.json().queued, rFleet.json().mode, dispatches[0].inputs.mode, dispatches[0].inputs.cluster_id, dispatches[0].inputs.country], [202, true, 'cluster_sync', 'cluster_sync', '55', 'GB']);
       });
-      const rDirectTooMany = await app.inject({ method: 'POST', url: '/api/newborn/cluster/enrich', headers: hdr, payload: JSON.stringify({ cluster_id: 55, execution_mode: 'direct' }) });
-      assert.deepEqual([rDirectTooMany.statusCode, rDirectTooMany.json().error], [400, 'DIRECT_ENRICH_LIMIT_EXCEEDED']);
+      const prodApp = makeTestApp({ sql: routeSql, env: { NODE_ENV: 'production', GITHUB_TOKEN: 'ghp_test', GITHUB_REPOSITORY: 'owner/repo' } });
+      try {
+        await withMockedGlobalFetch(async (_url, init) => { dispatches.push(JSON.parse(init.body)); return new Response(null, { status: 204 }); }, async () => {
+          const rProdDirect = await prodApp.inject({ method: 'POST', url: '/api/newborn/cluster/enrich', headers: hdr, payload: JSON.stringify({ cluster_id: 55, execution_mode: 'direct' }) });
+          assert.deepEqual([rProdDirect.statusCode, rProdDirect.json().queued, rProdDirect.json().execution_mode, dispatches.length], [202, true, 'fleet', 2]);
+        });
+      } finally { await prodApp.close(); }
     } finally { await app.close(); }
   });
 });

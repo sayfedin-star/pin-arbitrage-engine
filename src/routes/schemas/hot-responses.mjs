@@ -183,6 +183,18 @@ const COOKIE_STATUS_SHARED_PROPS = {
 
 export const WORKSPACE_COOKIE_STATUS_200_SCHEMA = closedObject(COOKIE_STATUS_SHARED_PROPS);
 
+export const WORKSPACE_COOKIE_PROBE_202_SCHEMA = closedObject({
+  ...COOKIE_STATUS_SHARED_PROPS,
+  queued: BOOL,
+  execution_mode: STR,
+  workflow: STR,
+  probe_requested_at: STR,
+  target_cookie_id: NULLABLE_INT,
+  overnight_active: NULLABLE_BOOL,
+  shard_cap: NULLABLE_INT,
+  message: NULLABLE_STR
+});
+
 export const WORKSPACE_COOKIES_LIST_200_SCHEMA = closedObject({
   ...COOKIE_STATUS_SHARED_PROPS,
   cookies: { type: 'array', items: closedObject(POOL_COOKIE_ITEM_PROPS) }

@@ -109,11 +109,12 @@ export async function runWorkspaceCookieLiveProbeTests() {
         assert.equal(saveRes.json().cookie_health, 'untested');
         assert.equal(saveRes.body.includes(rawSecretToken), false);
 
-        // 2. untested -> valid
+        // 2. untested -> valid (explicit test-env direct probe)
         const validRes = await missingApp.inject({
           method: 'POST',
           url: '/api/workspaces/cookies/test',
-          headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2' }
+          headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2', 'content-type': 'application/json' },
+          payload: { execution_mode: 'direct' }
         });
         assert.equal(validRes.statusCode, 200);
         assert.match(String(validRes.headers['cache-control'] || ''), /no-store/i);
@@ -144,7 +145,8 @@ export async function runWorkspaceCookieLiveProbeTests() {
         const expRes = await expiredApp.inject({
           method: 'POST',
           url: '/api/workspaces/cookies/test',
-          headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2' }
+          headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2', 'content-type': 'application/json' },
+          payload: { execution_mode: 'direct' }
         });
         assert.equal(expRes.statusCode, 200);
         const expBody = expRes.json();

@@ -17,7 +17,7 @@ import { createMockSql } from './helpers/mock-harness.mjs';
 import {
   buildCreatorProfileMetricRecord,
   toCanonicalFleetProfileFields
-} from '../scripts/lib/creator-profile-metrics-record.mjs';
+} from '../src/modules/creators/creator-profile-metric-builder.mjs';
 import { upsertCreatorProfileMetricsBatch } from '../scripts/lib/creator-profile-metrics-queries.mjs';
 import { markExistingCreatorsPersonalChurn } from '../src/modules/creators/competitors-seeds-repo.mjs';
 import { runWorkerForTest } from '../scripts/creator-profile-metrics.mjs';

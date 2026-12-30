@@ -176,6 +176,7 @@ export async function runPhase4FreshWorkspacePg16Tests(sql) {
           folderId: ws4Folder.id,
           keywords: fiveKeywords,
           execution_mode: 'direct',
+          env: { NODE_ENV: 'test' },
           run_expansion: false,
           run_serp: true,
           run_newborn: false,

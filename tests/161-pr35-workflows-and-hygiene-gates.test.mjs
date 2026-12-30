@@ -61,23 +61,23 @@ async function buildBaselineRepoMap() {
 }
 
 describe('161.1 PR #35 Live Workflow Supply-Chain, Deploy Lock & Concurrency Audit', () => {
-  it('passes strict live hygiene across all 9 workflows, 31 pinned checkouts, and all PR #35 contracts', async () => {
+  it('passes strict live hygiene across all 10 workflows, 32 pinned checkouts, and all PR #35 contracts', async () => {
     const live = verifyWorkflowVaultAndDualModeHygiene(process.cwd());
-    assert.deepEqual([live.ok, live.workflowCount, live.dbJobCount, live.setupActionCount, live.errors.length], [true, 9, 26, 26, 0]);
+    assert.deepEqual([live.ok, live.workflowCount, live.dbJobCount, live.setupActionCount, live.errors.length], [true, 10, 27, 27, 0]);
 
     const wfTexts = Object.fromEntries(
       await Promise.all(EXPECTED_WORKFLOWS.map(async (n) => [n, await loadWorkflowText(n)]))
     );
 
-    // P2-07: exact 31 pinned actions/checkout steps with persist-credentials: false across all 9 workflows
+    // P2-07: exact 32 pinned actions/checkout steps with persist-credentials: false across all 10 workflows
     let checkoutCount = 0;
     let persistFalseCount = 0;
     for (const txt of Object.values(wfTexts)) {
       checkoutCount += (txt.match(new RegExp(CHECKOUT_SHA.replace('/', '\\/'), 'g')) || []).length;
       persistFalseCount += (txt.match(/^\s*persist-credentials:\s*false\b/gm) || []).length;
     }
-    assert.equal(checkoutCount, 31, 'All 31 actions/checkout steps must pin the verified v5.1.0 SHA');
-    assert.equal(persistFalseCount, 31, 'All 31 actions/checkout steps must set persist-credentials: false');
+    assert.equal(checkoutCount, 32, 'All 32 actions/checkout steps must pin the verified v5.1.0 SHA');
+    assert.equal(persistFalseCount, 32, 'All 32 actions/checkout steps must set persist-credentials: false');
 
     // P1-01 & P2-06: ci.yml deploy lock, production environment, strict SSH, HTTPS webhook, PG16 digest
     const ci = wfTexts['ci.yml'];
@@ -313,23 +313,23 @@ describe('161.2 PR #35 Negative Synthetic Regression Locks (All 8 Static Securit
         },
         /raw event query string interpolation is forbidden/i
       ],
-      // P2-03 ::add-mask:: CR/LF & consolidate CSV loop
+      // P2-03 ::add-mask:: CR/LF & consolidate CSV token masking
       [
         'unsanitized ::add-mask:: without tr -d \\r\\n',
         {
           '.github/workflows/newborn-hunter.yml': nb.replace(
-            /_mask\(\) \{ local _m; _m="\$\(printf '%s' "\$1" \| tr -d '\\r\\n'\)"; if \[ -n "\$_m" \]; then printf '::add-mask::%s\\n' "\$_m"; fi; \}/,
-            "_mask() { printf '::add-mask::%s\\n' \"$1\"; }"
+            'pae_read_and_mask_event_input query NEWBORN_QUERY csv',
+            "_mask() { printf '::add-mask::%s\\n' \"$1\"; }; _mask \"$NEWBORN_QUERY\""
           )
         },
         /::add-mask:: step must strip CR\/LF/i
       ],
       [
-        'keyword-intelligence-velocity consolidate missing CSV token loop',
+        'keyword-intelligence-velocity consolidate missing CSV token masking',
         {
           '.github/workflows/keyword-intelligence-velocity.yml': (() => {
             const idx = kwi.indexOf('\n  consolidate:\n');
-            return kwi.slice(0, idx) + kwi.slice(idx).replace(/IFS=',' read -ra _KW_PARTS[\s\S]*?done\n/, '');
+            return kwi.slice(0, idx) + kwi.slice(idx).replace('pae_read_and_mask_event_input target_keyword TARGET_KEYWORD csv', 'pae_read_and_mask_event_input target_keyword TARGET_KEYWORD raw');
           })()
         },
         /consolidate.*mask individual CSV tokens/i

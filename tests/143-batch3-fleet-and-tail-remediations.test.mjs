@@ -108,7 +108,7 @@ describe('143.1 [P1-3] Newborn Stage-0 cookiePoolSummary Pass-Through (auto_cycl
       parsedArgs: baseArgs,
       env
     });
-    assert.deepEqual([pureGuest.taskCount, zeroK.taskCount, legacyZeroM.taskCount, legacyOverM.taskCount, maxSafeM.taskCount], [20, 20, 2, 20, 6]);
+    assert.deepEqual([pureGuest.taskCount, zeroK.taskCount, legacyZeroM.taskCount, legacyOverM.taskCount, maxSafeM.taskCount], [16, 16, 2, 16, 6]);
 
     // Backend NULL | [1..20] SSOT normalizer & strict HTTP 400 PATCH bounds
     assert.deepEqual(AUTH_MAX_SHARDS_PER_COOKIE_BOUNDS, [1, 20]);
@@ -135,7 +135,7 @@ describe('143.1 [P1-3] Newborn Stage-0 cookiePoolSummary Pass-Through (auto_cycl
 });
 
 describe('143.2 [P2-1] Stage 7 Overnight Tail Skip-Chain Advance & Single-Workspace Scope Isolation', () => {
-  it('wires Step 4b Stage-0 skip rehunt_chain advance in newborn-hunter.yml while preserving 9/26/26 workflow hygiene', async () => {
+  it('wires Step 4b Stage-0 skip rehunt_chain advance in newborn-hunter.yml while preserving 10/27/27 workflow hygiene', async () => {
     const nbYml = await loadWorkflowText('newborn-hunter.yml');
     assert.match(nbYml, /4b\. Advance Scheduled Re-Hunt Chain on Stage-0 Skip/);
     assert.match(nbYml, /needs\.dispatch\.outputs\.task_count == '0' && inputs\.concurrency_scope == 'scheduled_rehunt' && needs\.dispatch\.outputs\.skip_reason != 'run_cancelled'/);
@@ -143,7 +143,7 @@ describe('143.2 [P2-1] Stage 7 Overnight Tail Skip-Chain Advance & Single-Worksp
 
     const hygiene = verifyWorkflowVaultAndDualModeHygiene(process.cwd());
     assert.equal(hygiene.ok, true);
-    assert.deepEqual([hygiene.workflowCount, hygiene.dbJobCount, hygiene.setupActionCount], [9, 26, 26]);
+    assert.deepEqual([hygiene.workflowCount, hygiene.dbJobCount, hygiene.setupActionCount], [10, 27, 27]);
   });
 
   it('persists overnight_scope_all=false for single-workspace tail drain and keeps rehunt_chain isolated to that workspace', async () => {

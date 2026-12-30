@@ -413,9 +413,9 @@ describe('189.3 Pillar 5 — Stage 0 Preflight 4 Boolean Outputs & Stage 8 Disab
 });
 
 describe('189.4 Static Workflow Hygiene Locks (Stage 5 notify-cache & Stage 0..8 Toggle Gates)', () => {
-  it('passes live 9/26/26 hygiene and rejects synthetic regressions on domain-intelligence.yml & overnight-orchestrator.yml', async () => {
+  it('passes live 10/27/27 hygiene and rejects synthetic regressions on domain-intelligence.yml & overnight-orchestrator.yml', async () => {
     const live = verifyWorkflowVaultAndDualModeHygiene(process.cwd());
-    assert.deepEqual([live.ok, live.workflowCount, live.dbJobCount, live.setupActionCount, live.errors.length], [true, 9, 26, 26, 0]);
+    assert.deepEqual([live.ok, live.workflowCount, live.dbJobCount, live.setupActionCount, live.errors.length], [true, 10, 27, 27, 0]);
     assert.equal(live.dbJobs.includes('domain-intelligence.yml:notify-cache'), false);
 
     const base = await buildLiveBaselineRepoMap();

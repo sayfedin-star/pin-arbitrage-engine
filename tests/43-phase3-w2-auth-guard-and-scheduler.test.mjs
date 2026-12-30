@@ -5,7 +5,7 @@
  * 1. Canonical `STRICT_ZERO_COOKIE_URL_PATTERNS` parity & `'www_auth'` AIMD isolation + pacing
  * 2. PG16 `auth-session-guard.mjs`, 20-worker ZERO_COOKIE / 2-worker AUTH SERP shard cap,
  *    15s-TTL `resolveSerpCookieForKeyword` refresh, and `cluster-intel-http.mjs` cooldown/counter hooks
- * 3. Honest `cookie_health` transitions (`workspaces-cookie-probe`, `workspaces`, `cookie-router`, `serp-crawler`)
+ * 3. Honest `cookie_health` transitions (`cookie-probe`, `workspaces`, `cookie-router`, `serp-crawler`)
  *    + `pae_workspace_id` `Secure` parity
  * 4. UTC-midnight flooring + deterministic `staggerKey` in `settings-schedule.mjs` and
  *    reaper / 1-folder-per-workspace cap / 2-shard cap / 100-kw slice / manual 6h dedup in `rehunt-scheduler.mjs`
@@ -27,7 +27,7 @@ import {
   getWorkspaceAuthGuardState
 } from '../src/modules/workspaces/auth-session-guard.mjs';
 import { persistVaultCookieValidSql } from '../src/modules/workspaces/auth-session-sql.mjs';
-import { defaultLivePinterestCookieProbe } from '../src/routes/workspaces-cookie-probe.mjs';
+import { defaultLivePinterestCookieProbe } from '../src/modules/workspaces/cookie-probe.mjs';
 import { executeDualSerpPasses } from '../src/modules/keywords/serp-crawler-dual.mjs';
 import { computeNextNewbornRehuntAt } from '../src/modules/newborn/settings-schedule.mjs';
 import { triggerDueNewbornRehunts, triggerManualFolderNewbornHunt } from '../src/modules/newborn/rehunt-scheduler.mjs';
@@ -346,7 +346,7 @@ describe('43. Phase 3 W2 — Honest cookie_health State Machine & pae_workspace_
     });
     const app = makeTestApp({ sql: wsSql, env: { PINTEREST_COOKIE_PROBE_FN: async () => ({ valid: false, inconclusive: true, status: 429, error: 'HTTP_429' }) } });
     try {
-      const testRes = await app.inject({ method: 'POST', url: '/api/workspaces/cookies/1/test', headers: { 'x-api-key': TEST_API_KEY } });
+      const testRes = await app.inject({ method: 'POST', url: '/api/workspaces/cookies/1/test', headers: { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' }, payload: { execution_mode: 'direct' } });
       assert.deepEqual([testRes.statusCode, testRes.json().inconclusive, testRes.json().cookie_health, testRes.json().cookie_last_error], [200, true, 'valid', 'HTTP_429']);
       const swRes = await app.inject({ method: 'POST', url: '/api/workspaces/switch', headers: { 'x-api-key': TEST_API_KEY, 'x-forwarded-proto': 'https', 'content-type': 'application/json' }, payload: { workspace_id: 2 } });
       assert.equal(swRes.statusCode, 200);
@@ -455,7 +455,7 @@ describe('43. Phase 3 W2 — Newborn Cadence UTC-Midnight Flooring, Staggering &
       assert.deepEqual([res.dispatched[0].folder_id, res.dispatched[0].keywords_count], [10, 75]);
       assert.equal(Object.hasOwn(res.dispatched[0], 'next_hunt_at'), false);
       assert.ok(res.skipped.some((s) => s.folder_id === 11 && s.reason === 'workspace_chain_deferred'));
-      assert.deepEqual(ghDispatches.map((d) => Number(d.body.inputs.shards)), [20, 7]);
+      assert.deepEqual(ghDispatches.map((d) => Number(d.body.inputs.shards)), [16, 7]);
       assert.deepEqual(ghDispatches.map((d) => d.body.inputs.concurrency_scope), ['scheduled_rehunt', 'scheduled_rehunt']);
       assert.equal(rehuntSql.calls.some((c) => /UPDATE keyword_folders[\s\S]*newborn_next_hunt_at/i.test(c.sql)), false);
     });

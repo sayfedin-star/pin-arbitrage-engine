@@ -12,6 +12,7 @@
 
 import { PINTEREST_CLAMP_VALUE, PINTEREST_CEILING_VALUE } from '../../core/pinterest/pin-metrics.mjs';
 import { jsonbParam } from '../../db/client.mjs';
+import { creatorPositiveTelemetrySql } from '../../lib/sql-guards.mjs';
 
 function buildTrackedMetricUpsertExpr(sql, col, hasSyncedTelemetry) {
   return col === 'monthly_reach'
@@ -85,7 +86,7 @@ export async function upsertTrackedCompetitorProfileSql(sql, {
   const deltaViews24hExpr = () => sql`CASE WHEN ${hasSyncedTelemetry} AND EXCLUDED.profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE competitor_profiles.delta_views_24h END`;
   const deltaViews3dExpr = () => sql`CASE WHEN ${hasSyncedTelemetry} AND EXCLUDED.profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND competitor_profiles.delta_views_3d IS NOT NULL THEN 0 ELSE competitor_profiles.delta_views_3d END`;
   const metaExpr = () => sql`((CASE WHEN jsonb_typeof(competitor_profiles.metadata) = 'object' THEN competitor_profiles.metadata ELSE '{}'::jsonb END) - 'profile_pulse_only') || ${jsonbParam(sql, metaPatch)}`;
-  const hasPositiveTelemetrySql = () => sql`(${hasSyncedTelemetry} = TRUE AND (EXCLUDED.monthly_reach > 0 OR EXCLUDED.profile_views > 0) AND NOT (EXCLUDED.monthly_reach = 1 AND EXCLUDED.profile_views = 1))`;
+  const hasPositiveTelemetrySql = () => sql`(${hasSyncedTelemetry} = TRUE AND ${creatorPositiveTelemetrySql(sql, 'EXCLUDED', { coalesce: false })})`;
 
   const [row] = await sql`
     WITH upserted AS (
@@ -192,7 +193,7 @@ export async function upsertSyncedCompetitorProfileSql(sql, {
   const dViews3Expr = () => buildSyncedDeltaUpsertExpr(sql, 'profile_views', 'delta_views_3d');
   const dViews7Expr = () => buildSyncedDeltaUpsertExpr(sql, 'profile_views', 'views_delta_7d');
   const metaExpr = () => sql`((CASE WHEN jsonb_typeof(competitor_profiles.metadata) = 'object' THEN competitor_profiles.metadata ELSE '{}'::jsonb END) - 'profile_pulse_only') || ${jsonbParam(sql, metaUpdate)}`;
-  const hasPositiveTelemetrySql = () => sql`((EXCLUDED.monthly_reach > 0 OR EXCLUDED.profile_views > 0) AND NOT (EXCLUDED.monthly_reach = 1 AND EXCLUDED.profile_views = 1))`;
+  const hasPositiveTelemetrySql = () => creatorPositiveTelemetrySql(sql, 'EXCLUDED', { coalesce: false });
 
   const [updated] = await sql`
     WITH upserted AS (

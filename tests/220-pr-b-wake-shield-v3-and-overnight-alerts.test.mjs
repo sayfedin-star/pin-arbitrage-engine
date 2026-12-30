@@ -163,9 +163,9 @@ function makeMinimalLiveFetch({ healthHeaders = {} } = {}) {
 }
 
 describe('220.1 ci.yml Step 3b Wake-Shield Deploy Positive & Negative Workflow-Hygiene Locks', () => {
-  it('passes live 9/26/26 workflow hygiene and rejects every Step 3b security/pinning/exposure regression', async () => {
+  it('passes live 10/27/27 workflow hygiene and rejects every Step 3b security/pinning/exposure regression', async () => {
     const live = verifyWorkflowVaultAndDualModeHygiene(process.cwd());
-    assert.deepEqual([live.ok, live.workflowCount, live.dbJobCount, live.setupActionCount, live.errors.length], [true, 9, 26, 26, 0]);
+    assert.deepEqual([live.ok, live.workflowCount, live.dbJobCount, live.setupActionCount, live.errors.length], [true, 10, 27, 27, 0]);
 
     const base = await buildLiveBaselineRepoMap();
     const ci = base['.github/workflows/ci.yml'];

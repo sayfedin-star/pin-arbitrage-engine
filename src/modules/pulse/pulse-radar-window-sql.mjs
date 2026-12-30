@@ -8,7 +8,7 @@
 
 import { eligibleExternalDomainSql } from '../../domain/pin-intelligence-domain.mjs';
 import { buildCampaignNotDismissedPinSql } from '../workspaces/campaign-dismissals-sql.mjs';
-import { creatorAttributionFlagsSql } from '../workspaces/entity-status-sql.mjs';
+import { buildCreatorAttributionBatchSql } from '../workspaces/entity-status-sql.mjs';
 import { sqlFrag, fragSqlAdapter } from '../../lib/sql-fragments.mjs';
 import {
   buildPulse3dGainsLateralFrag,
@@ -101,11 +101,10 @@ export function buildPulseWinningCtesSql({
   reuseHoistedIgnoredPins = false,
   reuseHoistedDismissedPins = false
 }) {
-  const k2CreatorAttrFrag = creatorAttributionFlagsSql(fragSqlAdapter, {
-    workspaceId: safeWid,
-    folderId: safeFid,
-    cpAlias: null,
-    usernameExpr: 'wch.clean_handle'
+  const k2CreatorAttrBatchFrag = buildCreatorAttributionBatchSql(fragSqlAdapter, {
+    handlesCte: 'wch',
+    handleCol: 'clean_handle',
+    workspaceId: safeWid
   });
   const ctpNotDismissedFrag = reuseHoistedDismissedPins
     ? (safeFid !== null
@@ -178,14 +177,12 @@ export function buildPulseWinningCtesSql({
       GROUP BY ksp.pin_id
     ),
     winning_creator_attr AS MATERIALIZED (
-      SELECT
-        wch.clean_handle,
-        ${k2CreatorAttrFrag} AS attr_json
-      FROM (
+      WITH wch AS MATERIALIZED (
         SELECT DISTINCT NULLIF(LOWER(TRIM(BOTH FROM REPLACE(COALESCE(wpb.creator_username, ''), '@', ''))), '') AS clean_handle
         FROM winning_pins_base wpb
-      ) wch
-      WHERE wch.clean_handle IS NOT NULL
+        WHERE wpb.creator_username IS NOT NULL
+      )
+      ${k2CreatorAttrBatchFrag}
     ),
     winning_enriched AS (
       SELECT
@@ -210,8 +207,8 @@ export function buildPulseWinningCtesSql({
           ELSE ump.visual_annotations
         END AS visual_annotations,
         COALESCE(NULLIF(ump.creation_method, ''), 'pinterest_platform') AS creation_method,
-        COALESCE((wca.attr_json->>'has_creator_studio')::boolean, FALSE) AS has_creator_studio,
-        wca.attr_json->>'profile_status' AS profile_status,
+        COALESCE(wca.has_creator_studio, FALSE) AS has_creator_studio,
+        wca.creator_profile_status AS profile_status,
         EXISTS (
           SELECT 1 FROM workspace_watchlist ww_p
           WHERE ww_p.workspace_id = ${safeWid} AND ww_p.entity_type = 'pin' AND ww_p.entity_key = wpb.pin_id

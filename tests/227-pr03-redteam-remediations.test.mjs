@@ -26,7 +26,7 @@ import { pretriageCandidatesWithPidgets } from '../src/modules/newborn/surface-p
 import { resolveCanonicalPinterestHost, isPidgetsHostAlias } from '../src/lib/pinterest-hosts.mjs';
 import { buildPidgetsUserPinsUrl } from '../src/core/pinterest/urls.mjs';
 import { pinterestFetch } from '../src/core/pinterest/client.mjs';
-import { defaultLivePinterestCookieProbe, persistCookieProbeHealth } from '../src/routes/workspaces-cookie-probe.mjs';
+import { defaultLivePinterestCookieProbe, persistCookieProbeHealth } from '../src/modules/workspaces/cookie-probe.mjs';
 import { initCookieSlotState, applyCookieSuccessTransition } from '../src/modules/workspaces/cookie-state-machine.mjs';
 import { createShardCookiePoolSession } from '../src/modules/workspaces/cookie-pool-session.mjs';
 import { createWorkspacePinterestAuthHooks } from '../src/modules/workspaces/auth-session-guard.mjs';
@@ -186,7 +186,7 @@ describe('227.4 BLOCKER-4 & RT-3E.1 P2-1 — Disconnect Abort 0-DB-Write Safety 
         }
       }
     }, async (app) => {
-      const r = await app.inject({ method: 'POST', url: '/api/workspaces/cookies/1/test', headers: HDR, payload: {} });
+      const r = await app.inject({ method: 'POST', url: '/api/workspaces/cookies/1/test', headers: HDR, payload: { execution_mode: 'direct' } });
       assert.deepEqual([r.statusCode, s1.getWrites(), r.json().is_valid, r.json().inconclusive], [200, 0, false, true]);
     });
 
@@ -224,7 +224,7 @@ describe('227.4 BLOCKER-4 & RT-3E.1 P2-1 — Disconnect Abort 0-DB-Write Safety 
         }
       }
     }, async (app) => {
-      const r = await app.inject({ method: 'POST', url: '/api/workspaces/cookies/test', headers: HDR, payload: {} });
+      const r = await app.inject({ method: 'POST', url: '/api/workspaces/cookies/test', headers: HDR, payload: { execution_mode: 'direct' } });
       const b3 = r.json();
       assert.deepEqual([r.statusCode, probes3, s3.getCookieWriteIds(), b3.results.length <= 1, b3.results.every((x) => x.cookie_id === 1)], [200, 4, [1], true, true]);
     });

@@ -21,7 +21,7 @@ import { handleQuickPeekPinTrack } from '../src/modules/creators/quick-peek-trac
 import { computeCompetitorProfileMetrics } from '../src/modules/creators/competitors-profile-sync-helpers.mjs';
 import { trackCompetitor } from '../src/modules/creators/competitors-profile-sync.mjs';
 import { upsertCompetitorHistorySnapshotsBatchSql } from '../src/modules/creators/competitors-snapshot-upsert-sql.mjs';
-import { buildCreatorProfileMetricRecord } from '../scripts/lib/creator-profile-metrics-record.mjs';
+import { buildCreatorProfileMetricRecord } from '../src/modules/creators/creator-profile-metric-builder.mjs';
 import { runPhase1ABatchPulse } from '../scripts/lib/creator-velocity-phase1a.mjs';
 import { runPhase1BWatchlistFullSweep } from '../scripts/lib/creator-velocity-phase1b.mjs';
 import { runCreatorVelocityWorker } from '../scripts/creator-velocity-crawler.mjs';

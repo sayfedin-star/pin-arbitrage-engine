@@ -30,7 +30,8 @@ import {
   buildHarvestManifestSnapshotKey,
   saveHarvestManifestSnapshot,
   recordHarvestManifestShardSignal,
-  loadHarvestManifestSnapshot
+  loadHarvestManifestSnapshot,
+  deleteHarvestManifestSnapshot
 } from '../scripts/lib/taxonomy-manifest-planner.mjs';
 import {
   evaluateTaxonomyAutoResume,
@@ -122,54 +123,83 @@ describe('168.1 COMPACT_MATRIX_BYTE_THRESHOLD (96 KiB) & Unified DB MANIFEST_KEY
     assert.deepEqual(closure.dynamicThirdPartySpecifiers, []);
   });
 
-  it('persists 14.1k slugs in trends_cache, merges concurrent shard signals atomically, and fails closed when missing', async () => {
-    let rowPayload = null;
-    const sql = createMockSql((q, vals) => {
+  it('persists 14.1k slugs in trends_cache, upserts per-shard harvest_manifest_sig rows, aggregates :s0..:s19, cleans up base+signals, and fails closed when missing', async () => {
+    const rowsMap = new Map();
+    const parsePay = (val) => {
+      const raw = val && typeof val === 'object' && 'value' in val ? val.value : val;
+      return typeof raw === 'string' ? JSON.parse(raw) : structuredClone(raw);
+    };
+    const sql = createMockSql((q, vals, allCalls) => {
+      const curCall = allCalls[allCalls.length - 1];
       if (/INSERT INTO trends_cache/i.test(q)) {
-        const raw = vals[3]?.value ?? vals[3];
-        rowPayload = typeof raw === 'string' ? JSON.parse(raw) : structuredClone(raw);
+        const cacheKind = vals[0] === 'harvest_manifest' || vals[0] === 'harvest_manifest_sig'
+          ? vals[0]
+          : (/harvest_manifest_sig/i.test(q) ? 'harvest_manifest_sig' : 'harvest_manifest');
+        const cc = vals.find((v) => typeof v === 'string' && /^[A-Z]{2}$/.test(v)) || 'US';
+        const fk = vals.find((v) => typeof v === 'string' && v.startsWith('manifest:')) || String(vals[2] || '');
+        const oidIdx = curCall.paramOids.indexOf(3802);
+        const rawPay = oidIdx !== -1 ? vals[oidIdx] : vals[3];
+        rowsMap.set(`${cacheKind}|${cc}|${fk}`, parsePay(rawPay));
         return [];
       }
-      if (/UPDATE trends_cache/i.test(q) && /jsonb_build_object/i.test(q)) {
-        assert.match(q, /jsonb_typeof\(payload->'soft_wall_clock_hit'\)\s*=\s*'boolean'[\s\S]*OR\s+\$1::boolean/i);
-        assert.match(q, /jsonb_typeof\(payload->'rate_limited'\)\s*=\s*'boolean'[\s\S]*OR\s+\$2::boolean/i);
-        assert.match(q, /jsonb_typeof\(payload->'aborted'\)\s*=\s*'boolean'[\s\S]*OR\s+\$3::boolean/i);
-        assert.match(q, /LEAST\(999999999::bigint,\s*\(CASE WHEN \(payload->>'transient_errors'\) ~ '\^\[0-9\]\{1,9\}\$' THEN \(payload->>'transient_errors'\)::bigint ELSE 0::bigint END\) \+ \$4::bigint\)::int/i);
-        assert.match(q, /LEAST\(999999999::bigint,\s*\(CASE WHEN \(payload->>'remaining_unprocessed'\) ~ '\^\[0-9\]\{1,9\}\$' THEN \(payload->>'remaining_unprocessed'\)::bigint ELSE 0::bigint END\) \+ \$5::bigint\)::int/i);
-        assert.match(q, /'last_signal_at',\s*\$6::text/i);
-        rowPayload = {
-          ...(rowPayload || {}),
-          soft_wall_clock_hit: Boolean(rowPayload?.soft_wall_clock_hit) || Boolean(vals[0]),
-          rate_limited: Boolean(rowPayload?.rate_limited) || Boolean(vals[1]),
-          aborted: Boolean(rowPayload?.aborted) || Boolean(vals[2]),
-          transient_errors: Math.min(999_999_999, Number(rowPayload?.transient_errors || 0) + Number(vals[3] || 0)),
-          remaining_unprocessed: Math.min(999_999_999, Number(rowPayload?.remaining_unprocessed || 0) + Number(vals[4] || 0)),
-          last_signal_at: vals[5]
-        };
-        return [];
+      if (/UPDATE trends_cache/i.test(q)) {
+        throw new Error('Contract #5 forbids TOAST-rewriting UPDATE trends_cache on harvest_manifest');
       }
-      if (/SELECT payload FROM trends_cache/i.test(q)) {
-        return rowPayload ? [{ payload: structuredClone(rowPayload) }] : [];
+      if (/SELECT[\s\S]*FROM trends_cache/i.test(q)) {
+        const arrKeys = vals.find(Array.isArray) || null;
+        const wantBase = /harvest_manifest(?!_sig)/i.test(q) || vals.includes('harvest_manifest');
+        const wantSig = /harvest_manifest_sig/i.test(q) || vals.includes('harvest_manifest_sig');
+        const out = [];
+        for (const [k, payload] of rowsMap.entries()) {
+          const [kind, , fk] = k.split('|');
+          const kindMatch = (wantBase && kind === 'harvest_manifest') || (wantSig && kind === 'harvest_manifest_sig') || (!wantBase && !wantSig);
+          const keyMatch = (arrKeys && arrKeys.includes(fk)) || vals.includes(fk);
+          if (kindMatch && keyMatch) out.push({ cache_kind: kind, filter_key: fk, payload: structuredClone(payload) });
+        }
+        return out;
+      }
+      if (/DELETE FROM trends_cache/i.test(q)) {
+        const arrKeys = vals.find(Array.isArray) || null;
+        const wantBase = /harvest_manifest(?!_sig)/i.test(q) || vals.includes('harvest_manifest');
+        const wantSig = /harvest_manifest_sig/i.test(q) || vals.includes('harvest_manifest_sig');
+        const deleted = [];
+        for (const k of [...rowsMap.keys()]) {
+          const [kind, , fk] = k.split('|');
+          const kindMatch = (wantBase && kind === 'harvest_manifest') || (wantSig && kind === 'harvest_manifest_sig') || (!wantBase && !wantSig);
+          const keyMatch = (arrKeys && arrKeys.includes(fk)) || vals.includes(fk);
+          if (kindMatch && keyMatch) {
+            rowsMap.delete(k);
+            deleted.push({ filter_key: fk });
+          }
+        }
+        return deleted;
       }
       return [];
     });
 
     const key = buildHarvestManifestSnapshotKey({ mode: 'scheduled_due', country: 'US' });
+    const sigKeyPrefix = key.slice(0, 245);
     const bigDue = Array.from({ length: 14_100 }, (_, i) => ({
       slug: `autumn-idea-${i}`,
       term: `Autumn Idea ${i}`
     }));
     const saved = await saveHarvestManifestSnapshot(sql, { key, items: bigDue, country: 'US', mode: 'scheduled_due' });
     assert.deepEqual([saved.saved, saved.count], [true, 14_100]);
-    assert.equal(sql.calls[0].paramOids[3], 3802, 'Snapshot must bind payload via OID 3802 jsonbParam');
+    assert.equal(sql.calls[0].paramOids.includes(3802), true, 'Snapshot must bind payload via OID 3802 jsonbParam');
 
-    // Shard 0 hits soft wall-clock; Shard 7 hits rate_limited + transient errors -> both preserved atomically
+    // Shard 0 hits soft wall-clock; Shard 7 hits rate_limited + transient errors -> per-shard harvest_manifest_sig rows (0 UPDATEs!)
     await recordHarvestManifestShardSignal(sql, {
-      key, country: 'US', softWallClockHit: true, remainingUnprocessed: 120, transientErrors: 2
+      key, country: 'US', workerIndex: 0, softWallClockHit: true, remainingUnprocessed: 120, transientErrors: 2
     });
     await recordHarvestManifestShardSignal(sql, {
-      key, country: 'US', rateLimited: true, remainingUnprocessed: 85, transientErrors: 5
+      key, country: 'US', workerIndex: 7, rateLimited: true, remainingUnprocessed: 85, transientErrors: 5
     });
+    assert.equal(sql.calls.some((c) => /UPDATE trends_cache/i.test(c.sql)), false, 'Per-shard signals must use INSERT upsert, never UPDATE');
+    assert.equal(rowsMap.has(`harvest_manifest_sig|US|${sigKeyPrefix}:s0`), true);
+    assert.equal(rowsMap.has(`harvest_manifest_sig|US|${sigKeyPrefix}:s7`), true);
+    const sigInserts = sql.calls.filter((c) => /INSERT INTO trends_cache/i.test(c.sql) && (c.values.includes('harvest_manifest_sig') || /harvest_manifest_sig/i.test(c.sql)));
+    assert.equal(sigInserts.length, 2);
+    assert.ok(sigInserts.every((c) => c.values.includes(7200) || /7200|2\s*hours/i.test(c.sql)), 'Per-shard signal rows must use ttlSeconds=7200');
 
     const withMeta = await loadHarvestManifestSnapshot(sql, { key, country: 'US', required: true, includeMeta: true });
     assert.equal(withMeta.items.length, 14_100);
@@ -180,14 +210,28 @@ describe('168.1 COMPACT_MATRIX_BYTE_THRESHOLD (96 KiB) & Unified DB MANIFEST_KEY
       transientErrors: 7,
       remainingUnprocessed: 205
     });
+    const sigSelect = sql.calls.find((c) => /SELECT[\s\S]*FROM trends_cache/i.test(c.sql) && /filter_key\s*=\s*ANY\(/i.test(c.sql));
+    assert.ok(sigSelect, 'loadHarvestManifestSnapshot(includeMeta: true) must aggregate :s0..:s19 via filter_key = ANY(...)');
+    const queriedKeys = sigSelect.values.find(Array.isArray) || [];
+    assert.equal(queriedKeys.includes(`${sigKeyPrefix}:s0`) && queriedKeys.includes(`${sigKeyPrefix}:s19`), true);
+
+    // deleteHarvestManifestSnapshot cleans up base harvest_manifest row AND :s0..:s19 signal rows
+    await deleteHarvestManifestSnapshot(sql, { key, country: 'US' });
+    assert.equal(rowsMap.size, 0, 'deleteHarvestManifestSnapshot must delete base row + :s0..:s19 signal rows');
 
     // Int32 overflow / negative delta clamp (<= 100_000_000 and >= 0) & invalid nowMs fallback
     const clampSql = createMockSql(() => []);
     await recordHarvestManifestShardSignal(clampSql, {
-      key, country: 'US', transientErrors: 9_999_999_999, remainingUnprocessed: -42, nowMs: Number.NaN
+      key, country: 'US', workerIndex: 3, transientErrors: 9_999_999_999, remainingUnprocessed: -42, nowMs: Number.NaN
     });
-    assert.deepEqual(clampSql.calls[0].values.slice(0, 5), [false, false, false, 100_000_000, 0]);
-    assert.match(clampSql.calls[0].values[5], /^\d{4}-\d{2}-\d{2}T/);
+    const clampOidIdx = clampSql.calls[0].paramOids.indexOf(3802);
+    const clampPayload = parsePay(clampOidIdx !== -1 ? clampSql.calls[0].values[clampOidIdx] : clampSql.calls[0].values[3]);
+    assert.deepEqual(
+      [clampPayload.soft_wall_clock_hit, clampPayload.rate_limited, clampPayload.aborted, clampPayload.transient_errors, clampPayload.remaining_unprocessed],
+      [false, false, false, 100_000_000, 0]
+    );
+    assert.match(String(clampPayload.last_signal_at || ''), /^\d{4}-\d{2}-\d{2}T/);
+    assert.equal(clampSql.calls[0].values.includes(`${sigKeyPrefix}:s3`), true);
 
     // Fail-closed required: true checks (missing key, missing SQL, expired/missing row, empty items, fatal PG error)
     await assert.rejects(() => loadHarvestManifestSnapshot(sql, { key: '', required: true }), /MANIFEST_KEY is required/i);
@@ -198,7 +242,7 @@ describe('168.1 COMPACT_MATRIX_BYTE_THRESHOLD (96 KiB) & Unified DB MANIFEST_KEY
     const fatalErr = Object.assign(new Error('relation "trends_cache" does not exist'), { code: '42P01' });
     const fatalSql = createMockSql(() => { throw fatalErr; });
     await assert.rejects(() => loadHarvestManifestSnapshot(fatalSql, { key, required: true }), (e) => e === fatalErr);
-    await assert.rejects(() => recordHarvestManifestShardSignal(fatalSql, { key, softWallClockHit: true }), (e) => e === fatalErr);
+    await assert.rejects(() => recordHarvestManifestShardSignal(fatalSql, { key, workerIndex: 0, softWallClockHit: true }), (e) => e === fatalErr);
   });
 });
 
@@ -333,7 +377,7 @@ describe('168.3 Stage 3 Pass 2 evaluateTaxonomyAutoResume & Overnight Quota Pres
 describe('168.4 Live & Synthetic Workflow Hygiene Locks (Zero MANIFEST_GZ_B64 & Stage 3 Pass 2 DAG)', () => {
   it('verifies live workflows and rejects every MANIFEST_GZ_B64 or taxonomy-harvester-pass2 regression', async () => {
     const live = verifyWorkflowVaultAndDualModeHygiene(process.cwd());
-    assert.deepEqual([live.ok, live.workflowCount, live.dbJobCount, live.setupActionCount, live.errors.length], [true, 9, 26, 26, 0]);
+    assert.deepEqual([live.ok, live.workflowCount, live.dbJobCount, live.setupActionCount, live.errors.length], [true, 10, 27, 27, 0]);
 
     const taxYml = await loadWorkflowText('taxonomy-harvester.yml');
     const ovYml = await loadWorkflowText('overnight-orchestrator.yml');

@@ -7,7 +7,7 @@
  */
 
 export const EXPECTED_WORKFLOWS = Object.freeze([
-  'ci.yml', 'crawler-pipeline.yml', 'creator-profile-metrics.yml', 'domain-intelligence.yml',
+  'ci.yml', 'cookie-probe.yml', 'crawler-pipeline.yml', 'creator-profile-metrics.yml', 'domain-intelligence.yml',
   'keyword-intelligence-velocity.yml', 'newborn-hunter.yml', 'overnight-orchestrator.yml',
   'related-pins-crawler.yml', 'taxonomy-harvester.yml'
 ]);
@@ -19,7 +19,8 @@ export const WORKER_WORKFLOWS = Object.freeze([
 ]);
 
 export const ALLOWED_COOKIE_SECRET_JOBS = Object.freeze({
-  'ci.yml': new Set(['deploy_and_verify']), 'crawler-pipeline.yml': new Set(), 'creator-profile-metrics.yml': new Set(),
+  'ci.yml': new Set(['deploy_and_verify']), 'cookie-probe.yml': new Set(['probe-cookies']),
+  'crawler-pipeline.yml': new Set(), 'creator-profile-metrics.yml': new Set(),
   'domain-intelligence.yml': new Set(), 'keyword-intelligence-velocity.yml': new Set(['phase1a-serp']),
   'newborn-hunter.yml': new Set(['hunter-fleet']), 'overnight-orchestrator.yml': new Set(['daily-pulse', 'phase1a-pass2', 'phase1a-pass3']),
   'related-pins-crawler.yml': new Set(['crawl-seeds']), 'taxonomy-harvester.yml': new Set()

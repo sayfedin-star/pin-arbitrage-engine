@@ -255,9 +255,11 @@ jobs:
           endpoint: '/api/cache/invalidate'
           event: 'domain_intelligence'
           scopes: '["domains", "pins", "folders", "pulse"]'
+          workspace-id: ${{ inputs.workspace_id || 'all' }}
+          folder-id: ${{ inputs.folder_id || '' }}
           timeout-seconds: '15'
           max-attempts: '3'
-          label: 'VPS global cache invalidation [domains,pins,folders,pulse]'
+          label: 'VPS cache invalidation [domains,pins,folders,pulse]'
 
   # ============================================================================
   # STAGE 3: Fail-Closed Terminal Gate

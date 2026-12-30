@@ -224,13 +224,12 @@ export function assertWorkspaceSettingsPatchObjects(patch = {}) {
 
 /**
  * Canonical Zero-VPS-Egress SSOT execution-mode resolver.
- * Production ALWAYS resolves `'fleet'` (except bounded zero-cookie `allowBoundedDirect`).
+ * Production ALWAYS resolves `'fleet'`.
  * Test suites (`NODE_ENV === 'test'`) and explicit opt-in (`PAE_ALLOW_DIRECT_EXECUTION === '1'`)
  * honor explicit per-request `requestedMode === 'direct'`.
  */
 export function resolveEffectiveExecutionMode({
   requestedMode = null,
-  allowBoundedDirect = false,
   env = process.env
 } = {}) {
   let clean = '';
@@ -244,7 +243,6 @@ export function resolveEffectiveExecutionMode({
     }
   }
   if (clean === 'fleet') return 'fleet';
-  if (allowBoundedDirect === true) return 'direct';
   const effEnv = (env && typeof env === 'object') ? env : process.env;
   const nodeEnv = Object.prototype.hasOwnProperty.call(effEnv, 'NODE_ENV') ? effEnv.NODE_ENV : process.env.NODE_ENV;
   const directFlag = Object.prototype.hasOwnProperty.call(effEnv, 'PAE_ALLOW_DIRECT_EXECUTION')

@@ -33,7 +33,7 @@ import { encryptWorkspaceCookies } from '../scripts/encrypt-workspace-cookies.mj
 import { crawlSeed } from '../scripts/lib/cluster-intel-crawl.mjs';
 import { runClusterIntelligenceMain } from '../scripts/lib/cluster-intel-runner.mjs';
 import { createZoneASeedAuthState, fetchWithRetry } from '../scripts/lib/cluster-intel-http.mjs';
-import { defaultLivePinterestCookieProbe } from '../src/routes/workspaces-cookie-probe.mjs';
+import { defaultLivePinterestCookieProbe } from '../src/modules/workspaces/cookie-probe.mjs';
 import { verifySameOriginBrowserOrApiRequest } from '../src/routes/urls-global-saves-policy.mjs';
 import { inspectAuthConfig, verifyMachineApiKey, resolveTrustedRequestProtoForTest } from '../src/http/auth-gate.mjs';
 import { redactCredentialSecrets, redactText } from '../src/lib/ci-redaction.mjs';
@@ -203,7 +203,7 @@ describe('226.2 RFC-1 C2, C4 & C1 — 30m HOT Refresh, /settings Stale Badge, Pu
       });
       await withTestApp({ sql: routeSql, env: {} }, async (app) => {
         await withMockedGlobalFetch(async () => new Response('status', { status: sc.httpStatus }), async () => {
-          const res = await app.inject({ method: 'POST', url: '/api/workspaces/cookies/1/test', headers: { 'x-api-key': TEST_API_KEY } });
+          const res = await app.inject({ method: 'POST', url: '/api/workspaces/cookies/1/test', headers: { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' }, payload: { execution_mode: 'direct' } });
           const body = res.json();
           assert.deepEqual([res.statusCode, probeHealthUpdateCount, cooldownUpdateCount, body.cookie_health, body.inconclusive, body.cookie_last_error], [200, 1, sc.expectedCooldownWrites, sc.expectedHealth, sc.expectedInconclusive, sc.expectedErr], sc.label);
         });

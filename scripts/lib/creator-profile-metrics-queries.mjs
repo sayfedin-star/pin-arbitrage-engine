@@ -13,7 +13,10 @@
  */
 
 import { jsonbParam } from '../../src/db/client.mjs';
-import { trackedCreatorPinWatchlistGuardSql } from '../../src/lib/sql-guards.mjs';
+import {
+  creatorPositiveTelemetrySql,
+  trackedCreatorPinWatchlistGuardSql
+} from '../../src/lib/sql-guards.mjs';
 import {
   isValidCreatorHandle,
   normalizePinterestUsername
@@ -37,9 +40,9 @@ import {
 import { clampInt, resolveOptionAShardCount, toPositiveIntOrNull } from './fleet-matrix.mjs';
 import { resolveFleetLaneBudget } from '../../src/lib/fleet-lane-budget.mjs';
 
-import { toCanonicalFleetProfileFields } from './creator-profile-metrics-record.mjs';
+import { toCanonicalFleetProfileFields } from '../../src/modules/creators/creator-profile-metric-builder.mjs';
 
-export { buildCreatorProfileMetricRecord } from './creator-profile-metrics-record.mjs';
+export { buildCreatorProfileMetricRecord } from '../../src/modules/creators/creator-profile-metric-builder.mjs';
 
 export const MAX_CREATOR_METRICS_SHARDS = 20;
 const CREATOR_METRICS_PER_SHARD = 200;
@@ -260,7 +263,7 @@ export async function upsertCreatorProfileMetricsBatch(sql, records = [], { forc
   const cpMetaExpr = () => sql`((CASE WHEN jsonb_typeof(competitor_profiles.metadata) = 'object' THEN competitor_profiles.metadata ELSE '{}'::jsonb END) - 'profile_metrics_attempted_at') || (CASE WHEN jsonb_typeof(EXCLUDED.metadata) = 'object' THEN EXCLUDED.metadata ELSE '{}'::jsonb END)`;
   const cpDeletedAtExpr = () => sql`CASE WHEN EXCLUDED.profile_status = 'removed_404' THEN COALESCE(competitor_profiles.deleted_at, NOW()) ELSE NULL END`;
   const cpLastPinExpr = () => sql`GREATEST(competitor_profiles.last_pin_at, EXCLUDED.last_pin_at)`;
-  const cpPositiveTelemetrySql = () => sql`((EXCLUDED.monthly_reach > 0 OR EXCLUDED.profile_views > 0) AND NOT (EXCLUDED.monthly_reach = 1 AND EXCLUDED.profile_views = 1))`;
+  const cpPositiveTelemetrySql = () => creatorPositiveTelemetrySql(sql, 'EXCLUDED', { coalesce: false });
 
   const upsertedRows = await sql`
     WITH incoming AS (

@@ -218,20 +218,8 @@ jobs:
           FORCE_DEEP_REFRESH: ${{ format('{0}', inputs.force_deep_refresh) == 'true' && 'true' || 'false' }}
           TRIGGER_SOURCE: ${{ inputs.trigger_source || 'manual' }}
         run: |
-          _mask() { local _m; _m="$(printf '%s' "$1" | tr -d '\r\n')"; if [ -n "$_m" ]; then printf '::add-mask::%s\n' "$_m"; fi; }
-          TARGET_KEYWORD="$(jq -r '.inputs.target_keyword // ""' "$GITHUB_EVENT_PATH" 2>/dev/null | tr -d '\r\n' || true)"
-          if [ -n "$TARGET_KEYWORD" ]; then
-            _mask "$TARGET_KEYWORD"
-            IFS=',' read -ra _KW_PARTS <<< "$TARGET_KEYWORD"
-            for _kw in "${_KW_PARTS[@]}"; do
-              _kw_trim="${_kw#"${_kw%%[![:space:]]*}"}"
-              _kw_trim="${_kw_trim%"${_kw_trim##*[![:space:]]}"}"
-              if [ -n "$_kw_trim" ]; then
-                _mask "$_kw_trim"
-              fi
-            done
-          fi
-          export TARGET_KEYWORD
+          source ./.github/actions/mask-inputs/mask.sh
+          pae_read_and_mask_event_input target_keyword TARGET_KEYWORD csv
           node scripts/keyword-fleet.mjs --stage=dispatch
 
   # ============================================================================
@@ -320,21 +308,10 @@ jobs:
           SLEEP_MS_MAX: '600'
           BATCH_SIZE: '250'
         run: |
-          _mask() { local _m; _m="$(printf '%s' "$1" | tr -d '\r\n')"; if [ -n "$_m" ]; then printf '::add-mask::%s\n' "$_m"; fi; }
+          source ./.github/actions/mask-inputs/mask.sh
           TARGET_KEYWORD=""
           if [ "${SCOPED_KEYWORDS}" = "true" ]; then
-            TARGET_KEYWORD="$(jq -r '.inputs.target_keyword // ""' "$GITHUB_EVENT_PATH" 2>/dev/null | tr -d '\r\n' || true)"
-            if [ -n "$TARGET_KEYWORD" ]; then
-              _mask "$TARGET_KEYWORD"
-              IFS=',' read -ra _KW_PARTS <<< "$TARGET_KEYWORD"
-              for _kw in "${_KW_PARTS[@]}"; do
-                _kw_trim="${_kw#"${_kw%%[![:space:]]*}"}"
-                _kw_trim="${_kw_trim%"${_kw_trim##*[![:space:]]}"}"
-                if [ -n "$_kw_trim" ]; then
-                  _mask "$_kw_trim"
-                fi
-              done
-            fi
+            pae_read_and_mask_event_input target_keyword TARGET_KEYWORD csv
           fi
           export TARGET_KEYWORD
           node scripts/keyword-velocity-crawler.mjs
@@ -422,21 +399,10 @@ jobs:
           SLEEP_MS_MAX: '600'
           BATCH_SIZE: '250'
         run: |
-          _mask() { local _m; _m="$(printf '%s' "$1" | tr -d '\r\n')"; if [ -n "$_m" ]; then printf '::add-mask::%s\n' "$_m"; fi; }
+          source ./.github/actions/mask-inputs/mask.sh
           TARGET_KEYWORD=""
           if [ "${SCOPED_KEYWORDS}" = "true" ]; then
-            TARGET_KEYWORD="$(jq -r '.inputs.target_keyword // ""' "$GITHUB_EVENT_PATH" 2>/dev/null | tr -d '\r\n' || true)"
-            if [ -n "$TARGET_KEYWORD" ]; then
-              _mask "$TARGET_KEYWORD"
-              IFS=',' read -ra _KW_PARTS <<< "$TARGET_KEYWORD"
-              for _kw in "${_KW_PARTS[@]}"; do
-                _kw_trim="${_kw#"${_kw%%[![:space:]]*}"}"
-                _kw_trim="${_kw_trim%"${_kw_trim##*[![:space:]]}"}"
-                if [ -n "$_kw_trim" ]; then
-                  _mask "$_kw_trim"
-                fi
-              done
-            fi
+            pae_read_and_mask_event_input target_keyword TARGET_KEYWORD csv
           fi
           export TARGET_KEYWORD
           node scripts/keyword-velocity-crawler.mjs
@@ -514,20 +480,8 @@ jobs:
             } >> "$GITHUB_OUTPUT"
             echo "[Stage 2] Zero tasks dispatched (task_count=0); emitting clean consolidate outputs (needs_resume=false, remaining_due=0, needs_phase1a_resume=false, remaining_phase1a_due=0, resume_dispatched=false)."
           else
-            _mask() { local _m; _m="$(printf '%s' "$1" | tr -d '\r\n')"; if [ -n "$_m" ]; then printf '::add-mask::%s\n' "$_m"; fi; }
-            TARGET_KEYWORD="$(jq -r '.inputs.target_keyword // ""' "$GITHUB_EVENT_PATH" 2>/dev/null | tr -d '\r\n' || true)"
-            if [ -n "$TARGET_KEYWORD" ]; then
-              _mask "$TARGET_KEYWORD"
-              IFS=',' read -ra _KW_PARTS <<< "$TARGET_KEYWORD"
-              for _kw in "${_KW_PARTS[@]}"; do
-                _kw_trim="${_kw#"${_kw%%[![:space:]]*}"}"
-                _kw_trim="${_kw_trim%"${_kw_trim##*[![:space:]]}"}"
-                if [ -n "$_kw_trim" ]; then
-                  _mask "$_kw_trim"
-                fi
-              done
-            fi
-            export TARGET_KEYWORD
+            source ./.github/actions/mask-inputs/mask.sh
+            pae_read_and_mask_event_input target_keyword TARGET_KEYWORD csv
             node scripts/keyword-fleet.mjs --stage=consolidate
           fi
 

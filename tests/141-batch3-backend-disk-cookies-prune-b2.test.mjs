@@ -340,10 +340,9 @@ describe('141.3 [Lock #3 Server] Disabled-Cookie Decrypt Isolation, Option A1/B2
     assert.equal(resolveEffectiveExecutionMode({ requestedMode: null, env: prodEnv }), 'fleet');
     assert.equal(resolveEffectiveExecutionMode({ requestedMode: 'auto', env: prodEnv }), 'fleet');
     assert.equal(resolveEffectiveExecutionMode({ requestedMode: 'direct', env: prodEnv }), 'fleet', 'Prod must force fleet on requestedMode=direct');
-    assert.equal(resolveEffectiveExecutionMode({ requestedMode: 'direct', allowBoundedDirect: true, env: prodEnv }), 'direct', 'Bounded zero-cookie allowBoundedDirect permitted in prod');
     assert.equal(resolveEffectiveExecutionMode({ requestedMode: 'direct', env: { NODE_ENV: 'production', PAE_ALLOW_DIRECT_EXECUTION: '1' } }), 'direct');
     assert.equal(resolveEffectiveExecutionMode({ requestedMode: 'direct', env: { NODE_ENV: 'test', PAE_ALLOW_DIRECT_EXECUTION: '' } }), 'direct');
-    assert.equal(resolveEffectiveExecutionMode({ requestedMode: 'fleet', allowBoundedDirect: true, env: { NODE_ENV: 'test' } }), 'fleet');
+    assert.equal(resolveEffectiveExecutionMode({ requestedMode: 'fleet', env: { NODE_ENV: 'test' } }), 'fleet');
     for (const bad of ['invalid', 'vps', 123, { mode: 'direct' }]) {
       assert.throws(() => resolveEffectiveExecutionMode({ requestedMode: bad, env: prodEnv }), (e) => e.status === 400);
     }
