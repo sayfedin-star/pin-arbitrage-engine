@@ -7,6 +7,7 @@
 
 import { describe, it } from 'node:test';
 
+import { createMockFetchRouter, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
 import { runPhase4A7OrphanReapingTests } from './helpers/t11-orphan-reaping-tests.mjs';
 import {
   runPhase4A7OwnershipGuardsTests,
@@ -33,7 +34,11 @@ describe('11. Phase 4A.7 Canonical L0 Wire-URL / Metadata SSOT, Outbound Sweep &
   });
 
   it('sanitizes outbound wire payloads across resolve-shortlink, typeahead, cluster enrich, newborn_runs, candidates crossover_blueprint & formatFolderRow', async () => {
-    await runPhase4A7OutboundWireSweepTests();
+    const mockFetch = createMockFetchRouter([
+      { match: /trends\.pinterest\.com\/latest_available_date/i, json: {} },
+      { match: /trends\.pinterest\.com\/metrics/i, json: {} }
+    ]);
+    await withMockedGlobalFetch(mockFetch, () => runPhase4A7OutboundWireSweepTests());
   });
 
   it('P2-4: resolves multi-segment Pinterest board-section slugs to segments[1] and rejects schemeless non-Pinterest hosts', () => {
