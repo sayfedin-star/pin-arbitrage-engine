@@ -417,9 +417,9 @@ export async function runWave2aFoundationsPg16Tests(sql) {
     await tx`INSERT INTO public.universal_master_pins (pin_id, title, creator_username, save_count, is_hydrated) VALUES (${dismPin}, 'Dismissed Discovery Pin', 'w2a_dismissed_chef', 120, TRUE);`;
     await tx`INSERT INTO public.workspace_newborn_pins (workspace_id, folder_id, pin_id, stage, metadata) VALUES (${ws.id}, ${folderA.id}, ${dismPin}, 'discovered', '{}'::jsonb);`;
     await tx`INSERT INTO public.campaign_dismissed_pins (workspace_id, folder_id, pin_id) VALUES (${ws.id}, ${folderA.id}, ${dismPin});`;
-    assert.deepEqual([(await probeCreatorsDue(tx, { workspaceId: ws.id, folderId: folderA.id })).has_due, (await collectDueCreatorMetricsUsernames(tx, { workspaceId: ws.id, folderId: folderA.id })).length], [false, 0]);
+    assert.deepEqual([(await probeCreatorsDue(tx, { workspaceId: ws.id, folderId: folderA.id, enforceDailyFreshnessCap: true })).has_due, (await collectDueCreatorMetricsUsernames(tx, { workspaceId: ws.id, folderId: folderA.id, enforceDailyFreshnessCap: true })).length], [false, 0]);
     await tx`DELETE FROM public.campaign_dismissed_pins WHERE workspace_id = ${ws.id} AND folder_id = ${folderA.id} AND pin_id = ${dismPin};`;
-    assert.deepEqual([(await probeCreatorsDue(tx, { workspaceId: ws.id, folderId: folderA.id })).has_due, (await collectDueCreatorMetricsUsernames(tx, { workspaceId: ws.id, folderId: folderA.id })).length], [true, 1]);
+    assert.deepEqual([(await probeCreatorsDue(tx, { workspaceId: ws.id, folderId: folderA.id, enforceDailyFreshnessCap: true })).has_due, (await collectDueCreatorMetricsUsernames(tx, { workspaceId: ws.id, folderId: folderA.id, enforceDailyFreshnessCap: true })).length], [true, 1]);
 
     const enrolled = await ensureFolderKeywordsLinkedTx(tx, { folderId: folderA.id, workspaceId: ws.id, keywords: ['Wave2A Crispy Focaccia', 'wave2a herb ciabatta', 'manual', '123456789012'] });
     assert.equal(enrolled.length, 2);
