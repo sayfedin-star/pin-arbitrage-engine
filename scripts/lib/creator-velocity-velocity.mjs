@@ -26,8 +26,9 @@ export function resolveCreatorForceRefresh(options = {}) {
 }
 
 /**
- * Builds the daytime interactive Phase 2 SQL freshness predicate aligned with the
- * 10-minute Pidgets dedup window + 18h deep freshness gate while honoring FORCE_REFRESH.
+ * Builds the Phase 2 SQL freshness predicate:
+ * - Always preserves the 10-minute Pidgets dedup window & live-pin guard (unless FORCE_REFRESH).
+ * - Enforces the 18h + UTC calendar-day cap only when `enforceDailyFreshnessCap === true`.
  */
 export function buildCreatorPhase2FreshnessClause(sqlTag, options = {}) {
   const livePinGuard = liveMasterPinPredicateSql(sqlTag, 'p');
@@ -36,6 +37,15 @@ export function buildCreatorPhase2FreshnessClause(sqlTag, options = {}) {
     return sqlTag`(${livePinGuard})`;
   }
   const pidgetsDedupMinutes = Math.max(1, Number(options.pidgetsDedupMinutes || PHASE2_PIDGETS_DEDUP_MINUTES));
+  if (options.enforceDailyFreshnessCap !== true) {
+    return sqlTag`(
+      ${livePinGuard}
+      AND (
+        p.last_scraped_at IS NULL
+        OR p.last_scraped_at < NOW() - MAKE_INTERVAL(mins => ${pidgetsDedupMinutes})
+      )
+    )`;
+  }
   const deepFreshnessHours = Math.max(1, Number(options.deepFreshnessHours || 18));
   const retryEnabled = normalizeEmptyAnnotationRetryEnabled(options.emptyAnnotationRetryEnabled, true);
   const retryDays = normalizeEmptyAnnotationRetryDays(options.emptyAnnotationRetryDays, 7);

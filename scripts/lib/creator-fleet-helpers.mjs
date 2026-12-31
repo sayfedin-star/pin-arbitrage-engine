@@ -13,8 +13,8 @@ import {
   activeCreatorFolderFilterSql,
   watchlistCreatorActivePredicateSql
 } from '../../src/lib/sql-guards.mjs';
-import { creatorNotRemoved404Sql, lookupCreatorNonBusinessCacheBatch } from '../../src/modules/workspaces/creator-metrics-due-sql.mjs';
-import { creatorNotPersonalStatusSql } from '../../src/modules/workspaces/entity-status-sql.mjs';
+import { lookupCreatorNonBusinessCacheBatch } from '../../src/modules/workspaces/creator-metrics-due-sql.mjs';
+import { creatorNotPersonalStatusSql, creatorNotRemoved404StatusSql } from '../../src/modules/workspaces/entity-status-sql.mjs';
 import { redactCreator } from '../../src/lib/ci-redaction.mjs';
 import { toPositiveIntOrNull } from './fleet-matrix.mjs';
 import {
@@ -186,7 +186,7 @@ function buildFullSweepDuePredicateSql(sql, { workspaceId = null, folderId = nul
 export async function queryActiveCreatorsForDispatch(sql, { workspaceId = null, folderId = null } = {}) {
   const cleanFid = toPositiveIntOrNull(folderId);
   const fullSweepDueSql = buildFullSweepDuePredicateSql(sql, { workspaceId, folderId: cleanFid });
-  const notRemoved404Sql = creatorNotRemoved404Sql(sql, 'cp');
+  const notRemoved404Sql = creatorNotRemoved404StatusSql(sql, 'cp');
   const notPersonalSql = creatorNotPersonalStatusSql(sql, 'cp');
   const folderScopeSql = cleanFid !== null
     ? sql`EXISTS (

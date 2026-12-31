@@ -181,7 +181,7 @@ export async function runCreatorFleetDispatch({
       queryDispatchTelemetryCounts(sql, { workspaceId, folderId })
     ]);
     telemetryCounts = counts;
-    console.log(`[*] Resolved ${activeProfiles.length} active creator(s), ${counts.activeWatchlistCreators} active watchlisted (${counts.fullSweepDueCreators} full_sweep due), and ${counts.activeTrackedPinsCount} active tracked creator pin(s).`);
+    console.log(`[*] Resolved ${activeProfiles.length} active creator(s), ${counts.activeWatchlistCreators} active watchlisted (${counts.fullSweepDueCreators} full_sweep due), and ${counts.activeTrackedPinsCount} Stage 2 full-sweep/manual tracked creator pin(s).`);
     plan = buildModeACreatorSweepPlan({
       activeProfiles, counts, rawCrawlMode, validatedMaxPages, laneBudget, baseTask, exceedsBoardCompactThreshold
     });

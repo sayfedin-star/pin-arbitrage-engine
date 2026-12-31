@@ -25,6 +25,7 @@ import {
 } from '../src/modules/workspaces/creator-metrics-due-sql.mjs';
 import { clampInt, parseBoolFlag, parseOptionalPositiveInt, parseOptionalWorkspaceId, toPositiveIntOrNull } from './lib/fleet-matrix.mjs';
 import { parseCliFlags, runFleetLifecycle, runSettledFatalSafe, writeGitHubOutput } from './lib/fleet-runner.mjs';
+import { getSystemSettings, resolveEffectiveDailyFreshnessCap } from '../src/modules/system/system-settings-store.mjs';
 import { resolveFleetLaneBudget } from '../src/lib/fleet-lane-budget.mjs';
 import { syncStage0OvernightHeartbeatOrCap } from '../src/modules/overnight/overnight-collision-guard.mjs';
 import {
@@ -42,40 +43,30 @@ import {
 const VALID_MODES = new Set(['due_only', 'workspace_sync', 'force_all']);
 
 function parseCliArgs(argv = process.argv.slice(2), env = process.env) {
-  const { flags } = parseCliFlags(argv, { booleanFlags: ['plan', 'finalize', 'skip-autolink', 'force', 'force-refresh'] });
+  const { flags } = parseCliFlags(argv, { booleanFlags: ['plan', 'finalize', 'skip-autolink', 'force', 'force-refresh', 'enforce-daily-freshness-cap'] });
   const rawMode = String(flags.mode ?? env.CREATOR_METRICS_MODE ?? 'due_only').trim().toLowerCase();
   const mode = VALID_MODES.has(rawMode) ? rawMode : 'due_only';
-  const plan = parseBoolFlag(flags.plan, false);
-  const finalize = parseBoolFlag(flags.finalize, false);
+  const [plan, finalize] = [parseBoolFlag(flags.plan, false), parseBoolFlag(flags.finalize, false)];
   const skipAutoLink = parseBoolFlag(flags['skip-autolink'] ?? flags.skip_autolink ?? env.SKIP_AUTOLINK, false);
   const workspaceId = parseOptionalWorkspaceId(flags['workspace-id'] ?? flags.workspace_id ?? env.WORKSPACE_ID);
   const folderId = parseOptionalPositiveInt(flags['folder-id'] ?? flags.folder_id ?? env.FOLDER_ID, 'FOLDER_ID');
   const forceRefresh = parseBoolFlag(flags['force-refresh'] ?? flags.force ?? env.FORCE_REFRESH, false) || mode === 'force_all';
+  const rawCap = flags['enforce-daily-freshness-cap'] ?? flags.enforce_daily_freshness_cap;
+  const enforceDailyFreshnessCap = rawCap === undefined ? undefined : (parseBoolFlag(rawCap, false) ? true : (['false', '0', 'no', 'off'].includes(String(rawCap).trim().toLowerCase()) ? false : undefined));
   const triggerSource = String(flags['trigger-source'] ?? env.TRIGGER_SOURCE ?? 'manual').trim().toLowerCase() || 'manual';
   const manifestKey = String(flags['manifest-key'] ?? flags.manifest_key ?? env.MANIFEST_KEY ?? '').trim();
-  const softWallClockMs = clampInt(
-    flags['soft-wall-clock-ms'] ?? flags.soft_wall_clock_ms ?? env.CREATOR_METRICS_SOFT_WALL_CLOCK_MS ?? env.SOFT_WALL_CLOCK_MS,
-    CREATOR_METRICS_SOFT_WALL_CLOCK_MS, 1000, 120 * 60 * 1000
-  );
-
+  const softWallClockMs = clampInt(flags['soft-wall-clock-ms'] ?? flags.soft_wall_clock_ms ?? env.CREATOR_METRICS_SOFT_WALL_CLOCK_MS ?? env.SOFT_WALL_CLOCK_MS, CREATOR_METRICS_SOFT_WALL_CLOCK_MS, 1000, 120 * 60 * 1000);
   const workerTotal = clampInt(flags['worker-total'] ?? flags['shard-total'] ?? env.WORKER_TOTAL, 1, 1, MAX_CREATOR_METRICS_SHARDS);
   const workerIndex = clampInt(flags['worker-index'] ?? flags['shard-index'] ?? env.WORKER_INDEX, 0, 0, workerTotal - 1);
   const concurrency = clampInt(flags.concurrency ?? env.CONCURRENCY, 6, 1, 10);
-
-  return {
-    plan, finalize, skipAutoLink, mode, workspaceId, folderId, forceRefresh,
-    triggerSource, manifestKey, softWallClockMs, workerIndex, workerTotal, concurrency, env
-  };
+  return { plan, finalize, skipAutoLink, mode, workspaceId, folderId, forceRefresh, enforceDailyFreshnessCap, triggerSource, manifestKey, softWallClockMs, workerIndex, workerTotal, concurrency, env };
 }
 
 async function runPlan(sql, cfg) {
-  const dueUsernames = await collectDueCreatorMetricsUsernames(sql, {
-    workspaceId: cfg.workspaceId,
-    folderId: cfg.folderId,
-    forceAll: cfg.forceRefresh
-  });
-  const dueCount = dueUsernames.length;
   const effEnv = cfg.env || process.env;
+  const enforceDailyFreshnessCap = resolveEffectiveDailyFreshnessCap(await getSystemSettings(sql), { env: effEnv, explicitOverride: cfg.enforceDailyFreshnessCap });
+  const dueUsernames = await collectDueCreatorMetricsUsernames(sql, { workspaceId: cfg.workspaceId, folderId: cfg.folderId, forceAll: cfg.forceRefresh, enforceDailyFreshnessCap });
+  const dueCount = dueUsernames.length;
   const baseBudget = resolveFleetLaneBudget({ workflow: 'creator_metrics', triggerSource: cfg.triggerSource, env: effEnv });
   const shouldSyncOvernight = cfg.triggerSource === 'overnight' || dueCount > 0;
   const overnightSync = shouldSyncOvernight
@@ -86,14 +77,8 @@ async function runPlan(sql, cfg) {
       })
     : { maxShards: baseBudget.maxShards, capped: false };
   const budget = { ...baseBudget, maxShards: overnightSync.maxShards };
-  const shardCount = computeCreatorMetricsShardCount(dueCount, {
-    triggerSource: cfg.triggerSource, maxShards: overnightSync.capped ? overnightSync.maxShards : null, env: effEnv
-  });
-  const shards = Array.from({ length: shardCount }, (_, idx) => ({
-    worker_index: idx,
-    worker_total: shardCount,
-    shard_slot: idx + 1
-  }));
+  const shardCount = computeCreatorMetricsShardCount(dueCount, { triggerSource: cfg.triggerSource, maxShards: overnightSync.capped ? overnightSync.maxShards : null, env: effEnv });
+  const shards = Array.from({ length: shardCount }, (_, idx) => ({ worker_index: idx, worker_total: shardCount, shard_slot: idx + 1 }));
   const hasDue = dueCount > 0 && shardCount > 0;
   let manifestKey = '';
   if (hasDue) {
@@ -160,13 +145,8 @@ async function runWorker(sql, cfg, { fetchUserResourceFn = fetchUserResource, ci
     }
   }
   if (!targets) {
-    targets = await loadDueCreatorMetricsTargets(sql, {
-      workspaceId: cfg.workspaceId,
-      folderId: cfg.folderId,
-      forceAll: cfg.forceRefresh,
-      workerIndex: cfg.workerIndex,
-      workerTotal: cfg.workerTotal
-    });
+    const enforceDailyFreshnessCap = resolveEffectiveDailyFreshnessCap(await getSystemSettings(sql), { env: cfg.env || process.env, explicitOverride: cfg.enforceDailyFreshnessCap });
+    targets = await loadDueCreatorMetricsTargets(sql, { workspaceId: cfg.workspaceId, folderId: cfg.folderId, forceAll: cfg.forceRefresh, enforceDailyFreshnessCap, workerIndex: cfg.workerIndex, workerTotal: cfg.workerTotal });
   }
 
   console.log(

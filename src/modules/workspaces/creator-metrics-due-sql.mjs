@@ -9,8 +9,9 @@
 
 import { jsonbParam } from '../../db/client.mjs';
 import { parseJsonObject } from '../../utils.mjs';
-import { buildSqlOrFrag } from '../../lib/sql-fragments.mjs';
-import { assertSafeSqlColumn, assertSafeTableAlias, makeRawSqlFragment } from '../../lib/sql-guards.mjs';
+import { TRENDS_CACHE_KINDS } from '../../lib/trends-cache-kinds.mjs';
+import { assertSafeSqlColumn, makeRawSqlFragment } from '../../lib/sql-guards.mjs';
+import { creatorNotPersonalStatusSql, creatorNotRemoved404StatusSql } from './entity-status-sql.mjs';
 import {
   RESERVED_PINTEREST_HANDLES,
   INVALID_CREATOR_HANDLE_PREFIXES,
@@ -19,9 +20,9 @@ import {
 } from '../../domain/normalizers.mjs';
 
 const CREATOR_METRICS_DUE_HOURS = 20;
-const CREATOR_PROFILE_NEG_CACHE_KIND = 'creator_profile_neg';
+const CREATOR_PROFILE_NEG_CACHE_KIND = TRENDS_CACHE_KINDS.CREATOR_PROFILE_NEG;
 const CREATOR_PROFILE_NEG_COUNTRY = 'GL';
-export const CREATOR_NON_BUSINESS_CACHE_KIND = 'creator_non_business';
+export const CREATOR_NON_BUSINESS_CACHE_KIND = TRENDS_CACHE_KINDS.CREATOR_NON_BUSINESS;
 const CREATOR_HANDLE_PG_RE = '^[a-z0-9][a-z0-9._-]{1,49}$';
 const escapeRegexLiteral = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const BLOCKED_CREATOR_PREFIX_RE = `^(${INVALID_CREATOR_HANDLE_PREFIXES.map(escapeRegexLiteral).join('|')})`;
@@ -63,32 +64,6 @@ export function isExistingBusinessProfileRow(row) {
 }
 
 /**
- * Canonical predicate excluding permanent `'personal'` tombstones from routine sweeps and strikes.
- */
-export function creatorNotPersonalStatusSql(sql, alias = 'cp') {
-  const a = assertSafeTableAlias(alias);
-  return buildSqlOrFrag(sql, (t, raw) => t`(COALESCE(${raw(`${a}.profile_status`)}, 'active') <> 'personal')`);
-}
-
-/**
- * Canonical predicate excluding `Removed · 404` business tombstones from routine 20h sweeps
- * and 20-worker background probes (`cp.id IS NULL` rows pass cleanly on `LEFT JOIN`).
- */
-export function creatorNotRemoved404Sql(sql, cpAlias = 'cp') {
-  const a = assertSafeTableAlias(cpAlias);
-  if (typeof sql === 'function' && typeof sql.unsafe === 'function') {
-    const profCol = sql.unsafe(`${a}.profile_status`);
-    const metaCol = sql.unsafe(`${a}.metadata`);
-    return sql`(
-      COALESCE(${profCol}, 'active') <> 'removed_404'
-      AND COALESCE(${metaCol}->>'profile_status', '') NOT IN ('removed_404', 'not_found', 'gone')
-    )`;
-  }
-  const raw = `(COALESCE(${a}.profile_status, 'active') <> 'removed_404' AND COALESCE(${a}.metadata->>'profile_status', '') NOT IN ('removed_404', 'not_found', 'gone'))`;
-  return makeRawSqlFragment(null, raw);
-}
-
-/**
  * Canonical valid-handle filter over normalized lowercase handle column `handleExpr`
  * (defaults to CTE alias `vh.username`, without leading `@`).
  */
@@ -104,30 +79,25 @@ export function buildValidCreatorHandleWhereSql(sql, handleExpr = 'vh.username')
 
 /**
  * Canonical 1-to-1 Prong 1 due-eligibility predicate over `vh.username` + `LEFT JOIN competitor_profiles cp`:
- * - Unified `20 hours` refresh cadence for all synced profiles (incl. Watchlist-protected `(0,0,0)` rows)
+ * - Optional `20 hours` refresh cadence (`enforceDailyFreshnessCap = false` by default)
  * - Strict `60 minutes` `metadata.profile_metrics_attempted_at` retry cooldown on existing `cp` rows
- * - Excludes handles with an active `trends_cache` `'creator_profile_neg'` (`country = 'GL'`, `expires_at > NOW()`)
- *   tombstone/cooldown when `!forceRefresh`
+ * - Excludes handles with an active `trends_cache` `'creator_profile_neg'` / `'creator_non_business'`
+ *   (`country = 'GL'`, `expires_at > NOW()`) tombstone/cooldown when `!forceRefresh`
  */
-export function buildCreatorProfileDueWhereSql(sql, { forceRefresh = false } = {}) {
+export function buildCreatorProfileDueWhereSql(sql, { forceRefresh = false, enforceDailyFreshnessCap = false } = {}) {
+  const notPersonalSql = creatorNotPersonalStatusSql(sql, 'cp');
   if (forceRefresh) {
-    return sql`(cp.id IS NULL OR COALESCE(cp.profile_status, 'active') <> 'personal')`;
+    return sql`(cp.id IS NULL OR ${notPersonalSql})`;
   }
-  const notRemovedSql = creatorNotRemoved404Sql(sql, 'cp');
+  const notRemovedSql = creatorNotRemoved404StatusSql(sql, 'cp');
+  const eligibleCpSql = enforceDailyFreshnessCap === true
+    ? sql`(${notPersonalSql} AND (cp.last_synced_at IS NULL OR cp.last_synced_at <= NOW() - make_interval(hours => ${CREATOR_METRICS_DUE_HOURS})))`
+    : notPersonalSql;
   return sql`(
     CASE
       WHEN (
         ${notRemovedSql}
-        AND (
-          cp.id IS NULL
-          OR (
-            COALESCE(cp.profile_status, 'active') <> 'personal'
-            AND (
-              cp.last_synced_at IS NULL
-              OR cp.last_synced_at <= NOW() - make_interval(hours => ${CREATOR_METRICS_DUE_HOURS})
-            )
-          )
-        )
+        AND (cp.id IS NULL OR ${eligibleCpSql})
       ) THEN (
         (
           cp.id IS NULL

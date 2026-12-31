@@ -13,8 +13,7 @@ import { syncCompetitorProfile } from '../../src/modules/creators/competitors-cr
 import { isNonActiveProfileSyncResult } from '../../src/modules/creators/competitors-profile-sync-helpers.mjs';
 import { syncCompetitorBoards, syncCompetitorBoardPins } from '../../src/modules/creators/boards-service.mjs';
 import { syncCompetitorPins } from '../../src/modules/creators/creator-ingest.mjs';
-import { creatorNotRemoved404Sql } from '../../src/modules/workspaces/creator-metrics-due-sql.mjs';
-import { creatorNotPersonalStatusSql } from '../../src/modules/workspaces/entity-status-sql.mjs';
+import { creatorNotPersonalStatusSql, creatorNotRemoved404StatusSql } from '../../src/modules/workspaces/entity-status-sql.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import {
   activeCreatorFolderFilterSql,
@@ -89,7 +88,7 @@ export async function resolveAssignedAccountIds(dbSql, cfg) {
           ${kfWidSql}
           AND ${activeCreatorFolderFilterSql(dbSql, 'kf')}
           AND ${stage2FolderEligibilityWhereSql(dbSql, { fciAlias: 'fci' })}
-          AND ${creatorNotRemoved404Sql(dbSql, 'cp')}
+          AND ${creatorNotRemoved404StatusSql(dbSql, 'cp')}
           AND ${creatorNotPersonalStatusSql(dbSql, 'cp')}
       )
       SELECT id FROM ordered_creators
@@ -129,7 +128,7 @@ export async function resolveAssignedAccountIds(dbSql, cfg) {
       SELECT cp.id, (ROW_NUMBER() OVER (ORDER BY cp.id ASC) - 1) AS row_idx
       FROM candidate_creator_ids cci
       JOIN competitor_profiles cp ON cp.id = cci.id
-      WHERE ${creatorNotRemoved404Sql(dbSql, 'cp')}
+      WHERE ${creatorNotRemoved404StatusSql(dbSql, 'cp')}
         AND ${creatorNotPersonalStatusSql(dbSql, 'cp')}
     )
     SELECT id FROM ordered_creators
@@ -322,7 +321,7 @@ export async function runMultiAccountBatchWorker(
   if (!signal?.aborted && !(deadlineMs && Date.now() >= deadlineMs) && activeBatchAccounts.length > 0) {
     try {
       phase2RefreshedCount = await runMultiAccountBatchPhase2Slice(
-        dbSql, activeBatchAccounts.map((a) => Number(a.id)), cfg, { signal, deadlineMs }
+        dbSql, activeBatchAccounts.map((a) => Number(a.id)), cfg, { signal, deadlineMs, env }
       );
     } catch (p2Err) {
       if (isFatalPgSqlError(p2Err)) throw p2Err;
