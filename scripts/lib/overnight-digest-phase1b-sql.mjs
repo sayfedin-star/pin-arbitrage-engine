@@ -9,6 +9,9 @@
 
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { liveMasterPinPredicateSql } from '../../src/lib/live-pin-sql.mjs';
+import { makeRawSqlFragment } from '../../src/lib/sql-guards.mjs';
+import { TRENDS_CACHE_KINDS } from '../../src/lib/trends-cache-kinds.mjs';
+import { getSystemSettings, resolveEffectiveDailyFreshnessCap } from '../../src/modules/system/system-settings-store.mjs';
 import { parseJsonObject, toIsoOrNull, toTimestampMs } from '../../src/utils.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { countDueVelocityPins } from './keyword-fleet-resume.mjs';
@@ -83,7 +86,11 @@ export async function collectPhase1BTelemetry(sql, { utcDate, workspaceId, githu
   const runCutoffMs = cleanRunStartedIso !== null ? (Date.parse(cleanRunStartedIso) - RUN_FENCE_GRACE_MS) : null;
 
   try {
-    const resumeKey = `daily_pulse_resume_count:${utcDate}`;
+    const manifestKind = TRENDS_CACHE_KINDS.DAILY_PULSE_MANIFEST;
+    const resumeKind = TRENDS_CACHE_KINDS.DAILY_PULSE_RESUME_COUNT;
+    const manifestKindSql = makeRawSqlFragment(sql, `'${manifestKind}'`);
+    const resumeKindSql = makeRawSqlFragment(sql, `'${resumeKind}'`);
+    const resumeKey = `${resumeKind}:${utcDate}`;
     const expectedScopeKey = workspaceId !== null ? `w${workspaceId}:global` : 'wall:global';
     const [keySuffixPattern, keyInfixPattern] = [`%:${utcDate}`, `%:${utcDate}:%`];
     const tsFenceSql = cleanRunStartedIso !== null
@@ -99,7 +106,7 @@ export async function collectPhase1BTelemetry(sql, { utcDate, workspaceId, githu
     const rows = await sql`
       (
         SELECT cache_kind, filter_key, payload, updated_at FROM public.trends_cache
-        WHERE country = 'GL' AND expires_at > NOW() AND cache_kind = 'daily_pulse_manifest'
+        WHERE country = 'GL' AND expires_at > NOW() AND cache_kind = ${manifestKindSql}
           AND (NULLIF(BTRIM(COALESCE(payload->>'trigger_source', '')), '') IS NULL OR LOWER(BTRIM(COALESCE(payload->>'trigger_source', ''))) = 'overnight')
           AND (NULLIF(BTRIM(COALESCE(payload->>'scope_key', '')), '') IS NULL OR BTRIM(COALESCE(payload->>'scope_key', '')) = ${expectedScopeKey})
           AND (CASE WHEN ${workspaceId}::int IS NULL THEN NULLIF(BTRIM(COALESCE(payload->>'workspace_id', '')), '') IS NULL ELSE BTRIM(COALESCE(payload->>'workspace_id', '')) = (${workspaceId}::int)::text END)
@@ -112,14 +119,14 @@ export async function collectPhase1BTelemetry(sql, { utcDate, workspaceId, githu
       UNION ALL
       (
         SELECT cache_kind, filter_key, payload, updated_at FROM public.trends_cache
-        WHERE country = 'GL' AND expires_at > NOW() AND cache_kind = 'daily_pulse_resume_count' AND filter_key = ${resumeKey} LIMIT 1
+        WHERE country = 'GL' AND expires_at > NOW() AND cache_kind = ${resumeKindSql} AND filter_key = ${resumeKey} LIMIT 1
       );`;
     const manifests = [];
     let resumePayload = null;
     for (const row of Array.isArray(rows) ? rows : []) {
       const payload = parseJsonObject(row?.payload, { fallback: null });
       if (!payload) continue;
-      if (row.cache_kind === 'daily_pulse_manifest') {
+      if (row.cache_kind === manifestKind) {
         const pTargetDate = String(payload.target_utc_date || '').trim();
         if (/^\d{4}-\d{2}-\d{2}$/.test(pTargetDate) && pTargetDate !== utcDate) continue;
         const pTrigger = payload.trigger_source !== undefined && payload.trigger_source !== null ? String(payload.trigger_source).trim().toLowerCase() : '';
@@ -137,7 +144,7 @@ export async function collectPhase1BTelemetry(sql, { utcDate, workspaceId, githu
           if (Number.isFinite(effectiveTsMs) && effectiveTsMs < runCutoffMs) continue;
         }
         manifests.push(payload);
-      } else if (row.cache_kind === 'daily_pulse_resume_count' && !resumePayload) {
+      } else if (row.cache_kind === resumeKind && !resumePayload) {
         resumePayload = payload;
       }
     }
@@ -154,8 +161,13 @@ export async function collectPhase1BTelemetry(sql, { utcDate, workspaceId, githu
     if (terminalEnvRemainingDue !== null) {
       base.remaining_due = terminalEnvRemainingDue;
     } else if (stage1Ran) {
-      try { base.remaining_due = toNonNegInt(await countDueVelocityPins(sql, { todayUtcIso: utcDate, workspaceId })); }
-      catch (liveErr) {
+      const sysSettings = await getSystemSettings(sql);
+      const enforceDailyFreshnessCap = resolveEffectiveDailyFreshnessCap(sysSettings, { env });
+      try {
+        base.remaining_due = toNonNegInt(await countDueVelocityPins(sql, {
+          todayUtcIso: utcDate, workspaceId, enforceDailyFreshnessCap, runStartedAt: cleanRunStartedIso
+        }));
+      } catch (liveErr) {
         if (isFatalPgSqlError(liveErr)) throw liveErr;
         warnings.push(`phase1b_live_remaining_due: ${redactSecrets(liveErr?.message || String(liveErr)).slice(0, 180)}`);
         if (resumePayload) base.remaining_due = extractResumePayloadRemainingDue(resumePayload, workspaceId);

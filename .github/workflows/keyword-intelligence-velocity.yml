@@ -115,6 +115,11 @@ on:
         required: false
         type: string
         default: 'overnight'
+      run_started_at:
+        description: 'Optional ISO-8601 UTC run start timestamp from overnight preflight for intra-run checkpointing'
+        required: false
+        type: string
+        default: ''
     secrets:
       DATABASE_URL:
         required: true
@@ -217,6 +222,7 @@ jobs:
           FORCE_REFRESH: ${{ format('{0}', inputs.force_refresh) == 'true' && 'true' || 'false' }}
           FORCE_DEEP_REFRESH: ${{ format('{0}', inputs.force_deep_refresh) == 'true' && 'true' || 'false' }}
           TRIGGER_SOURCE: ${{ inputs.trigger_source || 'manual' }}
+          RUN_STARTED_AT: ${{ inputs.run_started_at || '' }}
         run: |
           source ./.github/actions/mask-inputs/mask.sh
           pae_read_and_mask_event_input target_keyword TARGET_KEYWORD csv
@@ -301,6 +307,7 @@ jobs:
           FORCE_REFRESH: ${{ format('{0}', inputs.force_refresh) == 'true' && 'true' || 'false' }}
           FORCE_DEEP_REFRESH: ${{ format('{0}', inputs.force_deep_refresh) == 'true' && 'true' || 'false' }}
           TRIGGER_SOURCE: ${{ inputs.trigger_source || 'manual' }}
+          RUN_STARTED_AT: ${{ inputs.run_started_at || '' }}
           PHASE1A_SOFT_WALL_CLOCK_MS: '3000000'
           SOFT_WALL_CLOCK_MS: '3000000'
           CONCURRENCY: '12'
@@ -393,6 +400,7 @@ jobs:
           FORCE_REFRESH: ${{ format('{0}', inputs.force_refresh) == 'true' && 'true' || 'false' }}
           FORCE_DEEP_REFRESH: ${{ format('{0}', inputs.force_deep_refresh) == 'true' && 'true' || 'false' }}
           TRIGGER_SOURCE: ${{ inputs.trigger_source || 'manual' }}
+          RUN_STARTED_AT: ${{ inputs.run_started_at || '' }}
           SOFT_WALL_CLOCK_MS: '6600000'
           CONCURRENCY: '12'
           SLEEP_MS_MIN: '300'
@@ -465,6 +473,7 @@ jobs:
           FOLDER_ID: ${{ inputs.folder_id }}
           INTAKE_BATCH_ID: ${{ inputs.intake_batch_id || '' }}
           TRIGGER_SOURCE: ${{ inputs.trigger_source || 'manual' }}
+          RUN_STARTED_AT: ${{ inputs.run_started_at || '' }}
           STAGE1A_RESULT: ${{ needs.phase1a-serp.result }}
           STAGE1B_RESULT: ${{ needs.phase1b-velocity.result }}
           STAGE1_RESULT: ${{ (needs.phase1a-serp.result == 'failure' || needs.phase1b-velocity.result == 'failure') && 'failure' || ((needs.phase1a-serp.result == 'cancelled' || needs.phase1b-velocity.result == 'cancelled') && 'cancelled' || 'success') }}

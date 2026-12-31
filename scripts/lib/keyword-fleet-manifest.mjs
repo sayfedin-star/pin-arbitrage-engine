@@ -12,12 +12,13 @@ import {
   normalizePositiveIntList as normalizePositiveIdList,
   dedupePositiveIdListPreserveOrder
 } from '../../src/lib/validators.mjs';
-import { parseJsonObject } from '../../src/utils.mjs';
+import { parseJsonObject, toIsoOrNull } from '../../src/utils.mjs';
+import { TRENDS_CACHE_KINDS } from '../../src/lib/trends-cache-kinds.mjs';
 import { toPositiveIntOrNull } from './fleet-matrix.mjs';
 
 export { evaluateAndDispatchDailyPulseResume } from './keyword-fleet-resume.mjs';
 
-const DAILY_PULSE_MANIFEST_CACHE_KIND = 'daily_pulse_manifest';
+const DAILY_PULSE_MANIFEST_CACHE_KIND = TRENDS_CACHE_KINDS.DAILY_PULSE_MANIFEST;
 
 export function buildDailyPulseManifestKey({ mode = 'keyword_sweep', workspaceId = null, folderId = null, intakeBatchId = '' } = {}) {
   const scopeTag = folderId
@@ -39,6 +40,7 @@ export async function saveDailyPulseManifestSnapshot(sql, {
   triggerSource = null,
   scopeKey = null,
   githubRunId = null,
+  runStartedAt = null,
   env = null
 } = {}) {
   const cleanKey = String(key || '').trim().slice(0, 255);
@@ -52,6 +54,8 @@ export async function saveDailyPulseManifestSnapshot(sql, {
   const cleanRunId = (rawRunId !== null && rawRunId !== undefined && typeof rawRunId !== 'boolean' && String(rawRunId).trim())
     ? String(rawRunId).trim().slice(0, 64)
     : null;
+  const createdAt = new Date().toISOString();
+  const cleanRunStartedAt = toIsoOrNull(runStartedAt ?? env?.RUN_STARTED_AT) || createdAt;
   const payload = {
     version: 1,
     mode: String(mode || 'keyword_sweep'),
@@ -66,7 +70,8 @@ export async function saveDailyPulseManifestSnapshot(sql, {
     ...(cleanScopeKey ? { scope_key: cleanScopeKey } : {}),
     ...(cleanRunId ? { github_run_id: cleanRunId } : {}),
     transient_deferred_count: 0,
-    created_at: new Date().toISOString()
+    run_started_at: cleanRunStartedAt,
+    created_at: createdAt
   };
   await sql`
     INSERT INTO trends_cache (cache_kind, country, filter_key, payload, expires_at, updated_at)
@@ -110,6 +115,7 @@ export async function loadDailyPulseManifestSnapshot(sql, manifestKey = '') {
     triggerSource: String(payload.trigger_source || '').trim().toLowerCase() || null,
     scopeKey: String(payload.scope_key || '').trim() || null,
     githubRunId: payload.github_run_id ? (String(payload.github_run_id).trim() || null) : null,
+    runStartedAt: toIsoOrNull(payload.run_started_at || payload.created_at),
     softWallClockHit: Boolean(payload.soft_wall_clock_hit === true),
     phase1aSoftWallClockHit: Boolean(payload.phase1a_soft_wall_clock_hit === true),
     phase1aAuthDeferredCount: Number.isFinite(rawPhase1aAuthDeferred) && rawPhase1aAuthDeferred > 0 ? Math.trunc(rawPhase1aAuthDeferred) : 0,

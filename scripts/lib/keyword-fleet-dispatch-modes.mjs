@@ -170,9 +170,14 @@ export async function dispatchSinglePinPartitionMode(sql, ctx) {
         workspaceId: ctx.workspaceId,
         targetKeyword: singleKeyword,
         velocityKeywordIds: [kwRow.id],
-        forceRefresh
+        forceRefresh,
+        enforceDailyFreshnessCap: Boolean(ctx.enforceDailyFreshnessCap),
+        runStartedAt: ctx.runStartedAt || null
       })
     : 0;
+  if (singleSerpEnabled && ctx.waitForAuthCookies) {
+    await ctx.waitForAuthCookies([kwRow.id]);
+  }
   const rawLaneBudget = resolveFleetLaneBudget({
     workflow: 'daily_pulse',
     phase1bOnly: !singleSerpEnabled && !shouldRunExpansion,

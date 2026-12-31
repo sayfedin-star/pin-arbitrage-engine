@@ -8,12 +8,13 @@
 import { jsonbParam } from '../../src/db/client.mjs';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { parseJsonObject } from '../../src/utils.mjs';
+import { TRENDS_CACHE_KINDS } from '../../src/lib/trends-cache-kinds.mjs';
 import { activePhase1aKeywordScopeSql, isPhase1aDueSql } from '../../src/modules/keywords/phase1a-due-sql.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { splitCsv, toPositiveIntOrNull } from './fleet-matrix.mjs';
 
-const DAILY_PULSE_MANIFEST_CACHE_KIND = 'daily_pulse_manifest';
-export const DAILY_PULSE_PHASE1A_RESUME_CACHE_KIND = 'daily_pulse_phase1a_resume_count';
+const DAILY_PULSE_MANIFEST_CACHE_KIND = TRENDS_CACHE_KINDS.DAILY_PULSE_MANIFEST;
+export const DAILY_PULSE_PHASE1A_RESUME_CACHE_KIND = TRENDS_CACHE_KINDS.DAILY_PULSE_PHASE1A_RESUME_COUNT;
 const MAX_DAILY_PULSE_PHASE1A_RESUMES = 2;
 
 export function buildDailyPulseResumeScopeKey({ workspaceId = null, folderId = null, targetKeyword = '', intakeBatchId = '' } = {}) {
@@ -146,9 +147,47 @@ async function countDuePhase1AKeywords(sql, {
   return Math.max(0, Math.trunc(Number(rows?.[0]?.phase1a_due_count ?? rows?.[0]?.remaining_phase1a_due ?? rows?.[0]?.cnt ?? 0) || 0));
 }
 
+async function countRecoverableAuthCookiesAcrossDueWorkspaces(sql, {
+  todayUtcIso, workspaceId = null, folderId = null, targetKeyword = '', intakeBatchId = ''
+} = {}) {
+  if (typeof sql !== 'function') return null;
+  const cleanDay = /^\d{4}-\d{2}-\d{2}$/.test(String(todayUtcIso || '')) ? String(todayUtcIso) : new Date().toISOString().slice(0, 10);
+  const wid = toPositiveIntOrNull(workspaceId), fid = toPositiveIntOrNull(folderId);
+  const cleanBatch = String(intakeBatchId || '').trim(), terms = splitCsv(String(targetKeyword || ''), { lower: true, unique: true });
+  const scopeSql = activePhase1aKeywordScopeSql(sql, { wkAlias: 'wk', folderId: fid });
+  const dueSql = isPhase1aDueSql(sql, { wkAlias: 'wk', utcDate: cleanDay });
+  try {
+    const rows = await sql`
+      SELECT COUNT(wcp.id)::int AS recoverable_cookie_count
+      FROM public.workspace_cookie_pool wcp
+      WHERE wcp.is_enabled = TRUE
+        AND COALESCE(NULLIF(LOWER(wcp.cookie_health), ''), 'untested') IN ('valid', 'untested')
+        AND wcp.workspace_id IN (
+          SELECT DISTINCT wk.workspace_id
+          FROM public.workspace_keywords wk
+          JOIN public.tracked_keywords tk ON tk.id = wk.keyword_id
+          WHERE wk.is_active = TRUE
+            AND (${wid}::int IS NULL OR wk.workspace_id = ${wid})
+            AND ${scopeSql}
+            AND (${terms.length > 0}::boolean = FALSE OR LOWER(tk.keyword) = ANY(${terms}::text[]))
+            AND (${Boolean(cleanBatch)}::boolean = FALSE OR (
+              wk.metadata->>'intake_batch_id' = ${cleanBatch}
+              OR (jsonb_typeof(wk.metadata->'intake_batches') = 'object' AND wk.metadata->'intake_batches' ? ${cleanBatch})
+            ))
+            AND ${dueSql}
+        );`;
+    const row = Array.isArray(rows) ? rows[0] : null;
+    if (!row || row.recoverable_cookie_count === undefined || row.recoverable_cookie_count === null) return null;
+    return Math.max(0, Math.trunc(Number(row.recoverable_cookie_count) || 0));
+  } catch (err) {
+    if (isFatalPgSqlError(err)) throw err;
+    return null;
+  }
+}
+
 /** Evaluates bounded Stage-1A SERP self-resume (`maxResumes = 2`, isolated `daily_pulse_phase1a_resume_count:<YYYY-MM-DD>`). */
 export async function evaluatePhase1AResumeCore(sql, {
-  env = process.env, manifestKey = '', phase1aSoftWallClockHit = undefined,
+  env = process.env, manifestKey = '', phase1aSoftWallClockHit = undefined, phase1aAuthDeferredCount = undefined,
   triggerSource = '', inDagResume = undefined, todayUtcIso = null,
   workspaceId = null, folderId = null, targetKeyword = '', intakeBatchId = '',
   maxResumes = MAX_DAILY_PULSE_PHASE1A_RESUMES, nowMs = Date.now(), fetchImpl = null, sleepImpl = undefined,
@@ -177,21 +216,31 @@ export async function evaluatePhase1AResumeCore(sql, {
   const clearLatchSafe = () => clearScopeProgressLatchForKind(sql, DAILY_PULSE_PHASE1A_RESUME_CACHE_KIND, counterKey, scopeKey, nowMs).catch((err) => { if (isFatalPgSqlError(err)) throw err; });
   if (remainingDue <= 0) { await clearLatchSafe(); return { ...base, reason: 'complete' }; }
 
-  let effectiveHit = typeof phase1aSoftWallClockHit === 'boolean' ? phase1aSoftWallClockHit : false;
+  const explicitWall = typeof phase1aSoftWallClockHit === 'boolean';
+  const hasExplicitAuthDef = phase1aAuthDeferredCount !== undefined && phase1aAuthDeferredCount !== null;
+  const explicitAuthHit = hasExplicitAuthDef && Number.isFinite(Number(phase1aAuthDeferredCount)) && Number(phase1aAuthDeferredCount) > 0;
+  let effectiveHit = (explicitWall && phase1aSoftWallClockHit) || explicitAuthHit;
   const resolvedManifestKey = String(manifestKey || env?.MANIFEST_KEY || '').trim();
-  if (typeof phase1aSoftWallClockHit !== 'boolean' && resolvedManifestKey) {
+  if (!effectiveHit && (!explicitWall || !hasExplicitAuthDef) && resolvedManifestKey) {
     effectiveHit = await sql`
       SELECT payload FROM trends_cache
       WHERE cache_kind = ${DAILY_PULSE_MANIFEST_CACHE_KIND} AND country = 'GL' AND filter_key = ${resolvedManifestKey} AND expires_at > NOW() LIMIT 1;`
       .then((rows) => {
         const payload = parseJsonObject(rows?.[0]?.payload, { fallback: null });
-        return Boolean(payload?.phase1a_soft_wall_clock_hit === true || Number(payload?.phase1a_auth_deferred_count) > 0);
+        const mWall = !explicitWall && payload?.phase1a_soft_wall_clock_hit === true;
+        const mDef = !hasExplicitAuthDef && Number(payload?.phase1a_auth_deferred_count) > 0;
+        return Boolean(mWall || mDef);
       })
       .catch((err) => { if (isFatalPgSqlError(err)) throw err; return false; });
   }
   if (stage1aResult === 'success' && !effectiveHit) {
     await clearLatchSafe();
     return { ...base, remaining_phase1a_due: remainingDue, reason: 'phase1a_clean_no_wall_clock_hit' };
+  }
+  const recoverableCookies = await countRecoverableAuthCookiesAcrossDueWorkspaces(sql, { todayUtcIso: resolvedUtcDate, workspaceId, folderId, targetKeyword, intakeBatchId });
+  if (recoverableCookies === 0) {
+    await clearLatchSafe();
+    return { ...base, remaining_phase1a_due: remainingDue, reason: 'no_recoverable_auth_cookies' };
   }
 
   const { prevPayload, prevCountByScope, prevByScope, currentCount, prevRemainingDue } =

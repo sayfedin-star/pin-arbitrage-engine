@@ -6,7 +6,9 @@
  */
 
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
+import { toIsoOrNull } from '../../src/utils.mjs';
 import { redactCredentialSecrets } from '../../src/lib/ci-redaction.mjs';
+import { getSystemSettings, resolveEffectiveDailyFreshnessCap } from '../../src/modules/system/system-settings-store.mjs';
 import { liveMasterPinPredicateSql } from '../../src/lib/live-pin-sql.mjs';
 import { activeNewbornCampaignFilterSql } from '../../src/lib/sql-guards.mjs';
 import { buildCampaignNotDismissedPinSql } from '../../src/modules/workspaces/campaign-dismissals-sql.mjs';
@@ -50,94 +52,46 @@ async function catchPage1NewbornPinsSql(sql, {
 
   const parsedExplicitIsoMs = typeof nowIso === 'string' && nowIso.trim() ? Date.parse(nowIso) : Number.NaN;
   const parsedNowMs = nowMs === null || nowMs === undefined ? Number.NaN : Number(nowMs);
-  const safeNowMs = Number.isFinite(parsedExplicitIsoMs)
-    ? parsedExplicitIsoMs
-    : (Number.isFinite(parsedNowMs) ? parsedNowMs : Date.now());
+  const safeNowMs = Number.isFinite(parsedExplicitIsoMs) ? parsedExplicitIsoMs : (Number.isFinite(parsedNowMs) ? parsedNowMs : Date.now());
   const effectiveNowIso = new Date(safeNowMs).toISOString();
   const widClause = cleanWid !== null ? sql`AND ksp.workspace_id = ${cleanWid} AND kf.workspace_id = ${cleanWid}` : sql``;
   const folderClause = cleanFid !== null ? sql`AND kf.id = ${cleanFid}` : sql``;
   const kwClause = cleanKids !== null ? sql`AND ksp.keyword_id = ANY(${cleanKids}::int[])` : sql``;
-
   const staged = await sql`
     WITH ranked_candidates AS (
       SELECT DISTINCT ON (ksp.workspace_id, ksp.pin_id)
-        ksp.workspace_id,
-        ksp.pin_id,
-        kf.id AS folder_id,
-        ksp.keyword_id AS source_keyword_id,
+        ksp.workspace_id, ksp.pin_id, kf.id AS folder_id, ksp.keyword_id AS source_keyword_id,
         LEFT(COALESCE(tk.keyword, ''), 240) AS seed_query,
         LEAST(COALESCE(ksp.rank_position, 9999), COALESCE(ksp.guest_rank_position, 9999)) AS best_rank,
-        ksp.rank_position,
-        ksp.guest_rank_position,
-        ump.board_name AS discovery_board_name,
-        ump.board_url AS discovery_board_url,
-        COALESCE(ump.save_count, 0)::double precision AS saves,
-        COALESCE(ump.repin_count, 0)::double precision AS repins,
+        ksp.rank_position, ksp.guest_rank_position,
+        ump.board_name AS discovery_board_name, ump.board_url AS discovery_board_url,
+        COALESCE(ump.save_count, 0)::double precision AS saves, COALESCE(ump.repin_count, 0)::double precision AS repins,
         GREATEST(0, COALESCE(ws.min_repin_count, 1500)) AS min_repins,
         GREATEST(0.0, EXTRACT(EPOCH FROM (${effectiveNowIso}::timestamptz - ump.created_at_pinterest)) / 86400.0) AS age_days,
-        CASE
-          WHEN jsonb_typeof(ump.metadata->'pinner') = 'object'
-            AND (ump.metadata->'pinner'->>'follower_count') ~ '^[0-9]+([.][0-9]+)?$'
-          THEN GREATEST(0.0, (ump.metadata->'pinner'->>'follower_count')::double precision)
-          ELSE NULL::double precision
-        END AS follower_count,
-        CASE
-          WHEN jsonb_typeof(ump.metadata->'pinner') = 'object'
-            AND (ump.metadata->'pinner'->>'pin_count') ~ '^[0-9]+$'
-          THEN (ump.metadata->'pinner'->>'pin_count')::bigint
-          ELSE NULL::bigint
-        END AS pinner_pin_count
+        CASE WHEN jsonb_typeof(ump.metadata->'pinner') = 'object' AND (ump.metadata->'pinner'->>'follower_count') ~ '^[0-9]+([.][0-9]+)?$'
+          THEN GREATEST(0.0, (ump.metadata->'pinner'->>'follower_count')::double precision) ELSE NULL::double precision END AS follower_count,
+        CASE WHEN jsonb_typeof(ump.metadata->'pinner') = 'object' AND (ump.metadata->'pinner'->>'pin_count') ~ '^[0-9]+$'
+          THEN (ump.metadata->'pinner'->>'pin_count')::bigint ELSE NULL::bigint END AS pinner_pin_count
       FROM keyword_serp_positions ksp
       JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
       JOIN tracked_keywords tk ON tk.id = ksp.keyword_id
-      JOIN keyword_folder_items kfi
-        ON kfi.workspace_id = ksp.workspace_id
-       AND kfi.keyword_id = ksp.keyword_id
-       AND kfi.is_active = TRUE
-      JOIN keyword_folders kf
-        ON kf.id = kfi.folder_id
-       AND kf.workspace_id = kfi.workspace_id
+      JOIN keyword_folder_items kfi ON kfi.workspace_id = ksp.workspace_id AND kfi.keyword_id = ksp.keyword_id AND kfi.is_active = TRUE
+      JOIN keyword_folders kf ON kf.id = kfi.folder_id AND kf.workspace_id = kfi.workspace_id
       LEFT JOIN workspace_settings ws ON ws.workspace_id = ksp.workspace_id
-      WHERE ksp.is_displaced = FALSE
-        AND (ksp.rank_position <= 25 OR ksp.guest_rank_position <= 25)
-        AND (
-          ksp.auth_last_seen_at >= ${effectiveNowIso}::timestamptz - INTERVAL '24 hours'
-          OR ksp.guest_last_seen_at >= ${effectiveNowIso}::timestamptz - INTERVAL '24 hours'
-        )
-        AND ${liveMasterPinPredicateSql(sql, 'ump')}
-        AND ump.is_hydrated = TRUE
-        AND ump.created_at_pinterest IS NOT NULL
-        AND GREATEST(0.0, EXTRACT(EPOCH FROM (${effectiveNowIso}::timestamptz - ump.created_at_pinterest)) / 86400.0)
-            <= GREATEST(1, LEAST(3650, COALESCE(ws.max_pin_age_days, 30)))
+      WHERE ksp.is_displaced = FALSE AND (ksp.rank_position <= 25 OR ksp.guest_rank_position <= 25)
+        AND (ksp.auth_last_seen_at >= ${effectiveNowIso}::timestamptz - INTERVAL '24 hours' OR ksp.guest_last_seen_at >= ${effectiveNowIso}::timestamptz - INTERVAL '24 hours')
+        AND ${liveMasterPinPredicateSql(sql, 'ump')} AND ump.is_hydrated = TRUE AND ump.created_at_pinterest IS NOT NULL
+        AND GREATEST(0.0, EXTRACT(EPOCH FROM (${effectiveNowIso}::timestamptz - ump.created_at_pinterest)) / 86400.0) <= GREATEST(1, LEAST(3650, COALESCE(ws.max_pin_age_days, 30)))
         AND (GREATEST(0, COALESCE(ws.min_repin_count, 1500)) <= 0 OR COALESCE(ump.repin_count, 0) >= GREATEST(0, COALESCE(ws.min_repin_count, 1500)))
-        AND ${activeNewbornCampaignFilterSql(sql, 'kf')}
-        ${widClause}
-        ${folderClause}
-        ${kwClause}
-        AND NOT EXISTS (
-          SELECT 1 FROM keyword_ignored_pins kip
-          WHERE kip.workspace_id = ksp.workspace_id
-            AND kip.keyword_id = ksp.keyword_id
-            AND kip.pin_id = ksp.pin_id
-        )
+        AND ${activeNewbornCampaignFilterSql(sql, 'kf')} ${widClause} ${folderClause} ${kwClause}
+        AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ksp.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)
         AND ${buildCampaignNotDismissedPinSql(sql, { workspaceIdExpr: 'kf.workspace_id', folderIdExpr: 'kf.id', pinIdExpr: 'ksp.pin_id' })}
-        AND NOT EXISTS (
-          SELECT 1 FROM workspace_newborn_pins wnp_d
-          WHERE wnp_d.workspace_id = ksp.workspace_id
-            AND wnp_d.pin_id = ksp.pin_id
-            AND wnp_d.stage = 'discarded'
-        )
+        AND NOT EXISTS (SELECT 1 FROM workspace_newborn_pins wnp_d WHERE wnp_d.workspace_id = ksp.workspace_id AND wnp_d.pin_id = ksp.pin_id AND wnp_d.stage = 'discarded')
       ORDER BY ksp.workspace_id ASC, ksp.pin_id ASC, best_rank ASC, kf.id ASC, ksp.keyword_id ASC
     ),
     scored AS (
-      SELECT
-        rc.*,
-        LEAST(100.0, GREATEST(0.0, ROUND(((rc.saves + rc.repins * 1.5) / GREATEST(1.0, rc.age_days))::numeric, 2)::double precision)) AS golden_score,
-        CASE
-          WHEN rc.follower_count IS NOT NULL AND rc.saves > 0
-          THEN ROUND((rc.saves / GREATEST(rc.follower_count, 50.0))::numeric, 4)::double precision
-          ELSE NULL::double precision
-        END AS outlier_ratio
+      SELECT rc.*, LEAST(100.0, GREATEST(0.0, ROUND(((rc.saves + rc.repins * 1.5) / GREATEST(1.0, rc.age_days))::numeric, 2)::double precision)) AS golden_score,
+        CASE WHEN rc.follower_count IS NOT NULL AND rc.saves > 0 THEN ROUND((rc.saves / GREATEST(rc.follower_count, 50.0))::numeric, 4)::double precision ELSE NULL::double precision END AS outlier_ratio
       FROM ranked_candidates rc
     )
     INSERT INTO workspace_newborn_pins (
@@ -150,27 +104,17 @@ async function catchPage1NewbornPinsSql(sql, {
       'serp_dual_capture', '["serp_dual_capture"]'::jsonb, d.seed_query, d.discovery_board_name, d.discovery_board_url,
       d.golden_score, (d.golden_score >= 10.0 OR d.repins >= GREATEST(20, d.min_repins)), d.outlier_ratio,
       NOW(), NOW(), NOW(), NOW(),
-      jsonb_build_object(
-        'captured_from', 'serp_dual_capture', 'rank_position', d.rank_position,
-        'guest_rank_position', d.guest_rank_position, 'pinner_follower_count', d.follower_count,
-        'pinner_pin_count', d.pinner_pin_count
-      )
+      jsonb_build_object('captured_from', 'serp_dual_capture', 'rank_position', d.rank_position, 'guest_rank_position', d.guest_rank_position, 'pinner_follower_count', d.follower_count, 'pinner_pin_count', d.pinner_pin_count)
     FROM scored d ORDER BY d.workspace_id ASC, d.pin_id ASC
     ON CONFLICT (workspace_id, pin_id) DO UPDATE SET
-      qualified = TRUE,
-      folder_id = COALESCE(workspace_newborn_pins.folder_id, EXCLUDED.folder_id),
+      qualified = TRUE, folder_id = COALESCE(workspace_newborn_pins.folder_id, EXCLUDED.folder_id),
       source_keyword_id = COALESCE(workspace_newborn_pins.source_keyword_id, EXCLUDED.source_keyword_id),
       seed_query = COALESCE(NULLIF(workspace_newborn_pins.seed_query, ''), EXCLUDED.seed_query),
       golden_score = GREATEST(workspace_newborn_pins.golden_score, EXCLUDED.golden_score),
       is_golden_pin = workspace_newborn_pins.is_golden_pin OR EXCLUDED.is_golden_pin,
       outlier_ratio = COALESCE(EXCLUDED.outlier_ratio, workspace_newborn_pins.outlier_ratio),
-      discovered_surfaces = CASE
-        WHEN workspace_newborn_pins.discovered_surfaces ? 'serp_dual_capture' THEN workspace_newborn_pins.discovered_surfaces
-        ELSE workspace_newborn_pins.discovered_surfaces || '["serp_dual_capture"]'::jsonb
-      END,
-      last_polled_at = NOW(),
-      last_seen_at = NOW(),
-      updated_at = NOW()
+      discovered_surfaces = CASE WHEN workspace_newborn_pins.discovered_surfaces ? 'serp_dual_capture' THEN workspace_newborn_pins.discovered_surfaces ELSE workspace_newborn_pins.discovered_surfaces || '["serp_dual_capture"]'::jsonb END,
+      last_polled_at = NOW(), last_seen_at = NOW(), updated_at = NOW()
     WHERE workspace_newborn_pins.stage <> 'discarded'
     RETURNING workspace_id, pin_id;
   `;
@@ -222,6 +166,9 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
     const manifest = manifestKey
       ? await loadDailyPulseManifestSnapshot(sql, manifestKey).catch((err) => { if (isFatalPgSqlError(err)) throw err; return null; })
       : null;
+    const sysSettings = await getSystemSettings(sql);
+    const enforceDailyFreshnessCap = resolveEffectiveDailyFreshnessCap(sysSettings, { env });
+    const runStartedAt = manifest?.runStartedAt || toIsoOrNull(env?.RUN_STARTED_AT) || null;
     const velocityKeywordIds = (manifest?.velocityKeywordIds?.length ? manifest.velocityKeywordIds : outcome.keywordIds) || [];
     let preMutationRemainingDue = undefined;
     if (stage1bResult !== 'skipped' && stage1bResult !== 'cancelled' && typeof sql === 'function') {
@@ -229,7 +176,8 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
         preMutationRemainingDue = await countDueVelocityPins(sql, {
           todayUtcIso: manifest?.targetUtcDate || new Date().toISOString().slice(0, 10),
           workspaceId: effectiveWid, folderId: effectiveFid,
-          targetKeyword: isWildcard ? '' : targetKeyword, intakeBatchId, velocityKeywordIds
+          targetKeyword: isWildcard ? '' : targetKeyword, intakeBatchId, velocityKeywordIds,
+          enforceDailyFreshnessCap, runStartedAt
         });
       } catch (snapErr) {
         if (isFatalPgSqlError(snapErr)) throw snapErr;
@@ -295,12 +243,15 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
     let phase1aResumeRes = { needs_phase1a_resume: false, phase1a_resume_dispatched: false, remaining_phase1a_due: 0, reason: 'skipped' };
     try {
       phase1aResumeRes = await evaluateAndDispatchPhase1AResume(sql, {
-        env, manifestKey, phase1aSoftWallClockHit: manifest ? Boolean(manifest.phase1aSoftWallClockHit) : undefined,
+        env, manifestKey,
+        phase1aSoftWallClockHit: manifest ? Boolean(manifest.phase1aSoftWallClockHit) : undefined,
+        phase1aAuthDeferredCount: manifest ? Number(manifest.phase1aAuthDeferredCount || 0) : undefined,
         triggerSource: env.TRIGGER_SOURCE || '', todayUtcIso: manifest?.targetUtcDate || undefined,
         workspaceId: effectiveWid, folderId: effectiveFid, targetKeyword: isWildcard ? '' : targetKeyword, intakeBatchId
       });
       if (phase1aResumeRes.phase1a_resume_dispatched) console.log(`  ↻ Dispatched Phase-1A SERP self-resume (${phase1aResumeRes.resume_count}/${phase1aResumeRes.max_resumes}, remaining_phase1a=${phase1aResumeRes.remaining_phase1a_due}).`);
       else if (phase1aResumeRes.needs_phase1a_resume && phase1aResumeRes.reason === 'in_dag_phase1a_resume_requested') console.log(`  ↻ Signaled in-DAG Phase-1A resume (${phase1aResumeRes.resume_count}/${phase1aResumeRes.max_resumes}, remaining_phase1a=${phase1aResumeRes.remaining_phase1a_due}).`);
+      else if (phase1aResumeRes.reason === 'no_recoverable_auth_cookies') console.warn(`  [!] Daily Pulse Phase-1A resume skipped (no recoverable auth cookies, remaining_phase1a=${phase1aResumeRes.remaining_phase1a_due}).`);
       else if (phase1aResumeRes.capped) console.warn(`  [!] Daily Pulse Phase-1A self-resume cap reached (${phase1aResumeRes.resume_count}/${phase1aResumeRes.max_resumes}, remaining_phase1a=${phase1aResumeRes.remaining_phase1a_due}).`);
       else if (phase1aResumeRes.reason === 'no_progress') console.warn(`  [!] Daily Pulse Phase-1A self-resume halted (no progress: remaining=${phase1aResumeRes.remaining_phase1a_due}, prev=${phase1aResumeRes.prev_remaining_phase1a_due}).`);
     } catch (p1aErr) {
@@ -340,7 +291,7 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
         resumeRes = await evaluateAndDispatchDailyPulseResume(sql, {
           env, manifestKey, softWallClockHit: resumeSoftWallClockHit,
           transientDeferredCount: resumeTransientDeferredCount, queueSummary,
-          remainingDueOverride: preMutationRemainingDue,
+          remainingDueOverride: preMutationRemainingDue, enforceDailyFreshnessCap, runStartedAt,
           triggerSource: env.TRIGGER_SOURCE || '', todayUtcIso: manifest?.targetUtcDate || undefined,
           workspaceId: effectiveWid, folderId: effectiveFid, targetKeyword: isWildcard ? '' : targetKeyword, intakeBatchId, velocityKeywordIds
         });

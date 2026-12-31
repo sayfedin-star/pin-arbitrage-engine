@@ -14,6 +14,7 @@
 
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { parseJsonObject } from '../../src/utils.mjs';
+import { TRENDS_CACHE_KINDS } from '../../src/lib/trends-cache-kinds.mjs';
 import { cancelResponseBody, readBoundedResponseText } from '../../src/lib/bounded-response.mjs';
 import { assertSafeAuthenticatedUrl } from '../../src/lib/safe-callback-url.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
@@ -65,8 +66,8 @@ export function isTerminalPhase1BIncomplete({
   return Number(resumeRes?.remaining_due || 0) > 25;
 }
 
-const DAILY_PULSE_MANIFEST_CACHE_KIND = 'daily_pulse_manifest';
-const DAILY_PULSE_RESUME_CACHE_KIND = 'daily_pulse_resume_count';
+const DAILY_PULSE_MANIFEST_CACHE_KIND = TRENDS_CACHE_KINDS.DAILY_PULSE_MANIFEST;
+const DAILY_PULSE_RESUME_CACHE_KIND = TRENDS_CACHE_KINDS.DAILY_PULSE_RESUME_COUNT;
 const MAX_DAILY_PULSE_RESUMES = 2;
 const RETRYABLE_HTTP_STATUSES = new Set([0, 502, 503, 504]);
 
@@ -156,6 +157,7 @@ export async function evaluateAndDispatchDailyPulseResume(sql, {
   queueSummary = null, remainingDueOverride = undefined,
   triggerSource = '', inDagResume = undefined, todayUtcIso = null,
   workspaceId = null, folderId = null, targetKeyword = '', intakeBatchId = '', velocityKeywordIds = [],
+  enforceDailyFreshnessCap = false, runStartedAt = null,
   maxResumes = MAX_DAILY_PULSE_RESUMES, nowMs = Date.now(), fetchImpl = null, sleepImpl = undefined
 } = {}) {
   const safeMax = Math.max(1, Math.min(5, Math.floor(Number(maxResumes) || MAX_DAILY_PULSE_RESUMES)));
@@ -183,7 +185,8 @@ export async function evaluateAndDispatchDailyPulseResume(sql, {
   } else {
     try {
       remainingDue = await countDueVelocityPins(sql, {
-        todayUtcIso: resolvedUtcDate, workspaceId, folderId, targetKeyword, intakeBatchId, velocityKeywordIds
+        todayUtcIso: resolvedUtcDate, workspaceId, folderId, targetKeyword, intakeBatchId, velocityKeywordIds,
+        enforceDailyFreshnessCap, runStartedAt
       });
     } catch (err) {
       if (isFatalPgSqlError(err)) throw err;
