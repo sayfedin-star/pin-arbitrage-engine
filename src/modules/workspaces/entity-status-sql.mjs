@@ -7,11 +7,11 @@
  */
 
 import { assertSafeSqlColumn, assertSafeTableAlias, makeRawSqlFragment } from '../../lib/sql-guards.mjs';
-import { CREATOR_NON_BUSINESS_CACHE_KIND } from './creator-metrics-due-sql.mjs';
+import { TRENDS_CACHE_KINDS } from '../../lib/trends-cache-kinds.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from './settings-helpers.mjs';
 import { buildSqlOrFrag } from '../../lib/sql-fragments.mjs';
 
-const CREATOR_NON_BUSINESS_KIND_SQL = `'${String(CREATOR_NON_BUSINESS_CACHE_KIND).replace(/[^a-z0-9_]/gi, '')}'`;
+const CREATOR_NON_BUSINESS_KIND_SQL = `'${String(TRENDS_CACHE_KINDS.CREATOR_NON_BUSINESS).replace(/[^a-z0-9_]/gi, '')}'`;
 
 function cleanHandleSqlExpr(colExpr) {
   return `NULLIF(LOWER(TRIM(BOTH FROM REPLACE(COALESCE(${colExpr}, ''), '@', ''))), '')`;

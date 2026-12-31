@@ -161,6 +161,14 @@ export function resolvePhase1ACookieMaxRps(enabledCookieCount = 1) {
 }
 
 /**
+ * Resolves the Phase 1A idle-reset target RPS (`1.15` for `K <= 1`, `2.0` for `K >= 2`).
+ */
+export function resolvePhase1AIdleResetRps(enabledCookieCount = 1) {
+  const k = Math.max(0, Math.floor(parseStrictFiniteNumber(enabledCookieCount) ?? 0));
+  return k <= 1 ? PHASE1A_PARETO_POLICY.targetRpsPerCookie : PHASE1A_PARETO_POLICY.multiCookieMaxRps;
+}
+
+/**
  * Resolves the Phase 1A Pareto Zone-A shard cap (`2 shards/cookie` default, honoring explicit manual overrides
  * and clamping cooled pools by `Math.max(healthyCookieCount, enabledCookieCount)` so `K_enabled >= 1, K_healthy = 0`
  * never fans out to `18..20` guest shards).
