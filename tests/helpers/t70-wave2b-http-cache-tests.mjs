@@ -177,7 +177,12 @@ export async function runWave2bHttpConditionalRevalidationTests() {
     env: {
       ALLOWED_ORIGINS: allowedOrigin,
       DASHBOARD_PIN: TEST_SHIELD_PIN,
-      FETCH_INTEREST_VOLUME: async (term) => ({ success: true, id: '111', name: term, internal_search_count: 5000, feed_update_time: '2026-12-01T00:00:00.000Z' })
+      FETCH_INTEREST_VOLUME: async (term) => ({ success: true, id: '111', name: term, internal_search_count: 5000, feed_update_time: '2026-12-01T00:00:00.000Z' }),
+      NEWBORN_FETCH_IMPL: async (url) => new Response(JSON.stringify(
+        String(url).includes('prefix_match')
+          ? [{ term: 'boho', counts: [10, 12] }]
+          : { resource_response: { data: { id: '111', key: 'boho', name: 'Boho', url_name: 'boho', internal_search_count: 5000, feed_update_time: '2026-12-01T00:00:00.000Z', seo_breadcrumbs: [], seo_related_interests: [], ideas_klp_pivots: [] } } }
+      ), { status: 200, headers: { 'content-type': 'application/json' } })
     }
   });
   const authWs1 = { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1' };

@@ -27,6 +27,7 @@ import {
   createPidgetsDeadlineSignal,
   extractSanitizedPidgets429Telemetry,
   formatPidgets429TelemetrySuffix,
+  needsSerialRecoveryProbe,
   resolveOpenBreakerRetryAfterSec
 } from './pin-pidgets-cooldown.mjs';
 
@@ -57,12 +58,6 @@ const EMPTY_PIDGETS_METRICS = Object.freeze({
   saves: null, save_count: null, repins: null, repin_count: null,
   has_explicit_saves: false, has_explicit_repins: false
 });
-
-function needsSerialRecoveryProbe(breaker) {
-  if (!breaker || breaker.isOpen?.()) return false;
-  const state = typeof breaker.getState === 'function' ? breaker.getState()?.state : breaker.state;
-  return Boolean(state && state !== 'CLOSED');
-}
 
 function resolveRetryDelayMs(explicitRetryDelayMs, randomFn) {
   if (explicitRetryDelayMs !== null) return explicitRetryDelayMs;

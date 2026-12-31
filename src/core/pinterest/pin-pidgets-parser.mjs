@@ -65,7 +65,7 @@ export function parsePidgetsPinRecord(pin) {
   const saves = parseOptionalPidgetsMetric(rawSaves);
   const hasExplicitSaves = saves !== null;
 
-  const repins = parseOptionalPidgetsMetric(pin.repin_count ?? null);
+  const repins = parseOptionalPidgetsMetric(pin.repin_count ?? pin.repins ?? null);
   const comments = parseOptionalPidgetsMetric(pin.comment_count ?? pin.aggregated_pin_data?.comment_count ?? null);
   const doneCount = parseOptionalPidgetsMetric(
     pin.aggregated_pin_data?.aggregated_stats?.done ?? pin.aggregated_stats?.done ?? pin.done_count ?? null
@@ -96,6 +96,10 @@ export function parsePidgetsPinRecord(pin) {
     toSafePrimitiveString(pin.rich_metadata?.title)
   ).trim();
   const description = decodeHtmlEntities(toSafePrimitiveString(pin.description)).trim();
+  const altText = decodeHtmlEntities(toSafePrimitiveString(pin.auto_alt_text || pin.alt_text)).trim() || null;
+  const isVideo = Boolean(pin.is_video || pin.videos);
+  const rawOriginPinId = toSafePrimitiveString(pin.origin_pin?.id ?? pin.originPin?.id).trim();
+  const originPinId = /^\d{10,30}$/.test(rawOriginPinId) ? rawOriginPinId : null;
 
   const link = sanitizeDestinationUrl(
     toSafePrimitiveString(pin.link) ||
@@ -139,6 +143,7 @@ export function parsePidgetsPinRecord(pin) {
   return {
     pin_id: idStr,
     id: idStr,
+    origin_pin_id: originPinId,
     story_pin_id: storyPinId,
     created_at: createdAt,
     created_at_pinterest: createdAt,
@@ -154,6 +159,8 @@ export function parsePidgetsPinRecord(pin) {
     comment_count: comments,
     title,
     description,
+    alt_text: altText,
+    is_video: isVideo,
     domain,
     destination_url: link,
     link,

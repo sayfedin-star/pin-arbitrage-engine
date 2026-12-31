@@ -116,7 +116,8 @@ export function getNewbornClientClusterJs() {
                 await this.fetchClusterKeywordsPage(this.clusterPage);
               }
             } else if (data?.queued) {
-              this.clusterEnrichQueuedMessage = 'Queued on GitHub Fleet (cluster_sync) at ' + this.formatUtcDateTime(new Date().toISOString()) + ' — ' + Number(data.targeted_count || 0) + ' keyword(s).';
+              const ignored = Array.isArray(data.ignored_fleet_filters) && data.ignored_fleet_filters.length > 0 ? ' (full cluster_sync; bypassed: ' + data.ignored_fleet_filters.join(', ') + ')' : '';
+              this.clusterEnrichQueuedMessage = 'Queued on GitHub Fleet (cluster_sync) at ' + this.formatUtcDateTime(new Date().toISOString()) + ' — ' + Number(data.targeted_count || 0) + ' keyword(s)' + ignored + '.';
             }
             return data;
           } finally {
@@ -277,11 +278,10 @@ export function getNewbornClientClusterJs() {
           this.isEnrichingClusterPage = true;
           try {
             const data = await this._postClusterEnrich({
-              retry_keywords: batch,
-              execution_mode: mode,
-              ...(isDirect ? { batch_limit: batch.length } : {})
+              retry_keywords: batch, execution_mode: mode, ...(isDirect ? { batch_limit: batch.length } : {})
             }, { refreshPage: isDirect });
-            this.toast(data?.queued ? ('Queued ' + batch.length + ' keyword(s) on Fleet (Background)') : ('Enriched volume for ' + batch.length + ' page keyword(s)'), 'success');
+            const broadened = Array.isArray(data?.ignored_fleet_filters) && data.ignored_fleet_filters.length > 0;
+            this.toast(data?.queued ? (broadened ? 'Queued full cluster_sync on Fleet (' + Number(data.targeted_count || batch.length) + ' keyword(s))' : ('Queued ' + batch.length + ' keyword(s) on Fleet (Background)')) : ('Enriched volume for ' + batch.length + ' page keyword(s)'), 'success');
           } catch (err) {
             if (!(err?.name === 'AbortError' || err?.aborted)) this.toast('Page enrichment failed: ' + err.message, 'error');
           } finally {
@@ -307,7 +307,7 @@ export function getNewbornClientClusterJs() {
           this.enrichProgressDone = Number(this.activeCluster.enriched_count || 0);
           this.enrichProgressTotal = Number(this.activeCluster.keyword_count || (this.activeCluster.keywords || []).length);
           try {
-            const data = await this._postClusterEnrich({ execution_mode: mode }, { refreshPage: mode === 'direct' });
+            const data = await this._postClusterEnrich({ execution_mode: mode, ...(mode === 'direct' ? { batch_limit: Math.min(pendingCount, 10) } : {}) }, { refreshPage: mode === 'direct' });
             if (data?.queued) {
               this.toast('Cluster enrichment queued on GitHub Fleet (Background)', 'success');
             } else if (data?.cluster) {
@@ -325,7 +325,8 @@ export function getNewbornClientClusterJs() {
         async retryClusterVolume(keyword) {
           if (!this.activeCluster?.id || !keyword) return;
           try {
-            await this._postClusterEnrich({ retry_keywords: [keyword], execution_mode: 'direct' });
+            const data = await this._postClusterEnrich({ retry_keywords: [keyword], execution_mode: 'direct', batch_limit: 1 });
+            if (data?.queued) this.toast('Direct unavailable; queued full cluster_sync on Fleet.', 'info');
           } catch (err) {
             if (!(err?.name === 'AbortError' || err?.aborted)) this.toast('Volume retry failed: ' + err.message, 'error');
           }
@@ -337,8 +338,8 @@ export function getNewbornClientClusterJs() {
           const mode = (execMode === 'direct' && failedCount > 0 && failedCount <= 10) ? 'direct' : 'fleet';
           this.isEnrichingCluster = true;
           try {
-            const data = await this._postClusterEnrich({ retry_errors: true, execution_mode: mode }, { refreshPage: mode === 'direct' });
-            this.toast(data?.queued ? 'Failed volume retry queued on Fleet (Background)' : 'Retried failed volume lookups', 'success');
+            const data = await this._postClusterEnrich({ retry_errors: true, execution_mode: mode, ...(mode === 'direct' ? { batch_limit: Math.min(failedCount, 10) } : {}) }, { refreshPage: mode === 'direct' });
+            this.toast(data?.queued ? (data.fleet_scope === 'full_cluster' ? 'Retry queued as full cluster_sync on Fleet (Background)' : 'Failed volume retry queued on Fleet (Background)') : 'Retried failed volume lookups', 'success');
           } catch (err) {
             if (!(err?.name === 'AbortError' || err?.aborted)) this.toast('Retry failed: ' + err.message, 'error');
           } finally {

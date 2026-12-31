@@ -28,6 +28,7 @@ import {
   getClusterKeywordCounts,
   listClusterKeywordsForWork
 } from '../modules/newborn/cluster-keywords-repo.mjs';
+import { hasForceRefreshQuery } from '../http/conditional-cache.mjs';
 import {
   jsonResponse,
   clampLimit,
@@ -155,15 +156,18 @@ export function registerNewbornClusterRoutes(app, { dispatchHuntExecution }) {
     const country = normalizeTrendCountry(searchParams.get('country'), { defaultCountry: 'US' });
     if (!country) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: INVALID_COUNTRY_MSG }, 400, -1);
 
-    const result = await getNewbornIdeaPageIntelligence(q, {
-      country,
-      routerOptions: buildRouterOpts(env),
-      env,
-      sql,
-      workspaceId,
-      folderId: searchParams.get('folder_id') || null
+    const forceRefresh = hasForceRefreshQuery(request);
+    const cacheKey = buildCanonicalCacheKey(`ws:${workspaceId}:newborn:idea-intelligence`, {
+      q: q.toLowerCase(), country, folder_id: searchParams.get('folder_id') || ''
     });
-    return jsonResponse(enforceIdeaIntelligenceWireBudget({ success: true, ...result }), 200, 30);
+    const result = await getCachedOrFetch(
+      cacheKey,
+      () => getNewbornIdeaPageIntelligence(q, {
+        country, routerOptions: buildRouterOpts(env), env, sql, workspaceId, folderId: searchParams.get('folder_id') || null
+      }),
+      30_000, 60_000, { forceRefresh }
+    );
+    return jsonResponse(enforceIdeaIntelligenceWireBudget({ success: true, ...result }), 200, forceRefresh ? 0 : 30);
   });
 
   // 3A. POST /api/newborn/cluster/build
@@ -260,7 +264,7 @@ export function registerNewbornClusterRoutes(app, { dispatchHuntExecution }) {
         if (cb?.active) return sendDirectModeCircuitBreaker(cb, reply);
         const cluster = await enrichClusterRemainingVolumes(sql, clusterRow.id, {
           workspaceId,
-          batchLimit: rawBatchLimit ?? null,
+          batchLimit: parsedBatchLimit,
           retryKeywords,
           retryErrorsOnly,
           routerOptions: buildRouterOpts(env),
@@ -271,8 +275,21 @@ export function registerNewbornClusterRoutes(app, { dispatchHuntExecution }) {
           scopes: ['newborn', 'trends', 'folders'],
           edgePrefixes: ['newborn', 'trends', 'folders']
         });
-        return jsonResponse(enforceClusterWireBudget({ success: true, execution_mode: 'direct', cluster }), 200, -1);
+        return jsonResponse(enforceClusterWireBudget({
+          success: true, execution_mode: 'direct', batch_limit: parsedBatchLimit,
+          retry_errors: retryErrorsOnly, retry_keywords_count: retryKeywords ? retryKeywords.length : 0, cluster
+        }), 200, -1);
       }
+
+      const ignoredFleetFilters = [
+        ...(retryKeywords && retryKeywords.length > 0 ? ['retry_keywords'] : []),
+        ...(retryErrorsOnly ? ['retry_errors'] : []),
+        ...(parsedBatchLimit !== null ? ['batch_limit'] : [])
+      ];
+      const fullClusterCount = forceRefresh
+        ? (counts.total || Number(clusterRow.keyword_count || 0))
+        : (counts.total > 0 ? counts.remaining : Number(clusterRow.remaining_unenriched_count || 0));
+      const fleetTargetCount = ignoredFleetFilters.length > 0 ? (fullClusterCount || targetedCount) : targetedCount;
 
       const overnightGuard = await applyOvernightCollisionGuard(sql, {
         workflowFile: 'taxonomy-harvester.yml', workspaceId, isScoped: true, force: body?.force === true || body?.force === 'true'
@@ -300,16 +317,12 @@ export function registerNewbornClusterRoutes(app, { dispatchHuntExecution }) {
           : jsonResponse({ success: false, error: dispatch.code || 'DISPATCH_FAILED', message: redactSecrets(dispatch.error || 'Failed to dispatch taxonomy-harvester.yml.') }, dispatch.status || 502, -1);
       }
       return jsonResponse({
-        success: true,
-        queued: true,
-        execution_mode: 'fleet',
-        workflow: 'taxonomy-harvester.yml',
-        mode: 'cluster_sync',
-        workspace_id: workspaceId,
-        cluster_id: clusterRow.id,
-        country,
-        targeted_count: targetedCount,
-        force_refresh: forceRefresh
+        success: true, queued: true, execution_mode: 'fleet', workflow: 'taxonomy-harvester.yml',
+        mode: 'cluster_sync', workspace_id: workspaceId, cluster_id: clusterRow.id, country,
+        targeted_count: fleetTargetCount, requested_targeted_count: targetedCount, force_refresh: forceRefresh,
+        retry_errors: retryErrorsOnly, retry_keywords: retryKeywords ? retryKeywords.slice(0, 50) : [],
+        retry_keywords_count: retryKeywords ? retryKeywords.length : 0, batch_limit: parsedBatchLimit,
+        fleet_scope: 'full_cluster', ignored_fleet_filters: ignoredFleetFilters
       }, 202, -1);
     } catch (err) {
       return await handleNewbornRouteError(err, env);
