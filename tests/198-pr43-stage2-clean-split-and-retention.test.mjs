@@ -221,7 +221,9 @@ describe('198.2 Stage 2 Worker Slicing (resolveAssignedAccountIds) & Mode C Phas
     await runMultiAccountBatchPhase2Slice(sql20, [11, 22], {
       workerIndex: 7, workerTotal: 20, workspaceIdInput: 2, phase2FreshHours: 18
     });
-    const q20 = sql20.calls[0].sql;
+    const call20 = sql20.calls.find((c) => /candidate_tracked/i.test(c.sql));
+    assert.ok(call20, '20-worker Mode C Phase 2 must execute candidate_tracked query');
+    const q20 = call20.sql;
     assertStage2TrackedPinGuardSql(q20, { wctpAlias: 'wctp', cpAlias: 'cp', label: 'modeC:phase2:20' });
     assert.match(q20, /\(ABS\(hashtext\(wctp\.pin_id::text\)::bigint\)\s*%\s*20\)\s*=\s*\$/i, '20-worker Mode C Phase 2 must hit exact % 20 bucket');
     assert.match(q20, /removed_404/i);
@@ -232,10 +234,12 @@ describe('198.2 Stage 2 Worker Slicing (resolveAssignedAccountIds) & Mode C Phas
     await runMultiAccountBatchPhase2Slice(sql4, [11, 22], {
       workerIndex: 1, workerTotal: 4, workspaceIdInput: 1, phase2FreshHours: 18
     });
-    const q4 = sql4.calls[0].sql;
+    const call4 = sql4.calls.find((c) => /candidate_tracked/i.test(c.sql));
+    assert.ok(call4, '4-worker Mode C Phase 2 must execute candidate_tracked query');
+    const q4 = call4.sql;
     assertStage2TrackedPinGuardSql(q4, { wctpAlias: 'wctp', cpAlias: 'cp', label: 'modeC:phase2:4' });
     assert.match(q4, /\(ABS\(hashtext\(wctp\.pin_id::text\)::bigint\)\s*%\s*20\)\s*=\s*ANY\(/i, '4-worker Mode C Phase 2 must use Option-A % 20 bucket array');
-    assert.ok(sql4.calls[0].values.some((v) => Array.isArray(v) && v.join(',') === '1,5,9,13,17'));
+    assert.ok(call4.values.some((v) => Array.isArray(v) && v.join(',') === '1,5,9,13,17'));
 
     // Live postgres.js dual-shape `sql.unsafe` compatibility check
     const unsafeCalls = [];

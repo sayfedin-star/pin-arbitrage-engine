@@ -35,6 +35,7 @@ import {
   buildValidCreatorHandleWhereSql,
   buildCreatorProfileDueWhereSql
 } from '../workspaces/creator-metrics-due-sql.mjs';
+import { getSystemSettings, resolveEffectiveDailyFreshnessCap } from '../system/system-settings-store.mjs';
 import {
   normalizeTaxonomySurface,
   resolveTaxonomyProbePlan,
@@ -72,13 +73,27 @@ function buildDomainSurfacePinsFrag(wid, fid) {
 }
 
 /** Prong 1 (`creator-profile-metrics.yml`) non-starving <10ms indexed due-probe. */
-export async function probeCreatorsDue(sql, { workspaceId, folderId = null } = {}) {
+export async function probeCreatorsDue(sql, {
+  workspaceId,
+  folderId = null,
+  enforceDailyFreshnessCap = undefined,
+  env = process.env
+} = {}) {
   const wid = parsePosInt(workspaceId);
   const fid = parsePosInt(folderId);
   if (typeof sql !== 'function' || wid === null) return { due: 0, has_due: false, reason: 'invalid_scope' };
 
+  const hasExplicitCap = typeof enforceDailyFreshnessCap === 'boolean';
+  const sysSettings = hasExplicitCap ? null : await getSystemSettings(sql);
+  const effectiveDailyFreshnessCap = resolveEffectiveDailyFreshnessCap(sysSettings, {
+    env,
+    explicitOverride: hasExplicitCap ? enforceDailyFreshnessCap : undefined
+  });
   const validPred = buildValidCreatorHandleWhereSql(sql);
-  const duePred = buildCreatorProfileDueWhereSql(sql, { forceRefresh: false });
+  const duePred = buildCreatorProfileDueWhereSql(sql, {
+    forceRefresh: false,
+    enforceDailyFreshnessCap: effectiveDailyFreshnessCap
+  });
   const activeDiscoveryHandlesSql = buildActiveNonDismissedDiscoveryHandlesSql(sql, {
     workspaceId: wid,
     folderId: fid,

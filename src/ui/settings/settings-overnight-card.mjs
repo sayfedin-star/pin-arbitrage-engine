@@ -88,7 +88,7 @@ export function getSettingsOvernightCardHtml() {
         <div class="pae-panel p-3.5 flex items-start justify-between gap-3">
           <div class="space-y-0.5 min-w-0">
             <label for="set-overnight-enforce-freshness-cap" class="block text-xs font-semibold pae-text cursor-pointer">Enforce Daily Freshness Cap</label>
-            <p class="text-[11px] pae-muted leading-relaxed">When ON, Stage 1 skips keywords already crawled today (UTC) even on manual runs or retries. Default OFF lets manual/catch-up runs re-crawl eligible keywords.</p>
+            <p class="text-[11px] pae-muted leading-relaxed">When ON, Stage 1B, Stage 2 Phase-2, and Stage 4 enforce daily freshness caps even on manual runs or retries. Default OFF lets manual/catch-up runs re-process eligible items.</p>
           </div>
           <div class="flex items-center gap-2 shrink-0 pt-0.5">
             <span class="text-[10px] font-mono uppercase font-semibold px-1.5 py-0.5 rounded border" :class="enforceDailyFreshnessCap ? '${TOGGLE_ON}' : '${TOGGLE_OFF}'" x-text="savingFreshnessCap ? 'Saving...' : (enforceDailyFreshnessCap ? 'ON' : 'OFF')">OFF</span>
