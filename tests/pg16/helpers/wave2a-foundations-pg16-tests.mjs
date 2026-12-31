@@ -171,12 +171,12 @@ export async function runWave2aFoundationsPg16Tests(sql) {
     const [pdmUnch] = await tx`SELECT ctid::text AS ctid FROM public.pins_daily_metrics WHERE pin_id = ${pinId};`;
     assert.deepEqual([umpAdv.ump_now, kspAdv.ksp_now, pdmUnch.ctid], [true, true, beforeBurst.d.ctid]);
 
-    assert.equal((await probeCreatorsDue(tx, { workspaceId: ws.id, folderId: folder.id })).has_due, false);
+    assert.equal((await probeCreatorsDue(tx, { workspaceId: ws.id, folderId: folder.id, enforceDailyFreshnessCap: true })).has_due, false);
     await tx`UPDATE public.competitor_profiles SET last_synced_at = NOW() - INTERVAL '25 hours' WHERE id = ${cpRow.id};`;
-    assert.equal((await probeCreatorsDue(tx, { workspaceId: ws.id, folderId: folder.id })).has_due, true);
+    assert.equal((await probeCreatorsDue(tx, { workspaceId: ws.id, folderId: folder.id, enforceDailyFreshnessCap: true })).has_due, true);
     await upsertCreatorProfileMetricsBatch(tx, [creatorMetric]);
     assert.equal((await tx`SELECT (last_synced_at = NOW()) AS ok FROM public.competitor_profiles WHERE id = ${cpRow.id};`)[0].ok, true);
-    assert.equal((await probeCreatorsDue(tx, { workspaceId: ws.id, folderId: folder.id })).has_due, false);
+    assert.equal((await probeCreatorsDue(tx, { workspaceId: ws.id, folderId: folder.id, enforceDailyFreshnessCap: true })).has_due, false);
 
     await tx`
       UPDATE public.domain_facts

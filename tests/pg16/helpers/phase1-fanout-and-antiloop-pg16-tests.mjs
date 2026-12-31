@@ -149,14 +149,14 @@ export async function runPg16Phase1FanoutAndAntiloopTests(sql) {
         ('US', 'sla-fresh-tag', TRUE, '102', NOW() + INTERVAL '100 years', NOW());
     `;
 
-    await probeCreatorsDue(tx, { workspaceId: ws.id });
+    await probeCreatorsDue(tx, { workspaceId: ws.id, enforceDailyFreshnessCap: true });
     await probeDomainsDue(tx, { workspaceId: ws.id });
     await probeTaxonomyDue(tx, { workspaceId: ws.id });
 
     const { cpuScale } = await measurePg16CpuScale(tx);
 
     const capCreators = [];
-    assert.equal((await probeCreatorsDue(createExplainRecorder(tx, capCreators), { workspaceId: ws.id })).has_due, false);
+    assert.equal((await probeCreatorsDue(createExplainRecorder(tx, capCreators), { workspaceId: ws.id, enforceDailyFreshnessCap: true })).has_due, false);
     await assertCapturedPlansUnderMs(tx, capCreators, 'probeCreatorsDue', { cpuScale, maxBaseMs: 15.0, maxSharedBlocks: 200 });
 
     const capDomains = [];
@@ -221,17 +221,17 @@ export async function runPg16Phase1FanoutAndAntiloopTests(sql) {
 
     // trends_cache creator_profile_neg (GL) suppresses cp.id IS NULL dead/404 loop for 24h & 60m TTL
     await tx`INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, is_displaced) VALUES (${ws.id}, ${kw.id}, ${pins.dead404}, 3, FALSE);`;
-    assert.equal((await probeCreatorsDue(tx, { workspaceId: ws.id })).has_due, true);
-    assert.deepEqual((await loadDueCreatorMetricsTargets(tx, { workspaceId: ws.id })).map((r) => r.username), ['p1_dead_404_user']);
+    assert.equal((await probeCreatorsDue(tx, { workspaceId: ws.id, enforceDailyFreshnessCap: true })).has_due, true);
+    assert.deepEqual((await loadDueCreatorMetricsTargets(tx, { workspaceId: ws.id, enforceDailyFreshnessCap: true })).map((r) => r.username), ['p1_dead_404_user']);
 
     await upsertCreatorProfileNegCacheBatch(tx, [{ username: 'p1_dead_404_user', status: 'not_found', ttlSeconds: CREATOR_PROFILE_NEG_DEAD_TTL_SECONDS }]);
-    assert.deepEqual([(await probeCreatorsDue(tx, { workspaceId: ws.id })).has_due, (await collectDueCreatorMetricsUsernames(tx, { workspaceId: ws.id })).length], [false, 0]);
+    assert.deepEqual([(await probeCreatorsDue(tx, { workspaceId: ws.id, enforceDailyFreshnessCap: true })).has_due, (await collectDueCreatorMetricsUsernames(tx, { workspaceId: ws.id, enforceDailyFreshnessCap: true })).length], [false, 0]);
 
     await upsertCreatorProfileNegCacheBatch(tx, [{ username: 'p1_dead_404_user', status: 'transient_error', ttlSeconds: CREATOR_PROFILE_NEG_TRANSIENT_TTL_SECONDS }]);
-    assert.deepEqual([(await probeCreatorsDue(tx, { workspaceId: ws.id })).has_due, (await collectDueCreatorMetricsUsernames(tx, { workspaceId: ws.id })).length], [false, 0]);
+    assert.deepEqual([(await probeCreatorsDue(tx, { workspaceId: ws.id, enforceDailyFreshnessCap: true })).has_due, (await collectDueCreatorMetricsUsernames(tx, { workspaceId: ws.id, enforceDailyFreshnessCap: true })).length], [false, 0]);
 
     await tx`UPDATE public.trends_cache SET expires_at = NOW() - INTERVAL '1 minute' WHERE cache_kind = 'creator_profile_neg' AND country = 'GL' AND filter_key = 'p1_dead_404_user';`;
-    assert.deepEqual([(await probeCreatorsDue(tx, { workspaceId: ws.id })).has_due, (await collectDueCreatorMetricsUsernames(tx, { workspaceId: ws.id })).length], [true, 1]);
+    assert.deepEqual([(await probeCreatorsDue(tx, { workspaceId: ws.id, enforceDailyFreshnessCap: true })).has_due, (await collectDueCreatorMetricsUsernames(tx, { workspaceId: ws.id, enforceDailyFreshnessCap: true })).length], [true, 1]);
   });
 
   // 4. Prong 2 Unified 24-Hour Failed/Shielded Cooldown & 14-Day Resolved Refresh Parity

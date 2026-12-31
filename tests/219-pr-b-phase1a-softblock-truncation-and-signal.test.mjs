@@ -395,7 +395,8 @@ describe('219.6 End-to-End AbortSignal (phase1aCtrl.signal) Cancellation', () =>
     const prevExitCode = process.exitCode;
     const abortableHang = (_u, init) => new Promise((_res, rej) => {
       if (init?.signal?.aborted) { rej(init.signal.reason || new DOMException('aborted', 'AbortError')); return; }
-      init?.signal?.addEventListener('abort', () => rej(init.signal.reason || new DOMException('aborted', 'AbortError')), { once: true });
+      const hold = setTimeout(() => {}, 10_000);
+      init?.signal?.addEventListener('abort', () => { clearTimeout(hold); rej(init.signal.reason || new DOMException('aborted', 'AbortError')); }, { once: true });
     });
     try {
       // 6a. Mid-flight HTTP abort on Page 1 & Page 2 (never swallowed on page > 1)
