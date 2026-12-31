@@ -57,12 +57,12 @@ export async function loadPhase1AWorkStealingWorkspaces(targetSql, {
       COUNT(DISTINCT wcp.id) FILTER (WHERE wcp.is_enabled = TRUE)::int AS enabled_count,
       COUNT(DISTINCT wcp.id) FILTER (
         WHERE wcp.is_enabled = TRUE
-          AND COALESCE(NULLIF(LOWER(wcp.cookie_health), ''), 'untested') NOT IN ('expired', 'decrypt_failed')
+          AND COALESCE(NULLIF(LOWER(wcp.cookie_health), ''), 'untested') IN ('valid', 'untested')
           AND (wcp.auth_cooldown_until IS NULL OR wcp.auth_cooldown_until <= NOW())
       )::int AS healthy_count,
       COALESCE(MIN(wcp.aimd_target_rps) FILTER (
         WHERE wcp.is_enabled = TRUE
-          AND COALESCE(NULLIF(LOWER(wcp.cookie_health), ''), 'untested') NOT IN ('expired', 'decrypt_failed')
+          AND COALESCE(NULLIF(LOWER(wcp.cookie_health), ''), 'untested') IN ('valid', 'untested')
           AND (wcp.auth_cooldown_until IS NULL OR wcp.auth_cooldown_until <= NOW())
       ), 2.0)::real AS min_target_rps
     FROM workspace_keywords wk

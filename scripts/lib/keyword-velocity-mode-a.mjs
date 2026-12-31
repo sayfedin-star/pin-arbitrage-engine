@@ -101,7 +101,9 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
   );
   const workStealingStaleBeforeIso = bypassSameDaySkip
     ? null
-    : (enforceDailyFreshnessCap ? `${targetUtcDate || new Date().toISOString().slice(0, 10)}T00:00:00.000Z` : runStartedAt);
+    : (enforceDailyFreshnessCap
+      ? `${targetUtcDate || new Date().toISOString().slice(0, 10)}T00:00:00.000Z`
+      : (runStartedAt || toIsoOrNull(cfg.sweepStartedAt) || new Date().toISOString()));
   let workStealingWorkspaces = [];
   let eligibleWorkStealingWids = [];
   if (useWorkStealingSweep) {

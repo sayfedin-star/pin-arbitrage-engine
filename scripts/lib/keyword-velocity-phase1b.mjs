@@ -8,6 +8,7 @@
 
 import { jsonbParam } from '../../src/db/client.mjs';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
+import { TRENDS_CACHE_KINDS } from '../../src/lib/trends-cache-kinds.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { toIsoOrNull } from '../../src/utils.mjs';
 import { clampInt } from './fleet-matrix.mjs';
@@ -49,7 +50,6 @@ export function shouldFailVelocitySliceExit({
   return !softWallClockHit && deferred === 0 && assignedPinCount > 0 && enrichedCount === 0;
 }
 const DEFAULT_STREAM_FLUSH_BATCH_SIZE = 350;
-const DAILY_PULSE_MANIFEST_CACHE_KIND = 'daily_pulse_manifest';
 
 async function recordDailyPulseStampedStubTelemetry(sql, {
   manifestKey = '', workerIndex = null, stampedStubCount = 0, sameDayAttemptSkippedCount = 0, targetUtcDate = null
@@ -73,7 +73,7 @@ async function recordDailyPulseStampedStubTelemetry(sql, {
   };
   await sql`
     INSERT INTO trends_cache (cache_kind, country, filter_key, payload, expires_at, updated_at)
-    VALUES (${DAILY_PULSE_MANIFEST_CACHE_KIND}, 'GL', ${cleanKey}, ${jsonbParam(sql, patch)}, NOW() + INTERVAL '24 hours', NOW())
+    VALUES (${TRENDS_CACHE_KINDS.DAILY_PULSE_MANIFEST}, 'GL', ${cleanKey}, ${jsonbParam(sql, patch)}, NOW() + INTERVAL '24 hours', NOW())
     ON CONFLICT (cache_kind, country, filter_key) DO UPDATE SET
       payload = (
         (CASE WHEN jsonb_typeof(trends_cache.payload) = 'object' THEN trends_cache.payload ELSE '{}'::jsonb END)
