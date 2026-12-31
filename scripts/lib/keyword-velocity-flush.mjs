@@ -15,6 +15,7 @@ import { ingestPinsBatch } from '../../src/modules/pins/repository.mjs';
 import { tombstoneMasterPins } from '../../src/modules/pins/tombstone.mjs';
 import { MAX_VISUAL_ANNOTATION_TAGS, sanitizeVisualAnnotations } from '../../src/domain/pin-intelligence-titles.mjs';
 import { buildRichPinMetadataPayload } from '../../src/domain/pin-intelligence-meta.mjs';
+import { toIsoOrNull } from '../../src/utils.mjs';
 import { toPositiveIntOrNull } from './fleet-matrix.mjs';
 import { buildActiveVelocityWsKeywordExistsSql } from './keyword-velocity-due-sql.mjs';
 import { isPinConfirmedDeleted } from './keyword-velocity-guard.mjs';
@@ -106,9 +107,8 @@ async function stampNewbornPolledAtTx(tx, batchSlice, workspaceId = null) {
 }
 
 /**
- * Stamps `universal_master_pins.metadata.hydration_attempted_utc` strictly for non-transient
- * deep fetches that yielded no accepted `save_count` (preserving `is_hydrated=false`, `save_count=NULL`,
- * and `0` extra SQL queries on normal chunks).
+ * Stamps `universal_master_pins.metadata.hydration_attempted_utc` and `hydration_attempted_at`
+ * strictly for non-transient deep fetches yielding no accepted `save_count`.
  */
 async function stampHydrationAttemptedUtcTx(tx, batchSlice) {
   const rows = [];
@@ -120,20 +120,22 @@ async function stampHydrationAttemptedUtcTx(tx, batchSlice) {
     if (!pid || seen.has(pid)) continue;
     const attemptedUtc = String(sp.extra_meta?.hydration_attempted_utc ?? sp.metadata?.hydration_attempted_utc ?? '').trim();
     if (!/^\d{4}-\d{2}-\d{2}$/.test(attemptedUtc)) continue;
+    const attemptedAt = toIsoOrNull(sp.extra_meta?.hydration_attempted_at ?? sp.metadata?.hydration_attempted_at) || new Date().toISOString();
     seen.add(pid);
-    rows.push({ pin_id: pid, attempted_utc: attemptedUtc });
+    rows.push({ pin_id: pid, attempted_utc: attemptedUtc, attempted_at: attemptedAt });
   }
   if (rows.length === 0) return 0;
   rows.sort((a, b) => a.pin_id.localeCompare(b.pin_id));
   const updated = await tx`
     UPDATE universal_master_pins ump
     SET metadata = (CASE WHEN jsonb_typeof(ump.metadata) = 'object' THEN ump.metadata ELSE '{}'::jsonb END)
-                   || jsonb_build_object('hydration_attempted_utc', u.attempted_utc),
+                   || jsonb_build_object('hydration_attempted_utc', u.attempted_utc, 'hydration_attempted_at', u.attempted_at),
         updated_at = NOW()
-    FROM jsonb_to_recordset(${jsonbParam(tx, rows)}) AS u(pin_id text, attempted_utc text)
+    FROM jsonb_to_recordset(${jsonbParam(tx, rows)}) AS u(pin_id text, attempted_utc text, attempted_at text)
     WHERE ump.pin_id = u.pin_id
       AND (ump.save_count IS NULL OR ump.is_hydrated = FALSE)
-      AND COALESCE(ump.metadata->>'hydration_attempted_utc', '') IS DISTINCT FROM u.attempted_utc
+      AND (COALESCE(ump.metadata->>'hydration_attempted_utc', '') IS DISTINCT FROM u.attempted_utc
+           OR COALESCE(ump.metadata->>'hydration_attempted_at', '') IS DISTINCT FROM u.attempted_at)
     RETURNING ump.pin_id;
   `;
   return Array.isArray(updated) ? updated.length : 0;
@@ -276,13 +278,14 @@ async function flushSingleChunk(activeSql, batchEntries, {
         }
         const rawMeta = (sp.extra_meta && typeof sp.extra_meta === 'object') ? sp.extra_meta : (sp.metadata || {});
         const pendingAttemptUtc = String(sp.extra_meta?.hydration_attempted_utc ?? sp.metadata?.hydration_attempted_utc ?? '').trim();
+        const pendingAttemptAt = toIsoOrNull(sp.extra_meta?.hydration_attempted_at ?? sp.metadata?.hydration_attempted_at);
         if (/^\d{4}-\d{2}-\d{2}$/.test(pendingAttemptUtc)) {
-          sp.extra_meta = (sp.extra_meta && typeof sp.extra_meta === 'object')
-            ? { ...sp.extra_meta, hydration_attempted_utc: pendingAttemptUtc }
-            : { hydration_attempted_utc: pendingAttemptUtc };
+          const stampPatch = { hydration_attempted_utc: pendingAttemptUtc, ...(pendingAttemptAt ? { hydration_attempted_at: pendingAttemptAt } : {}) };
+          sp.extra_meta = (sp.extra_meta && typeof sp.extra_meta === 'object') ? { ...sp.extra_meta, ...stampPatch } : stampPatch;
         }
         const cleanedMeta = sanitizePinMeta(buildRichPinMetadataPayload(sp, rawMeta));
         delete cleanedMeta.hydration_attempted_utc;
+        delete cleanedMeta.hydration_attempted_at;
         sp.metadata = cleanedMeta;
       }
     }

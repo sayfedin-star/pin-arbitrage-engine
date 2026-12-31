@@ -9,6 +9,7 @@
 import { jsonbParam } from '../../src/db/client.mjs';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
+import { toIsoOrNull } from '../../src/utils.mjs';
 import { clampInt } from './fleet-matrix.mjs';
 import { buildUnifiedSyncList } from './keyword-velocity-guard.mjs';
 import { inspectPinsConcurrently } from './keyword-velocity-inspect.mjs';
@@ -112,13 +113,16 @@ export async function inspectAndFlushVelocitySlice({
   sql, pins, context, sliceLabel, workspaceId = null,
   logPrefix = '[Velocity]', defaultKeywordId = null, signal = null,
   streamBatchSize = null, softWallClockMs = null, deadlineMs = null,
-  manifestKey = null, workerIndex = null, targetUtcDate = null, inspectOptions = null,
+  manifestKey = null, workerIndex = null, targetUtcDate = null,
+  enforceDailyFreshnessCap = undefined, runStartedAt = null, inspectOptions = null,
   retryConfig = null, hydrationScope = null,
   onBeforeChunkFlush = null, renewLeaseFn = null, leaseRenewIntervalMs = 30_000, alwaysRenewBeforeFlush = false
 }) {
   const effectiveTargetUtcDate = /^\d{4}-\d{2}-\d{2}$/.test(String(targetUtcDate ?? inspectOptions?.targetUtcDate ?? '').trim())
     ? String(targetUtcDate ?? inspectOptions?.targetUtcDate).trim()
     : null;
+  const effectiveEnforceCap = (enforceDailyFreshnessCap !== undefined ? enforceDailyFreshnessCap : inspectOptions?.enforceDailyFreshnessCap) === true;
+  const effectiveRunStartedAt = toIsoOrNull(runStartedAt ?? inspectOptions?.runStartedAt);
   const {
     emptyAnnotationRetryEnabled,
     emptyAnnotationRetryDays
@@ -216,6 +220,8 @@ export async function inspectAndFlushVelocitySlice({
     const chunkEnriched = await inspectPinsConcurrently(chunkPins, context, chunkLabel, {
       ...(inspectOptions && typeof inspectOptions === 'object' ? inspectOptions : {}),
       ...(effectiveTargetUtcDate ? { targetUtcDate: effectiveTargetUtcDate } : {}),
+      enforceDailyFreshnessCap: effectiveEnforceCap,
+      runStartedAt: effectiveRunStartedAt,
       signal,
       deadlineMs: effectiveDeadlineMs,
       emptyAnnotationRetryEnabled,

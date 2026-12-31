@@ -15,8 +15,10 @@ import { isFatalPgSqlError } from '../src/db/retry.mjs';
 import { setDefaultDispatcher } from '../src/core/pinterest/index.mjs';
 import { DEEP_DNA_RECHECK_WINDOW_MS } from '../src/domain/pin-intelligence-meta.mjs';
 import { validateIntakeBatchId } from '../src/modules/keywords/intake-helpers.mjs';
+import { getSystemSettings, resolveEffectiveDailyFreshnessCap } from '../src/modules/system/system-settings-store.mjs';
 import { redactSecrets } from '../src/http/security-and-response.mjs';
 import { redactKeyword, redactText } from '../src/lib/ci-redaction.mjs';
+import { toIsoOrNull } from '../src/utils.mjs';
 import {
   isWildcardTarget,
   parseBoolFlag,
@@ -65,11 +67,27 @@ const isMainModule = Boolean(process.argv[1] && (
   process.argv[1].endsWith('keyword-velocity-crawler')
 ));
 
+function parseCliDailyFreshnessCapOverride(argv = process.argv) {
+  for (const arg of argv) {
+    if (arg === '--enforce-daily-freshness-cap') return true;
+    if (arg === '--no-enforce-daily-freshness-cap') return false;
+    if (arg.startsWith('--enforce-daily-freshness-cap=')) {
+      const raw = arg.slice('--enforce-daily-freshness-cap='.length).trim().toLowerCase();
+      if (['true', '1', 'yes', 'on'].includes(raw)) return true;
+      if (['false', '0', 'no', 'off'].includes(raw)) return false;
+    }
+  }
+  return undefined;
+}
+
 function readWorkerRuntimeConfig() {
   const mode = (process.env.MODE || 'keyword_sweep').toLowerCase().trim();
   const rawPhase = String(process.env.FLEET_PHASE || 'all').toLowerCase().trim();
   const fleetPhase = (rawPhase === 'phase1a' || rawPhase === 'phase1b') ? rawPhase : 'all';
   const manifestKey = String(process.env.MANIFEST_KEY || '').trim();
+  const enforceDailyFreshnessCapOverride = parseCliDailyFreshnessCapOverride();
+  const enforceDailyFreshnessCap = resolveEffectiveDailyFreshnessCap(null, { env: process.env, explicitOverride: enforceDailyFreshnessCapOverride });
+  const runStartedAt = toIsoOrNull(process.env.RUN_STARTED_AT);
   const softWallClockMs = parseIntEnv(
     process.env.PHASE1B_SOFT_WALL_CLOCK_MS ?? process.env.SOFT_WALL_CLOCK_MS,
     PHASE1B_SOFT_WALL_CLOCK_MS, 0, 120 * 60 * 1000
@@ -135,6 +153,7 @@ function readWorkerRuntimeConfig() {
     serpKeywordIdsInput, allSerpKeywordIdsInput: [], velocityKeywordIdsInput,
     folderIdInput, workspaceIdInput, intakeBatchId,
     targetUtcDate: null,
+    enforceDailyFreshnessCapOverride, enforceDailyFreshnessCap, runStartedAt,
     cookie: null,
     stepSummaryPath: process.env.GITHUB_STEP_SUMMARY || null,
     explicitMaxSerpPins, maxCatalogInspect, enableSerpHarvest
@@ -188,8 +207,16 @@ async function run({ sql: dbSql, signal = null } = {}) {
         cfg.hasExplicitExpansionIdsEnv = true;
       }
       if (snap.targetUtcDate) cfg.targetUtcDate = snap.targetUtcDate;
+      if (snap.runStartedAt) cfg.runStartedAt = toIsoOrNull(snap.runStartedAt) || cfg.runStartedAt;
     }
   }
+  cfg.runStartedAt = toIsoOrNull(cfg.runStartedAt) || toIsoOrNull(process.env.RUN_STARTED_AT) || null;
+  const sysSettings = typeof dbSql === 'function' ? await getSystemSettings(dbSql) : null;
+  cfg.enforceDailyFreshnessCap = resolveEffectiveDailyFreshnessCap(sysSettings, {
+    env: process.env,
+    explicitOverride: cfg.enforceDailyFreshnessCapOverride
+  });
+  console.log(`[Config] Daily Freshness: ${cfg.enforceDailyFreshnessCap ? 'ENFORCED (UTC day)' : 'BYPASSED (run checkpoint)'} | run_started_at=${cfg.runStartedAt || '<NONE>'}`);
 
   if (
     cfg.intakeBatchId &&

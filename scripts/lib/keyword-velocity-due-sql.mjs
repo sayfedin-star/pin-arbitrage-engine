@@ -21,6 +21,7 @@ import {
 import {
   normalizeEmptyAnnotationRetryEnabled, normalizeEmptyAnnotationRetryDays
 } from '../../src/modules/workspaces/settings-helpers.mjs';
+import { toIsoOrNull } from '../../src/utils.mjs';
 import { isWildcardTarget, splitCsv, toPositiveIntOrNull } from './fleet-matrix.mjs';
 
 const ISO_TS_PG_REGEX = '^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:[.][0-9]+)?(?:Z|[+-][0-9]{2}:[0-9]{2})$';
@@ -52,23 +53,36 @@ function buildAnnotationSatisfiedSql(alias, { emptyAnnotationRetryEnabled = true
  */
 export function buildPhase1BDuePinPredicateSql(targetSql, {
   alias = 'ump', bypassSameDaySkip = false, targetUtcDate = null,
+  enforceDailyFreshnessCap = false, runStartedAt = null,
   emptyAnnotationRetryEnabled = true, emptyAnnotationRetryDays = 7
 } = {}) {
   if (bypassSameDaySkip) return makeRawSqlFragment(targetSql, '');
   const a = assertSafeTableAlias(alias);
   const annotationSatisfiedSql = buildAnnotationSatisfiedSql(a, { emptyAnnotationRetryEnabled, emptyAnnotationRetryDays });
-  const cleanTargetDay = /^\d{4}-\d{2}-\d{2}$/.test(String(targetUtcDate || '')) ? String(targetUtcDate) : null;
-  const scrapedSameDaySql = cleanTargetDay
-    ? `(${a}.last_scraped_at AT TIME ZONE 'UTC')::date >= '${cleanTargetDay}'::date`
-    : `(${a}.last_scraped_at AT TIME ZONE 'UTC')::date >= (NOW() AT TIME ZONE 'UTC')::date`;
-  const attemptedTodaySql = cleanTargetDay
-    ? `COALESCE(${a}.metadata->>'hydration_attempted_utc', '') >= '${cleanTargetDay}'`
-    : `COALESCE(${a}.metadata->>'hydration_attempted_utc', '') >= to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD')`;
+  if (enforceDailyFreshnessCap === true) {
+    const cleanTargetDay = /^\d{4}-\d{2}-\d{2}$/.test(String(targetUtcDate || '')) ? String(targetUtcDate) : null;
+    const scrapedSameDaySql = cleanTargetDay
+      ? `(${a}.last_scraped_at AT TIME ZONE 'UTC')::date >= '${cleanTargetDay}'::date`
+      : `(${a}.last_scraped_at AT TIME ZONE 'UTC')::date >= (NOW() AT TIME ZONE 'UTC')::date`;
+    const attemptedTodaySql = cleanTargetDay
+      ? `COALESCE(${a}.metadata->>'hydration_attempted_utc', '') >= '${cleanTargetDay}'`
+      : `COALESCE(${a}.metadata->>'hydration_attempted_utc', '') >= to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD')`;
+    return makeRawSqlFragment(targetSql, `AND NOT (
+      (${a}.last_scraped_at IS NOT NULL AND ${scrapedSameDaySql}
+        AND ${a}.is_hydrated = TRUE AND ${a}.save_count IS NOT NULL AND ${a}.created_at_pinterest IS NOT NULL
+        AND COALESCE(${a}.creation_method, '') <> 'unhydrated_stub' AND ${annotationSatisfiedSql})
+      OR (${attemptedTodaySql}
+        AND (${a}.save_count IS NULL OR ${a}.is_hydrated = FALSE))
+    )`);
+  }
+  const cleanRunStartedAt = toIsoOrNull(runStartedAt);
+  if (!cleanRunStartedAt) return makeRawSqlFragment(targetSql, '');
+  const attemptedThisRunSql = `(CASE WHEN COALESCE(${a}.metadata->>'hydration_attempted_at', '') ~ '${ISO_TS_PG_REGEX}' THEN (${a}.metadata->>'hydration_attempted_at')::timestamptz >= '${cleanRunStartedAt}'::timestamptz ELSE FALSE END)`;
   return makeRawSqlFragment(targetSql, `AND NOT (
-    (${a}.last_scraped_at IS NOT NULL AND ${scrapedSameDaySql}
+    (${a}.last_scraped_at IS NOT NULL AND ${a}.last_scraped_at >= '${cleanRunStartedAt}'::timestamptz
       AND ${a}.is_hydrated = TRUE AND ${a}.save_count IS NOT NULL AND ${a}.created_at_pinterest IS NOT NULL
       AND COALESCE(${a}.creation_method, '') <> 'unhydrated_stub' AND ${annotationSatisfiedSql})
-    OR (${attemptedTodaySql}
+    OR (${attemptedThisRunSql}
       AND (${a}.save_count IS NULL OR ${a}.is_hydrated = FALSE))
   )`);
 }
@@ -274,18 +288,35 @@ export function buildCreatorBoardDueSurfaceSql(db, { wid = null, includeUmpJoin 
       AND cbp.pin_id ~ '^[0-9]{10,30}$' AND (${wid}::int IS NULL OR ww.workspace_id = ${wid}) ${ump.whereSql}`;
 }
 
-function buildDueFilterSql(sql, cleanDay, { forceRefresh = false, emptyAnnotationRetryEnabled = true, emptyAnnotationRetryDays = 7 } = {}) {
+function buildDueFilterSql(sql, cleanDay, {
+  forceRefresh = false, enforceDailyFreshnessCap = false, runStartedAt = null,
+  emptyAnnotationRetryEnabled = true, emptyAnnotationRetryDays = 7
+} = {}) {
   if (forceRefresh) return sql``;
   const annotationSatisfiedSql = makeRawSqlFragment(sql, buildAnnotationSatisfiedSql('ump', { emptyAnnotationRetryEnabled, emptyAnnotationRetryDays }));
+  if (enforceDailyFreshnessCap === true) {
+    return sql`AND (
+        ump.is_hydrated = FALSE
+        OR ump.save_count IS NULL
+        OR ump.last_scraped_at IS NULL
+        OR (ump.last_scraped_at AT TIME ZONE 'UTC')::date < ${cleanDay}::date
+        OR ump.created_at_pinterest IS NULL
+        OR COALESCE(ump.creation_method, '') = 'unhydrated_stub'
+        OR NOT ${annotationSatisfiedSql}
+      ) AND ((ump.is_hydrated = TRUE AND ump.save_count IS NOT NULL) OR COALESCE(ump.metadata->>'hydration_attempted_utc', '') < ${cleanDay})`;
+  }
+  const cleanRunStartedAt = toIsoOrNull(runStartedAt);
+  if (!cleanRunStartedAt) return sql``;
+  const notAttemptedThisRunSql = makeRawSqlFragment(sql, `(CASE WHEN COALESCE(ump.metadata->>'hydration_attempted_at', '') ~ '${ISO_TS_PG_REGEX}' THEN (ump.metadata->>'hydration_attempted_at')::timestamptz < '${cleanRunStartedAt}'::timestamptz ELSE TRUE END)`);
   return sql`AND (
       ump.is_hydrated = FALSE
       OR ump.save_count IS NULL
       OR ump.last_scraped_at IS NULL
-      OR (ump.last_scraped_at AT TIME ZONE 'UTC')::date < ${cleanDay}::date
+      OR ump.last_scraped_at < ${cleanRunStartedAt}::timestamptz
       OR ump.created_at_pinterest IS NULL
       OR COALESCE(ump.creation_method, '') = 'unhydrated_stub'
       OR NOT ${annotationSatisfiedSql}
-    ) AND ((ump.is_hydrated = TRUE AND ump.save_count IS NOT NULL) OR COALESCE(ump.metadata->>'hydration_attempted_utc', '') < ${cleanDay})`;
+    ) AND ((ump.is_hydrated = TRUE AND ump.save_count IS NOT NULL) OR ${notAttemptedThisRunSql})`;
 }
 
 /**
@@ -296,6 +327,7 @@ export async function countDueVelocityPins(sql, {
   todayUtcIso = new Date().toISOString().slice(0, 10),
   workspaceId = null, folderId = null, targetKeyword = '', targetTerms = null,
   intakeBatchId = '', velocityKeywordIds = [], forceRefresh = false,
+  enforceDailyFreshnessCap = false, runStartedAt = null,
   emptyAnnotationRetryEnabled = true, emptyAnnotationRetryDays = 7
 } = {}) {
   if (typeof sql !== 'function') return 0;
@@ -306,7 +338,7 @@ export async function countDueVelocityPins(sql, {
   const cleanTerms = normalizeDueTargetTerms(targetTerms ?? targetKeyword);
   const isTargetedRun = Boolean(String(intakeBatchId || '').trim() || cleanTerms.length > 0);
   const liveUmpSql = liveMasterPinPredicateSql(sql, 'ump');
-  const dueCondSql = buildDueFilterSql(sql, cleanDay, { forceRefresh, emptyAnnotationRetryEnabled, emptyAnnotationRetryDays });
+  const dueCondSql = buildDueFilterSql(sql, cleanDay, { forceRefresh, enforceDailyFreshnessCap, runStartedAt, emptyAnnotationRetryEnabled, emptyAnnotationRetryDays });
   const readRemaining = (rows) => Math.max(0, Number(rows?.[0]?.remaining ?? rows?.[0]?.total ?? rows?.[0]?.cnt ?? 0));
 
   if (isTargetedRun && kwIds.length === 0 && cleanTerms.length === 0) return 0;

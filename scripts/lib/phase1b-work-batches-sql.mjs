@@ -11,13 +11,13 @@
 
 import crypto from 'node:crypto';
 import { jsonbParam, runInTx } from '../../src/db/client.mjs';
+import { TRENDS_CACHE_KINDS } from '../../src/lib/trends-cache-kinds.mjs';
 import { sleepAbortable } from '../../src/utils.mjs';
 import { clampInt, toPositiveIntOrNull } from './fleet-matrix.mjs';
 import { discoverOrderedDueVelocityPins } from './phase1b-due-pins-sql.mjs';
 
 const PHASE1B_MAX_BATCH_PINS = 250, PHASE1B_DB_MAX_BATCH_PINS = 500;
 const SEED_LEASE_SECONDS = 90, DEFAULT_MAX_SEED_WAIT_MS = 120_000;
-const DAILY_PULSE_MANIFEST_CACHE_KIND = 'daily_pulse_manifest';
 export const PHASE1B_BATCH_LEASE_SECONDS = 300, MAX_PHASE1B_BATCH_ATTEMPTS = 3, MAX_PHASE1B_BATCH_REQUEUES = 10;
 export const VALID_PHASE1B_MODES = new Set(['keyword_sweep', 'folder_pin_partition', 'pin_partition']);
 
@@ -84,6 +84,7 @@ export async function ensurePhase1BWorkBatchesSeeded(sql, {
   workspaceId = null, folderId = null, keywordId = null, scopedKeywordIds = null,
   targetTerms = null, targetUtcDate = null, includeStandalonePools = true,
   skipSameDayUtc = undefined, force = undefined, forceDeep = undefined,
+  enforceDailyFreshnessCap = false, runStartedAt = null,
   emptyAnnotationRetryEnabled = true, emptyAnnotationRetryDays = 7,
   maxCatalogInspect = 0, maxLimit = 0, workerTotal = 1,
   claimedBy = '', signal = null, deadlineMs = null,
@@ -105,7 +106,7 @@ export async function ensurePhase1BWorkBatchesSeeded(sql, {
   const discoverOpts = {
     mode: cleanMode, workspaceId: cleanWid, folderId: cleanFid, keywordId: cleanKid, scopedKeywordIds,
     targetTerms, targetUtcDate, includeStandalonePools, skipSameDayUtc, force, forceDeep,
-    emptyAnnotationRetryEnabled, emptyAnnotationRetryDays, maxLimit: cap
+    enforceDailyFreshnessCap, runStartedAt, emptyAnnotationRetryEnabled, emptyAnnotationRetryDays, maxLimit: cap
   };
   let missingSentinelStreak = 0;
 
@@ -163,7 +164,7 @@ export async function ensurePhase1BWorkBatchesSeeded(sql, {
               const patch = { phase1b_pin_count: duePins.length, phase1b_batch_count: batchRows.length };
               await tx`
                 INSERT INTO trends_cache (cache_kind, country, filter_key, payload, expires_at, updated_at)
-                VALUES (${DAILY_PULSE_MANIFEST_CACHE_KIND}, 'GL', ${cleanKey}, ${jsonbParam(tx, patch)}, NOW() + INTERVAL '24 hours', NOW())
+                VALUES (${TRENDS_CACHE_KINDS.DAILY_PULSE_MANIFEST}, 'GL', ${cleanKey}, ${jsonbParam(tx, patch)}, NOW() + INTERVAL '24 hours', NOW())
                 ON CONFLICT (cache_kind, country, filter_key) DO UPDATE SET
                   payload = (CASE WHEN jsonb_typeof(trends_cache.payload) = 'object' THEN trends_cache.payload ELSE '{}'::jsonb END) || EXCLUDED.payload,
                   expires_at = GREATEST(trends_cache.expires_at, EXCLUDED.expires_at), updated_at = NOW();`;
@@ -393,7 +394,7 @@ export async function cleanupPhase1BWorkBatchesForRun(sql, runKey) {
   const rows = await sql`DELETE FROM public.phase1b_work_batches WHERE run_key = ${cleanKey} RETURNING batch_id;`;
   await sql`
     UPDATE trends_cache SET payload = payload - 'phase1b_seeded', updated_at = NOW()
-    WHERE cache_kind = ${DAILY_PULSE_MANIFEST_CACHE_KIND} AND country = 'GL' AND filter_key = ${cleanKey}
+    WHERE cache_kind = ${TRENDS_CACHE_KINDS.DAILY_PULSE_MANIFEST} AND country = 'GL' AND filter_key = ${cleanKey}
       AND jsonb_typeof(payload) = 'object' AND payload ? 'phase1b_seeded';`;
   return Array.isArray(rows) ? rows.length : Math.max(0, Number(rows?.count) || 0);
 }

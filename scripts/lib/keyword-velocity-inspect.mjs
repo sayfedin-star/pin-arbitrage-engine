@@ -19,6 +19,7 @@ import {
   parseIntEnv,
   isPinConfirmedDeleted,
   evaluateHydrationGuard,
+  isSameDayUnhydratableSkip,
   isSplitLaneDeepPidgetsCandidate,
   canSatisfyPinFromPidgets,
   classifyInspectPinOutcome,
@@ -31,31 +32,6 @@ const CONCURRENCY = parseIntEnv(process.env.CONCURRENCY, 12, 1, 50);
 const BATCH_SIZE = parseIntEnv(process.env.BATCH_SIZE, 250, 10, 1000);
 const SLEEP_MS_MIN = parseIntEnv(process.env.SLEEP_MS_MIN, 300, 150, 30000);
 const SLEEP_MS_MAX = parseIntEnv(process.env.SLEEP_MS_MAX, 600, SLEEP_MS_MIN, 60000);
-
-function isForceRefreshEnabled(options = {}) {
-  if (options.force !== undefined) return Boolean(options.force);
-  const rawForce = String(process.env.FORCE_REFRESH ?? '').trim().toLowerCase();
-  if (rawForce === 'false' || rawForce === '0') return false;
-  return process.argv.includes('--force') || rawForce === 'true' || rawForce === '1';
-}
-
-function isForceDeepEnabled(options = {}) {
-  if (options.forceDeep !== undefined) return Boolean(options.forceDeep);
-  if (options.forceDeepRefresh !== undefined) return Boolean(options.forceDeepRefresh);
-  return process.argv.includes('--force-deep') || process.env.FORCE_DEEP_REFRESH === 'true' || process.env.FORCE_DEEP_REFRESH === '1';
-}
-
-function isSameDayUnhydratableSkip(pin, nowMs, options = {}) {
-  if (!pin || typeof pin !== 'object') return false;
-  if (options.skipSameDayUtc === false || isForceRefreshEnabled(options) || isForceDeepEnabled(options)) return false;
-  const attemptedUtc = String(pin.metadata?.hydration_attempted_utc || '').trim();
-  if (!attemptedUtc) return false;
-  const cleanTarget = /^\d{4}-\d{2}-\d{2}$/.test(String(options.targetUtcDate || '').trim())
-    ? String(options.targetUtcDate).trim()
-    : null;
-  const targetDayIso = cleanTarget || new Date(nowMs).toISOString().slice(0, 10);
-  return attemptedUtc >= targetDayIso && (pin.save_count == null || pin.is_hydrated === false);
-}
 
 function isNonTransientDeepAttempt(fetchRes, fetchError, signal = null) {
   if (signal?.aborted || fetchError || !fetchRes || typeof fetchRes !== 'object') return false;

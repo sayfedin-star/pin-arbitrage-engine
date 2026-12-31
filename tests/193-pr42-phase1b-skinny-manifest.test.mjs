@@ -176,7 +176,7 @@ describe('193.1 Pass 1 Skinny Manifest Across Modes A/B/C, All 5 Pools & Unscope
 describe('193.2 Pass 1 Safe Same-Day UTC Skip Predicate & Guard Parity (--force / --force-deep)', () => {
   it('matches evaluateHydrationGuard + isSameDayUnhydratableSkip strictly across all pin phenotypes and disables cleanly on force flags', async () => {
     const sql = createMockSql(() => []);
-    const defaultPred = phase1bDuePinPredicateSql(sql, { alias: 'ump', bypassSameDaySkip: false, emptyAnnotationRetryEnabled: true, emptyAnnotationRetryDays: 7 }).text;
+    const defaultPred = phase1bDuePinPredicateSql(sql, { alias: 'ump', bypassSameDaySkip: false, enforceDailyFreshnessCap: true, emptyAnnotationRetryEnabled: true, emptyAnnotationRetryDays: 7 }).text;
     assert.match(defaultPred, /AND\s+NOT\s*\(/i);
     assert.match(defaultPred, /ump\.last_scraped_at\s+IS\s+NOT\s+NULL/i);
     assert.match(defaultPred, /\(ump\.last_scraped_at\s+AT\s+TIME\s+ZONE\s+'UTC'\)::date\s*>=\s*\(NOW\(\)\s+AT\s+TIME\s+ZONE\s+'UTC'\)::date/i);
@@ -188,9 +188,9 @@ describe('193.2 Pass 1 Safe Same-Day UTC Skip Predicate & Guard Parity (--force 
     assert.match(defaultPred, /COALESCE\(ump\.metadata->>'hydration_attempted_utc',\s*''\)\s*>=\s*to_char\(NOW\(\)\s+AT\s+TIME\s+ZONE\s+'UTC',\s*'YYYY-MM-DD'\)/i);
     assert.match(defaultPred, /\(ump\.save_count\s+IS\s+NULL\s+OR\s+ump\.is_hydrated\s*=\s*FALSE\)/i);
 
-    const disabledRetryPred = phase1bDuePinPredicateSql(sql, { alias: 'ump', emptyAnnotationRetryEnabled: false, emptyAnnotationRetryDays: 14 }).text;
+    const disabledRetryPred = phase1bDuePinPredicateSql(sql, { alias: 'ump', enforceDailyFreshnessCap: true, emptyAnnotationRetryEnabled: false, emptyAnnotationRetryDays: 14 }).text;
     assert.equal(/INTERVAL\s+'/i.test(disabledRetryPred), false, 'Retry disabled must omit retry window interval');
-    const days14Pred = phase1bDuePinPredicateSql(sql, { alias: 'ump', emptyAnnotationRetryEnabled: true, emptyAnnotationRetryDays: 14 }).text;
+    const days14Pred = phase1bDuePinPredicateSql(sql, { alias: 'ump', enforceDailyFreshnessCap: true, emptyAnnotationRetryEnabled: true, emptyAnnotationRetryDays: 14 }).text;
     assert.match(days14Pred, /INTERVAL\s+'14 days'/i);
     assert.equal(phase1bDuePinPredicateSql(sql, { alias: 'ump', bypassSameDaySkip: true }).text, '');
 
@@ -241,7 +241,7 @@ describe('193.2 Pass 1 Safe Same-Day UTC Skip Predicate & Guard Parity (--force 
       const sqlKeep = evalSqlKeep(tc.pin, { retryEnabled, retryDays: 7 });
       assert.equal(sqlKeep, tc.wantKeep, `${tc.label}: SQL keep decision`);
       if (!tc.isAttemptSkip) {
-        const guard = evaluateHydrationGuard(tc.pin, nowMs, { emptyAnnotationRetryEnabled: retryEnabled, emptyAnnotationRetryDays: 7 });
+        const guard = evaluateHydrationGuard(tc.pin, nowMs, { enforceDailyFreshnessCap: true, emptyAnnotationRetryEnabled: retryEnabled, emptyAnnotationRetryDays: 7 });
         assert.equal(guard.shouldFetch, tc.wantKeep, `${tc.label}: SQL keep must match evaluateHydrationGuard.shouldFetch`);
       }
     }
@@ -321,7 +321,7 @@ describe('193.3 Priority Tier 1 -> 2 -> 3 Sort & phase1b_work_batches Lazy Seedi
     });
 
     // Direct discoverOrderedDueVelocityPins verifies full Tier 1 -> 2 -> 3 deterministic ordering
-    const fullOrder = await discoverOrderedDueVelocityPins(modeASql, { mode: 'keyword_sweep', workspaceId: 2 });
+    const fullOrder = await discoverOrderedDueVelocityPins(modeASql, { mode: 'keyword_sweep', workspaceId: 2, enforceDailyFreshnessCap: true });
     assert.deepEqual(fullOrder, [
       { pin_id: '910000000004', priority_tier: 1 },
       { pin_id: '910000000005', priority_tier: 1 },
@@ -337,7 +337,7 @@ describe('193.3 Priority Tier 1 -> 2 -> 3 Sort & phase1b_work_batches Lazy Seedi
         fleetPhase: 'phase1b', workerIndex: 0, workerTotal: 1,
         hasExplicitKeywordIdsEnv: false, hasExplicitAllKeywordIdsEnv: false,
         rawTargetKeyword: 'all', targetKeyword: '', velocityKeywordIdsInput: [],
-        workspaceIdInput: 2, enableSerpHarvest: false, maxCatalogInspect: 3
+        workspaceIdInput: 2, enableSerpHarvest: false, maxCatalogInspect: 3, enforceDailyFreshnessCap: true
       }
     });
     const serpPass1 = modeASql.calls.find((c) => /WITH\s+active_velocity_ws_keywords/i.test(c.sql));

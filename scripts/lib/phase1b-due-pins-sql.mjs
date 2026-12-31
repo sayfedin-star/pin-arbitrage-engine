@@ -87,6 +87,7 @@ export async function discoverOrderedDueVelocityPins(sql, options = {}) {
   const {
     mode = 'keyword_sweep', workspaceId = null, folderId = null, keywordId = null,
     scopedKeywordIds = null, targetTerms = null, targetUtcDate = null, includeStandalonePools = true,
+    enforceDailyFreshnessCap = false, runStartedAt = null,
     emptyAnnotationRetryEnabled = true, emptyAnnotationRetryDays = 7, maxLimit = 0
   } = options || {};
 
@@ -104,7 +105,7 @@ export async function discoverOrderedDueVelocityPins(sql, options = {}) {
   const { bypassSameDaySkip } = resolvePhase1BForceFlags(options);
   const liveUmpSql = liveMasterPinPredicateSql(db, 'ump');
   const dueSql = phase1bDuePinPredicateSql(db, {
-    alias: 'ump', bypassSameDaySkip, targetUtcDate, emptyAnnotationRetryEnabled, emptyAnnotationRetryDays
+    alias: 'ump', bypassSameDaySkip, targetUtcDate, enforceDailyFreshnessCap, runStartedAt, emptyAnnotationRetryEnabled, emptyAnnotationRetryDays
   });
 
   let serpRows = [];

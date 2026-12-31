@@ -14,7 +14,7 @@ import {
   globalPinterestCircuitBreaker
 } from '../../src/lib/circuit-breaker.mjs';
 import { normalizePositiveIntList } from '../../src/lib/validators.mjs';
-import { sleepAbortable } from '../../src/utils.mjs';
+import { sleepAbortable, toIsoOrNull } from '../../src/utils.mjs';
 import { clampInt, toPositiveIntOrNull } from './fleet-matrix.mjs';
 import { recordDailyPulseSoftWallClockHit } from './keyword-fleet-manifest.mjs';
 import { resolvePhase1BEmptyAnnotationRetryConfig } from './keyword-velocity-hydrate.mjs';
@@ -127,6 +127,8 @@ export async function runPhase1BDynamicQueueWorker({
   const cleanTargetUtcDate = /^\d{4}-\d{2}-\d{2}$/.test(String(cfg?.targetUtcDate || '').trim())
     ? String(cfg.targetUtcDate).trim()
     : null;
+  const effectiveEnforceCap = (cfg?.enforceDailyFreshnessCap ?? inspectOptions?.enforceDailyFreshnessCap) === true;
+  const effectiveRunStartedAt = toIsoOrNull(cfg?.runStartedAt ?? inspectOptions?.runStartedAt);
   const rawManifestKey = String(cfg?.manifestKey || '').trim().slice(0, 255);
   const explicitRunKey = String(cfg?.runKey ?? process.env.PHASE1B_RUN_KEY ?? '').trim().slice(0, 255);
   const hasManifestKey = Boolean(rawManifestKey);
@@ -176,7 +178,8 @@ export async function runPhase1BDynamicQueueWorker({
     await ensurePhase1BWorkBatchesSeeded(sql, {
       runKey, hasManifestKey, mode: cleanMode, workspaceId: cleanWid, folderId: cleanFid,
       keywordId: cleanKid, scopedKeywordIds, targetTerms, targetUtcDate: cleanTargetUtcDate,
-      includeStandalonePools, skipSameDayUtc: cfg?.skipSameDayUtc, force: cfg?.force, forceDeep: cfg?.forceDeep,
+      includeStandalonePools, enforceDailyFreshnessCap: effectiveEnforceCap, runStartedAt: effectiveRunStartedAt,
+      skipSameDayUtc: cfg?.skipSameDayUtc, force: cfg?.force, forceDeep: cfg?.forceDeep,
       emptyAnnotationRetryEnabled: effectiveRetryConfig.emptyAnnotationRetryEnabled,
       emptyAnnotationRetryDays: effectiveRetryConfig.emptyAnnotationRetryDays,
       maxCatalogInspect, workerTotal, claimedBy, signal, deadlineMs,
@@ -243,7 +246,8 @@ export async function runPhase1BDynamicQueueWorker({
           sliceLabel: sliceLabel ? `${sliceLabel} [batch #${wb.batch_no}]` : `Phase 1B Batch #${wb.batch_no}`,
           workspaceId: cleanWid, logPrefix, defaultKeywordId: cleanKid, signal, deadlineMs,
           softWallClockMs: resolvedWallMs, manifestKey: hasManifestKey ? runKey : null,
-          workerIndex, targetUtcDate: cleanTargetUtcDate, inspectOptions,
+          workerIndex, targetUtcDate: cleanTargetUtcDate,
+          enforceDailyFreshnessCap: effectiveEnforceCap, runStartedAt: effectiveRunStartedAt, inspectOptions,
           retryConfig: effectiveRetryConfig, hydrationScope,
           renewLeaseFn: () => renewPhase1BWorkBatchLease(sql, {
             batchId: wb.batch_id, leaseToken: wb.lease_token, leaseSeconds: safeLeaseSec

@@ -215,11 +215,11 @@ describe('137.3 Daily Pulse Max-2 Resume, Same-Day UTC Skip, 65,535B Payload Gua
       created_at_pinterest: '2026-11-01T00:00:00.000Z', visual_annotations: ['Oak Desk'],
       last_scraped_at: '2026-12-20T01:00:00.000Z', metadata: {}
     };
-    const sameDayRes = evaluateHydrationGuard(hydratedPin, Date.parse('2026-12-20T05:00:00.000Z'));
+    const sameDayRes = evaluateHydrationGuard(hydratedPin, Date.parse('2026-12-20T05:00:00.000Z'), { enforceDailyFreshnessCap: true });
     assert.deepEqual([sameDayRes.shouldFetch, sameDayRes.sameDaySkipped, sameDayRes.reason], [false, true, 'same_day_utc_hydrated_skip']);
-    const forcedRes = evaluateHydrationGuard(hydratedPin, Date.parse('2026-12-20T05:00:00.000Z'), { force: true });
+    const forcedRes = evaluateHydrationGuard(hydratedPin, Date.parse('2026-12-20T05:00:00.000Z'), { force: true, enforceDailyFreshnessCap: true });
     assert.deepEqual([forcedRes.shouldFetch, forcedRes.lane], [true, 'pidgets']);
-    const nextDayRes = evaluateHydrationGuard(hydratedPin, Date.parse('2026-12-21T00:05:00.000Z'));
+    const nextDayRes = evaluateHydrationGuard(hydratedPin, Date.parse('2026-12-21T00:05:00.000Z'), { enforceDailyFreshnessCap: true });
     assert.deepEqual([nextDayRes.shouldFetch, nextDayRes.lane, nextDayRes.sameDaySkipped], [true, 'pidgets', false]);
   });
 
