@@ -194,12 +194,19 @@ describe('225.2 L3 DAG Integrity, Zero L4+ Transitive Imports, Zero SCCs & Zero 
       }
     }
 
-    // Both pure L3 leaves import strictly L0..L1 (zero workspace/module peer imports)
+    // Pure L3 leaf campaign-dismissals-sql.mjs imports strictly L0..L1;
+    // creator-metrics-due-sql.mjs allows strictly the H4 SSOT L3 peer closure (0 L4+, 0 SCCs)
+    const allowedDueSqlL3Peers = [
+      'src/modules/workspaces/entity-status-sql.mjs',
+      'src/modules/workspaces/settings-helpers.mjs',
+      'src/modules/workspaces/settings-stage1-helpers.mjs'
+    ];
     for (const leaf of l3Leaves) {
       const closure = inspectStaticImportClosure(leaf);
       const nonSelfDeps = closure.visitedFiles.filter((f) => f !== closure.entry);
-      const nonL0L1 = nonSelfDeps.filter((f) => !L0_L1_ONLY_RE.test(f));
-      assert.deepEqual(nonL0L1, [], `${leaf} must import strictly L0..L1 modules`);
+      const nonL0L1 = nonSelfDeps.filter((f) => !L0_L1_ONLY_RE.test(f)).sort();
+      const expectedNonL0L1 = leaf === 'src/modules/workspaces/creator-metrics-due-sql.mjs' ? allowedDueSqlL3Peers : [];
+      assert.deepEqual(nonL0L1, expectedNonL0L1, `${leaf} non-L0..L1 deps must match allowed L3 peer set`);
     }
 
     // Former L4 module src/modules/fanout/creator-metrics-due-sql.mjs is physically removed
