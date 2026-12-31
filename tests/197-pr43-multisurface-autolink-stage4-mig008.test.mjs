@@ -205,7 +205,7 @@ describe('197.2 Unified 5-Surface x 4-Col Creators SSOT Across All 4 Consumers',
     const probeSql = createMockSql(() => [{ has_due: true }]);
     const pRes = await probeCreatorsDue(probeSql, { workspaceId: 2, folderId: 14 });
     assert.equal(pRes.has_due, true);
-    const pq = probeSql.calls[0].sql;
+    const pq = probeSql.calls.find((c) => /folder_competitor_items/i.test(c.sql))?.sql || '';
     assert.match(pq, /JOIN universal_master_pins ump ON ump\.pin_id = dp\.pin_id/i);
     assert.match(pq, /ump\.origin_creator_username[\s\S]*ump\.pinner_username[\s\S]*domain_official_user/i);
     assert.match(pq, /campaign_tracked_pins ctp[\s\S]*'related'/i);

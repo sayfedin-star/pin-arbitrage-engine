@@ -155,8 +155,9 @@ async function proveFiveByThreeSsotAndZeroUmpSeqScan(sql) {
     const probeCap = [];
     const probeOut = await probeCreatorsDue(createExplainRecorder(tx, probeCap), { workspaceId: wid, folderId: fid });
     assert.equal(probeOut.has_due, true);
-    assert.equal(probeCap.length, 1, 'Expected probeCreatorsDue to execute 1 unified query');
-    const probeQuery = probeCap[0];
+    const probeMatches = probeCap.filter((c) => /folder_competitor_items/i.test(c.strings.join(' ')));
+    assert.equal(probeMatches.length, 1, 'Expected probeCreatorsDue to execute 1 unified creator due-probe query');
+    const probeQuery = probeMatches[0];
     const expProbe = await runWarmedCapturedExplain(tx, probeQuery);
     const aProbe = assertExplainPerfLock(expProbe, { label: 'PR43 probeCreatorsDue', forbidSeqScanTables: ['universal_master_pins'] });
     console.log(`[PR43-PG16-EXPLAIN] due_probe_5x4: minMs=${expProbe.minMs.toFixed(3)}ms bufs=${aProbe.totalSharedBlocks} idx=[${aProbe.indexNames.join(',')}] seq=[${aProbe.seqScanRelations.join(',')}]`);

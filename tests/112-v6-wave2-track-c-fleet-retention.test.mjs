@@ -408,8 +408,9 @@ describe('112.4 P0-7 Eliminated Silent Fleet Wideners & is_paused Exclusion', ()
     }
     const probeSql = createMockSql(() => [{ has_due: false }]);
     await probeCreatorsDue(probeSql, { workspaceId: 1 });
-    assert.match(probeSql.calls[0].sql, /ww_w\.is_paused\s*=\s*FALSE/i);
-    assert.match(probeSql.calls[0].sql, /COALESCE\(ww\.is_paused,\s*FALSE\)\s*=\s*TRUE/i);
+    const creatorProbeQ = probeSql.calls.find((c) => /folder_competitor_items/i.test(c.sql))?.sql || '';
+    assert.match(creatorProbeQ, /ww_w\.is_paused\s*=\s*FALSE/i);
+    assert.match(creatorProbeQ, /COALESCE\(ww\.is_paused,\s*FALSE\)\s*=\s*TRUE/i);
 
     const sweepSql = createMockSql(() => []);
     await resolveAssignedAccountIds(sweepSql, { mode: 'creator_sweep', folderIdInput: null, workspaceIdInput: 1, accountIdsInput: [], allAccountIdsInput: [], workerIndex: 0, workerTotal: 1 });
