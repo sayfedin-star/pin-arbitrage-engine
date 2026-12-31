@@ -9,7 +9,10 @@
 
 import { formatPinterestCookie } from '../../utils.mjs';
 import { runInTx } from '../../db/client.mjs';
-import { AIMD_RPS_POLICY, AUTO_ADAPTIVE_SHARDS_PER_COOKIE, resolveEffectiveZoneAShardCap } from '../../lib/cookie-runtime-policy.mjs';
+import {
+  AIMD_RPS_POLICY, AUTO_ADAPTIVE_SHARDS_PER_COOKIE,
+  resolveEffectiveZoneAShardCap, resolvePhase1ACookieMaxRps, resolvePhase1AIdleResetRps
+} from '../../lib/cookie-runtime-policy.mjs';
 import {
   assertNoHeaderInjection, buildWorkspaceCookieAad, resolveEncryptionKeys,
   encryptSecret, decryptSecret, computeWorkspaceCookieHmac, computeWorkspaceCookieFingerprintCandidates
@@ -122,42 +125,51 @@ export function resolvePrimaryCookieFromPoolRows(rows, workspaceId = DEFAULT_WOR
 }
 
 const IDLE_AIMD_RESET_MS = 6 * 3600 * 1000;
+const isRecoverableRow = (r) => {
+  if (!r || r.is_enabled === false) return false;
+  const h = String(r.cookie_health || 'untested').trim().toLowerCase();
+  return h === 'valid' || h === 'untested';
+};
+const countRecoverableCookies = (rows) => (Array.isArray(rows) ? rows : []).reduce((n, r) => n + (isRecoverableRow(r) ? 1 : 0), 0);
+const resolveAimdFallbackRps = (k, rawRps) => (k <= 1 && Number(rawRps) > resolvePhase1ACookieMaxRps(1) ? resolvePhase1ACookieMaxRps(1) : resolvePhase1AIdleResetRps(k));
 function hasIdleAimdResetCandidate(rows, nowMs = Date.now()) {
-  for (const r of (Array.isArray(rows) ? rows : [])) {
-    if (!r || r.is_enabled === false) continue;
-    const h = String(r.cookie_health || 'untested').trim().toLowerCase();
-    const rps = Number(r.aimd_target_rps);
+  const list = Array.isArray(rows) ? rows : [];
+  const k = countRecoverableCookies(list);
+  if (k <= 0) return false;
+  const [idleTarget, maxRps] = [resolvePhase1AIdleResetRps(k), resolvePhase1ACookieMaxRps(k)];
+  for (const r of list) {
+    if (!isRecoverableRow(r)) continue;
+    const rawRps = Number(r.aimd_target_rps);
+    if (!Number.isFinite(rawRps)) continue;
+    const rps = Number(rawRps.toFixed(4));
+    if (k <= 1 && rps > maxRps) return true;
     const cdMs = toAuthTsMs(r.auth_cooldown_until);
-    if ((h !== 'valid' && h !== 'untested') || Number(r.backoff_strike_count || 0) !== 0 || !Number.isFinite(rps) || rps >= AIMD_RPS_POLICY.defaultRps || cdMs > nowMs) continue;
+    if (Number(r.backoff_strike_count || 0) !== 0 || rps >= idleTarget || cdMs > nowMs) continue;
     const lastActMs = Math.max(toAuthTsMs(r.updated_at), toAuthTsMs(r.cookie_checked_at), cdMs, toAuthTsMs(r.created_at));
     if (lastActMs > 0 && lastActMs <= nowMs - IDLE_AIMD_RESET_MS) return true;
   }
   return false;
 }
-
 /** Loads and decrypts all enabled pool cookies for `workspaceId` once at shard startup (`ORDER BY id ASC`). */
 export async function loadWorkspaceCookiePool(sql, workspaceId = DEFAULT_WORKSPACE_ID, { env = null, enabledOnly = true } = {}) {
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-  if (typeof sql !== 'function') {
-    return { workspaceId: wid, cookies: [], decryptFailedCookies: [], decryptFailedCount: 0, firstDecryptError: null, authMaxConcurrentShardsPerCookie: DEFAULT_AUTH_MAX_SHARDS_PER_COOKIE };
-  }
+  if (typeof sql !== 'function') return { workspaceId: wid, cookies: [], decryptFailedCookies: [], decryptFailedCount: 0, firstDecryptError: null, authMaxConcurrentShardsPerCookie: DEFAULT_AUTH_MAX_SHARDS_PER_COOKIE };
   const [rawRows, policy] = await Promise.all([
     selectWorkspaceCookiePoolRowsSql(sql, wid, { includeEnc: true, enabledOnly }),
     fetchWorkspaceCookiePolicySql(sql, wid)
   ]);
   let rows = rawRows;
   if (hasIdleAimdResetCandidate(rows)) {
+    const k = countRecoverableCookies(rows);
     const resetOut = await resetIdleAimdCookiePoolTargets(sql, wid);
     if (resetOut?.ok) {
       if (resetOut.resetCount > 0 && Array.isArray(resetOut.resetRows)) {
         const byId = new Map(resetOut.resetRows.map((r) => [Number(r.id), r]));
         rows = rows.map((r) => {
           const u = byId.get(Number(r?.id));
-          return u ? { ...r, aimd_target_rps: u.aimd_target_rps ?? AIMD_RPS_POLICY.defaultRps, aimd_generation: u.aimd_generation ?? (Number(r.aimd_generation || 1) + 1) } : r;
+          return u ? { ...r, aimd_target_rps: u.aimd_target_rps ?? resolveAimdFallbackRps(k, r.aimd_target_rps), aimd_generation: u.aimd_generation ?? (Number(r.aimd_generation || 1) + 1) } : r;
         });
-      } else {
-        rows = await selectWorkspaceCookiePoolRowsSql(sql, wid, { includeEnc: true, enabledOnly });
-      }
+      } else rows = await selectWorkspaceCookiePoolRowsSql(sql, wid, { includeEnc: true, enabledOnly });
     }
   }
   const cookies = [], decryptFailedCookies = [];

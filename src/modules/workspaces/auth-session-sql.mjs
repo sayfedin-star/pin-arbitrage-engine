@@ -9,9 +9,8 @@ import { toTimestampMs as parseTsMs } from '../../utils.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { parseStrictPositiveInt } from '../../lib/validators.mjs';
 import {
-  AIMD_RPS_POLICY,
-  GRADUATED_429_COOLDOWN_LADDER_SEC,
-  SOFT_BLOCK_COOLDOWN_LADDER_SEC
+  AIMD_RPS_POLICY, GRADUATED_429_COOLDOWN_LADDER_SEC, SOFT_BLOCK_COOLDOWN_LADDER_SEC,
+  resolvePhase1ACookieMaxRps, resolvePhase1AIdleResetRps
 } from '../../lib/cookie-runtime-policy.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { incrementAuthLaneDailySql, normalizeAuthLane } from './auth-lane-telemetry-sql.mjs';
@@ -53,10 +52,7 @@ export function clampCooldownSec(raw, maxOrOpts = AUTH_COOLDOWN_DEFAULT_MAX_SEC)
   return clampAuthInt(raw, DEFAULT_COOLDOWN_SEC, AUTH_COOLDOWN_MIN_SEC, maxSec);
 }
 
-/**
- * Resolves graduated 429 (`[15, 45, 120, 300]s`) or soft-block (`[180, 360, 600]s`) cooldown,
- * taking `Math.max(ladderSec, Number(retryAfterSec) || 0)` clamped to `[15, 600]`.
- */
+/** Resolves graduated 429 or soft-block cooldown clamped to `[15, 600]`. */
 export function resolveGraduated429CooldownSec({ strikeCount = 0, retryAfterSec = null, isSoftBlock = false } = {}) {
   const ladder = isSoftBlock ? SOFT_BLOCK_COOLDOWN_LADDER_SEC : GRADUATED_429_COOLDOWN_LADDER_SEC;
   const rawStrikes = Number(strikeCount);
@@ -157,7 +153,7 @@ export function aggregatePoolGuardTelemetry(rowsOrRow = null, { nowMs = Date.now
   };
 }
 
-/** Derives read-only Zone-A Guard telemetry (`0` secret/cookie bytes) from `workspace_cookie_pool`. */
+/** Builds read-only Zone-A Guard telemetry (`0` secret/cookie bytes). */
 export function buildZoneAGuardTelemetry(rowsOrRow = null, { nowMs = Date.now() } = {}) {
   const agg = aggregatePoolGuardTelemetry(rowsOrRow, { nowMs });
   return {
@@ -167,27 +163,15 @@ export function buildZoneAGuardTelemetry(rowsOrRow = null, { nowMs = Date.now() 
     healthy_count: agg.healthyCount, cooling_count: agg.coolingCount, expired_count: agg.expiredCount
   };
 }
-
 const warnSqlErr = (label, wid, cid, err) => console.warn(`[auth-session-guard] ${label} for ws=${wid} cookie=${cid}:`, redactSecrets(err?.message || String(err)));
-
-/** Lock-free read-only pool health poll (`0` FOR UPDATE locks, includes AIMD CAS columns). */
 export async function fetchPoolHealthRowsSql(sql, wid) {
-  const rows = await sql`
-    SELECT id, cookie_health, cookie_checked_at, auth_cooldown_until, is_enabled,
-      aimd_target_rps, aimd_generation, backoff_strike_count
-    FROM workspace_cookie_pool WHERE workspace_id = ${wid} ORDER BY id ASC;
-  `;
+  const rows = await sql`SELECT id, cookie_health, cookie_checked_at, auth_cooldown_until, is_enabled, aimd_target_rps, aimd_generation, backoff_strike_count FROM workspace_cookie_pool WHERE workspace_id = ${wid} ORDER BY id ASC;`;
   return Array.isArray(rows) ? rows : [];
 }
-
 export async function fetchSingleCookieHealthSql(sql, wid, cookieId) {
   const cid = parseStrictPositiveInt(cookieId);
   if (!cid) return null;
-  const rows = await sql`
-    SELECT id, cookie_health, cookie_checked_at, auth_cooldown_until, is_enabled,
-      aimd_target_rps, aimd_generation, backoff_strike_count
-    FROM workspace_cookie_pool WHERE id = ${cid} AND workspace_id = ${wid} LIMIT 1;
-  `;
+  const rows = await sql`SELECT id, cookie_health, cookie_checked_at, auth_cooldown_until, is_enabled, aimd_target_rps, aimd_generation, backoff_strike_count FROM workspace_cookie_pool WHERE id = ${cid} AND workspace_id = ${wid} LIMIT 1;`;
   return Array.isArray(rows) && rows[0] ? rows[0] : null;
 }
 
@@ -390,21 +374,33 @@ export async function casUpdateCookieAimdSql(sql, workspaceId, cookieId, {
   }
 }
 
-/** Atomically resets `>= 6h` idle, strike-free (`backoff_strike_count = 0`) pool cookies below `2.0` back to `2.0` RPS. */
+/** Resets >=6h idle strike-free cookies below `resolvePhase1AIdleResetRps(K)` and clamps K<=1 above `resolvePhase1ACookieMaxRps(1)`. */
 export async function resetIdleAimdCookiePoolTargets(sql, workspaceId = null) {
   if (typeof sql !== 'function') return { ok: false, skipped: true, resetCount: 0, resetIds: [] };
   const wid = workspaceId === null || workspaceId === undefined ? null : parseStrictPositiveInt(workspaceId);
   if (workspaceId !== null && workspaceId !== undefined && !wid) return { ok: false, skipped: true, resetCount: 0, resetIds: [] };
+  const [singleReset, multiReset, singleMax] = [resolvePhase1AIdleResetRps(1), resolvePhase1AIdleResetRps(2), resolvePhase1ACookieMaxRps(1)];
   try {
     const wsClause = wid !== null ? sql`workspace_id = ${wid} AND` : sql``;
     const rows = await sql`
-      UPDATE workspace_cookie_pool
-      SET aimd_target_rps = 2.0, aimd_generation = aimd_generation + 1, updated_at = NOW()
-      WHERE ${wsClause} is_enabled = TRUE AND cookie_health IN ('valid', 'untested')
-        AND aimd_target_rps < 2.0 AND backoff_strike_count = 0
-        AND (auth_cooldown_until IS NULL OR auth_cooldown_until <= NOW())
-        AND GREATEST(COALESCE(updated_at, created_at), COALESCE(cookie_checked_at, created_at), COALESCE(auth_cooldown_until, created_at)) <= NOW() - INTERVAL '6 hours'
-      RETURNING id, aimd_target_rps, aimd_generation;`;
+      WITH ws_counts AS (
+        SELECT workspace_id, COUNT(*)::int AS k_enabled FROM workspace_cookie_pool
+        WHERE ${wsClause} is_enabled = TRUE AND cookie_health IN ('valid', 'untested')
+        GROUP BY workspace_id
+      )
+      UPDATE workspace_cookie_pool AS p
+      SET aimd_target_rps = CASE
+            WHEN c.k_enabled <= 1 AND p.aimd_target_rps > ${singleMax}::real THEN ${singleMax}::real
+            WHEN c.k_enabled <= 1 THEN ${singleReset}::real
+            ELSE ${multiReset}::real END,
+          aimd_generation = p.aimd_generation + 1, updated_at = NOW()
+      FROM ws_counts AS c
+      WHERE p.workspace_id = c.workspace_id AND p.is_enabled = TRUE AND p.cookie_health IN ('valid', 'untested')
+        AND ((c.k_enabled <= 1 AND p.aimd_target_rps > ${singleMax}::real) OR (
+          p.backoff_strike_count = 0 AND (p.auth_cooldown_until IS NULL OR p.auth_cooldown_until <= NOW())
+          AND p.aimd_target_rps < (CASE WHEN c.k_enabled <= 1 THEN ${singleReset}::real ELSE ${multiReset}::real END)
+          AND GREATEST(COALESCE(p.updated_at, p.created_at), COALESCE(p.cookie_checked_at, p.created_at), COALESCE(p.auth_cooldown_until, p.created_at)) <= NOW() - INTERVAL '6 hours'))
+      RETURNING p.id, p.aimd_target_rps, p.aimd_generation;`;
     const resetRows = Array.isArray(rows) ? rows.filter((r) => Number.isInteger(Number(r?.id)) && Number(r.id) > 0) : [];
     const resetIds = resetRows.map((r) => Number(r.id));
     return { ok: true, resetCount: resetIds.length, resetIds, resetRows };

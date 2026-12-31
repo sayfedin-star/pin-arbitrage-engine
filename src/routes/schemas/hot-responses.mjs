@@ -219,11 +219,15 @@ export const WORKSPACE_SETTINGS_200_SCHEMA = closedObject({
   zone_a_guard: ZONE_A_GUARD_SCHEMA
 });
 
-export const SYSTEM_SETTINGS_200_SCHEMA = closedObject({
-  success: BOOL,
-  overnight_stages: closedObject(propsOf(BOOL, OVERNIGHT_STAGE_KEYS)),
-  updated_at: NULLABLE_STR
-});
+export const SYSTEM_SETTINGS_200_SCHEMA = {
+  ...closedObject({
+    success: BOOL,
+    overnight_stages: closedObject(propsOf(BOOL, OVERNIGHT_STAGE_KEYS)),
+    enforce_daily_freshness_cap: BOOL,
+    updated_at: NULLABLE_STR
+  }),
+  required: ['success', 'overnight_stages', 'enforce_daily_freshness_cap', 'updated_at']
+};
 
 export const WATCHLIST_GET_200_SCHEMA = openObject({
   success: BOOL,

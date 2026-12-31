@@ -46,7 +46,7 @@ function renderStageRow(stage) {
     </div>
     <div class="flex items-center gap-2 shrink-0 pt-0.5">
       <span class="text-[10px] font-mono uppercase font-semibold px-1.5 py-0.5 rounded border" :class="overnightStages.${stage.key} ? '${TOGGLE_ON}' : '${TOGGLE_OFF}'" x-text="savingOvernightStage === '${stage.key}' ? 'Saving...' : (overnightStages.${stage.key} ? 'ON' : 'OFF')">ON</span>
-      <input id="${stage.id}" type="checkbox" :checked="Boolean(overnightStages.${stage.key})" :disabled="isLoadingSystemSettings || Boolean(savingOvernightStage)" @change="toggleOvernightStage('${stage.key}', $event.target.checked, $event.target)" class="${CHK}" />
+      <input id="${stage.id}" type="checkbox" :checked="Boolean(overnightStages.${stage.key})" :disabled="isLoadingSystemSettings || Boolean(savingOvernightStage) || savingFreshnessCap" @change="toggleOvernightStage('${stage.key}', $event.target.checked, $event.target)" class="${CHK}" />
     </div>
   </div>`;
 }
@@ -66,7 +66,7 @@ export function getSettingsOvernightCardHtml() {
           <div class="flex items-center gap-2 flex-wrap self-start sm:self-auto">
             <span class="px-2.5 py-1 rounded-lg border text-[11px] font-mono font-semibold bg-amber-50 dark:bg-amber-950/60 border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300">GLOBAL · ALL WORKSPACES</span>
             <span class="pae-badge rounded-lg text-[11px] pae-num font-semibold" x-text="overnightEnabledCount() + '/4 active'">4/4 active</span>
-            <button type="button" @click="loadSystemSettings()" :disabled="isLoadingSystemSettings || Boolean(savingOvernightStage)" class="pae-btn px-2.5 py-1 rounded-lg text-[11px] font-semibold disabled:opacity-40">
+            <button type="button" @click="loadSystemSettings()" :disabled="isLoadingSystemSettings || Boolean(savingOvernightStage) || savingFreshnessCap" class="pae-btn px-2.5 py-1 rounded-lg text-[11px] font-semibold disabled:opacity-40">
               ${renderIcon('refresh-cw', 'w-3.5 h-3.5')}
               <span x-text="isLoadingSystemSettings ? 'Refreshing...' : 'Refresh'">Refresh</span>
             </button>
@@ -83,6 +83,17 @@ export function getSettingsOvernightCardHtml() {
 
         <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
           ${OVERNIGHT_STAGE_ROWS.map(renderStageRow).join('\n          ')}
+        </div>
+
+        <div class="pae-panel p-3.5 flex items-start justify-between gap-3">
+          <div class="space-y-0.5 min-w-0">
+            <label for="set-overnight-enforce-freshness-cap" class="block text-xs font-semibold pae-text cursor-pointer">Enforce Daily Freshness Cap</label>
+            <p class="text-[11px] pae-muted leading-relaxed">When ON, Stage 1 skips keywords already crawled today (UTC) even on manual runs or retries. Default OFF lets manual/catch-up runs re-crawl eligible keywords.</p>
+          </div>
+          <div class="flex items-center gap-2 shrink-0 pt-0.5">
+            <span class="text-[10px] font-mono uppercase font-semibold px-1.5 py-0.5 rounded border" :class="enforceDailyFreshnessCap ? '${TOGGLE_ON}' : '${TOGGLE_OFF}'" x-text="savingFreshnessCap ? 'Saving...' : (enforceDailyFreshnessCap ? 'ON' : 'OFF')">OFF</span>
+            <input id="set-overnight-enforce-freshness-cap" type="checkbox" :checked="Boolean(enforceDailyFreshnessCap)" :disabled="isLoadingSystemSettings || Boolean(savingOvernightStage) || savingFreshnessCap" @change="toggleEnforceDailyFreshnessCap($event.target.checked, $event.target)" class="${CHK}" />
+          </div>
         </div>
 
         <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t pae-border text-[11px] pae-muted">

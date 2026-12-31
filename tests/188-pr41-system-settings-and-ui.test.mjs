@@ -127,10 +127,11 @@ describe('188.2 System Settings Store Unit Contracts', () => {
       assert.equal(r.error, 'BAD_REQUEST');
     }
 
-    // Fail-safe missing row -> defaults + updated_at: null
+    // Fail-safe missing row -> defaults + enforce_daily_freshness_cap: false + updated_at: null
     const emptySql = createMockSql(() => []);
     assert.deepEqual(await getSystemSettings(emptySql), {
       overnight_stages: { ...DEFAULT_OVERNIGHT_STAGES },
+      enforce_daily_freshness_cap: false,
       updated_at: null
     });
 
@@ -141,6 +142,7 @@ describe('188.2 System Settings Store Unit Contracts', () => {
     }]);
     assert.deepEqual(await getSystemSettings(partialSql), {
       overnight_stages: { stage2_creator_sync: true, stage3_taxonomy: true, stage4_creator_metrics: true, stage5_domain_intel: false },
+      enforce_daily_freshness_cap: false,
       updated_at: '2026-12-23T09:05:00.000Z'
     });
 
@@ -155,6 +157,7 @@ describe('188.2 System Settings Store Unit Contracts', () => {
     });
     assert.deepEqual(await getSystemSettings(transientSql), {
       overnight_stages: { ...DEFAULT_OVERNIGHT_STAGES },
+      enforce_daily_freshness_cap: false,
       updated_at: null
     });
     await assert.rejects(() => getSystemSettings(transientSql, { throwOnTransient: true }), (err) => err.code === '53300');
@@ -166,9 +169,10 @@ describe('188.2 System Settings Store Unit Contracts', () => {
     const updated = await updateSystemSettings(sql, { stage5_domain_intel: false });
     assert.deepEqual(updated, {
       overnight_stages: { stage2_creator_sync: false, stage3_taxonomy: true, stage4_creator_metrics: true, stage5_domain_intel: false },
+      enforce_daily_freshness_cap: false,
       updated_at: '2026-12-23T14:30:00.000Z'
     });
-    assert.deepEqual(getRow().overnight_stages, updated.overnight_stages);
+    assert.deepEqual(getRow().overnight_stages, { ...updated.overnight_stages, enforce_daily_freshness_cap: false });
     assert.equal(sql.calls.length, 1, 'updateSystemSettings must perform strictly 1 atomic SQL statement (0 unlocked read-modify-write SELECT)');
 
     const insertCall = sql.calls[0];
@@ -189,6 +193,8 @@ describe('188.3 HTTP API Routes GET / PATCH /api/system/settings', () => {
     assert.equal(isStrictNoStorePath({ url: '/api/system/settings?t=1' }), true);
     assert.equal(SYSTEM_SETTINGS_200_SCHEMA.additionalProperties, false);
     assert.equal(SYSTEM_SETTINGS_200_SCHEMA.properties.overnight_stages.additionalProperties, false);
+    assert.equal(SYSTEM_SETTINGS_200_SCHEMA.properties.enforce_daily_freshness_cap.type, 'boolean');
+    assert.equal(SYSTEM_SETTINGS_200_SCHEMA.required.includes('enforce_daily_freshness_cap'), true);
 
     const { sql } = makeStatefulSystemSql();
     const app = makeTestApp({ sql });
@@ -207,6 +213,7 @@ describe('188.3 HTTP API Routes GET / PATCH /api/system/settings', () => {
       assert.deepEqual(g0.json(), {
         success: true,
         overnight_stages: { ...DEFAULT_OVERNIGHT_STAGES },
+        enforce_daily_freshness_cap: false,
         updated_at: null
       });
 
@@ -225,6 +232,7 @@ describe('188.3 HTTP API Routes GET / PATCH /api/system/settings', () => {
       assert.deepEqual(p1.json(), {
         success: true,
         overnight_stages: { stage2_creator_sync: true, stage3_taxonomy: true, stage4_creator_metrics: true, stage5_domain_intel: false },
+        enforce_daily_freshness_cap: false,
         updated_at: '2026-12-23T14:30:00.000Z'
       });
       assert.equal(workspaceSettingsBootstrapCache.has(sentinelCacheKey), true, 'PATCH /api/system/settings must NOT invalidate workspace_settings caches');
@@ -315,6 +323,7 @@ describe('188.4 /settings Card 8 SSR Markup & Alpine Client Behavior', () => {
       'Stages 0 (Preflight), 1 (Daily Pulse), 6 (Maintenance, Retention &amp; Rollup), 7 (Overnight Tail Drain), and 8 (Audit Digest)',
       'Disabling Stage 5 pauses external WHOIS/ads.txt enrichment while Stage 6 keeps /domains rollups fresh.',
       'set-overnight-stage2', 'set-overnight-stage3', 'set-overnight-stage4', 'set-overnight-stage5',
+      'set-overnight-enforce-freshness-cap', 'toggleEnforceDailyFreshnessCap(',
       'toggleOvernightStage(', 'formatSystemSettingsUpdatedAtUtc(systemSettingsUpdatedAt)'
     ]) {
       assert.ok(html.includes(token), `Card 8 HTML missing "${token}"`);
