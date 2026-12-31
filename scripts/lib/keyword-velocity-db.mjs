@@ -5,7 +5,7 @@
  * Workspace Ownership Resolvers & Shared Auth Session Coordination (`<= 418 NL`).
  */
 
-import { withDbRetry, isTransientPgConnectionError, isStatementTimeoutError } from '../../src/db/client.mjs';
+import { isTransientPgConnectionError, isStatementTimeoutError } from '../../src/db/client.mjs';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { isAbortError } from '../../src/lib/validators.mjs';
 import { DEFAULT_GUARD_TTL_MS } from '../../src/lib/cookie-runtime-policy.mjs';
@@ -19,7 +19,6 @@ import { toPositiveIntOrNull } from './fleet-matrix.mjs';
 
 const UNHEALTHY_COOKIE_STATES = new Set(['expired', 'missing', 'decrypt_failed']);
 const PHASE1A_PRELOAD_CHUNK_SIZE = 500;
-const RFC4122_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 function chunkIntArray(list, size = PHASE1A_PRELOAD_CHUNK_SIZE) {
   const out = [];
@@ -229,17 +228,6 @@ export async function preloadPhase1AShardData(targetSql, keywordIds, {
 
 export function classifyFatalSerpSqlError(err) {
   return (isTransientPgConnectionError(err) || isStatementTimeoutError(err)) ? false : isFatalPgSqlError(err);
-}
-
-export async function releaseKeywordCrawlLease(sql, kid, leaseToken, workspaceId = null) {
-  if (leaseToken != null && (typeof leaseToken !== 'string' || !RFC4122_UUID_RE.test(leaseToken))) {
-    throw new TypeError('releaseKeywordCrawlLease requires a valid RFC-4122 UUID leaseToken');
-  }
-  const leaseSql = sql?.noRetry || sql, cleanWid = toPositiveIntOrNull(workspaceId);
-  if (typeof leaseSql !== 'function' || !kid || !leaseToken) return;
-  await withDbRetry(() => leaseSql`
-    UPDATE workspace_keywords SET crawl_lease_token = NULL, crawl_lease_until = NULL, updated_at = NOW()
-    WHERE keyword_id = ${kid} AND crawl_lease_token = ${leaseToken}::uuid AND (${cleanWid}::int IS NULL OR workspace_id = ${cleanWid});`, { maxRetries: 2, baseDelayMs: 500, maxDelayMs: 2000 });
 }
 
 export async function resolveSerpCookieForKeyword(targetSql, keywordId, {

@@ -11,6 +11,7 @@ import { jsonbParam } from '../../src/db/client.mjs';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { batchFinalizeRelatedSeedStatuses } from './cluster-intel-staging-batch.mjs';
 import { isValidPinId, redactSecrets } from '../../src/http/security-and-response.mjs';
+import { isValidUuid } from '../../src/lib/validators.mjs';
 import { getWorkspaceSettings, parsePositiveWorkspaceId } from '../../src/modules/workspaces/context.mjs';
 import { ingestPinsBatch } from '../../src/modules/pins/repository.mjs';
 import {
@@ -324,8 +325,7 @@ export async function finalizeRelatedSeedStatuses(dbSql, {
   if (uncrawledPinIds.length === 0) return;
   const cleanWid = parsePositiveWorkspaceId(workspaceFilterId);
   const cleanFid = parsePositiveWorkspaceId(folderFilterId);
-  const rawTok = typeof callerLeaseToken === 'string' ? callerLeaseToken.trim().toLowerCase() : '';
-  const cleanLeaseTok = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(rawTok) ? rawTok : null;
+  const cleanLeaseTok = isValidUuid(callerLeaseToken) ? callerLeaseToken.trim().toLowerCase() : null;
 
   if (cleanFid !== null || cleanWid !== null) {
     await dbSql`

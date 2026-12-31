@@ -15,7 +15,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 
 import { runPhase1ASerpBatch } from '../scripts/lib/keyword-velocity-pools.mjs';
-import { releaseKeywordCrawlLease as releaseFleetCrawlLease } from '../scripts/lib/keyword-velocity-db.mjs';
+import { RFC4122_UUID_RE } from '../src/lib/validators.mjs';
 import { crawlKeywordSERP } from '../src/modules/keywords/serp-crawler.mjs';
 import {
   acquireKeywordCrawlLease,
@@ -24,8 +24,6 @@ import {
   computeDualSerpEvictionThresholds
 } from '../src/modules/keywords/serp-crawler-dual.mjs';
 import { createMockSql, okJson, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
-
-const RFC4122_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 function makeOrganicPin(i, base = 970000000001) {
   const sig = String(i + 1).padStart(32, 'a');
@@ -234,7 +232,7 @@ describe('W1.2 Redundant Release RTT Elimination, Strict UUID Validation & Fatal
     assert.match(String(fallbackCalls[0].values[1]), RFC4122_UUID_RE, 'Fallback release must pass valid RFC-4122 UUID');
   });
 
-  it('rejects non-UUID tokens with TypeError (0 SQL calls) in keyword-velocity-db & rethrows fatal PG errors in serp-crawler-dual', async () => {
+  it('rejects invalid/missing tokens with TypeError (0 SQL calls) & rethrows fatal PG errors in unified releaseKeywordCrawlLease', async () => {
     const dbSql = createMockSql(() => []);
     for (const badTok of [
       `bucket_999:${crypto.randomUUID()}`,
@@ -242,26 +240,25 @@ describe('W1.2 Redundant Release RTT Elimination, Strict UUID Validation & Fatal
       'tok-1234',
       '',
       '00000000-0000-0000-0000-000000000000',
+      null,
+      undefined,
       12345
     ]) {
       await assert.rejects(
-        () => releaseFleetCrawlLease(dbSql, 55, badTok, 1),
+        () => releaseDualCrawlLease(dbSql, { workspaceId: 1, keywordId: 55, effectiveToken: badTok }),
         (err) => err instanceof TypeError,
-        `Non-UUID token "${String(badTok)}" must throw TypeError`
+        `Invalid UUID token "${String(badTok)}" must throw TypeError`
       );
     }
     assert.equal(dbSql.calls.length, 0, 'Invalid tokens must throw TypeError before issuing any SQL');
 
-    // null / undefined safely no-op with 0 SQL calls
-    await releaseFleetCrawlLease(dbSql, 55, null, 1);
-    await releaseFleetCrawlLease(dbSql, 55, undefined, 1);
-    assert.equal(dbSql.calls.length, 0);
-
-    // Valid RFC-4122 UUID executes cleanly
+    // Valid RFC-4122 UUID executes cleanly (scoped and nullable workspaceId)
     const goodUuid = crypto.randomUUID();
-    await releaseFleetCrawlLease(dbSql, 55, goodUuid, 1);
+    assert.equal(await releaseDualCrawlLease(dbSql, { workspaceId: 1, keywordId: 55, effectiveToken: goodUuid }), true);
     assert.equal(dbSql.calls.length, 1);
-    assert.equal(dbSql.calls[0].values[1], goodUuid);
+    assert.deepEqual(dbSql.calls[0].values, [55, goodUuid, 1, 1]);
+    assert.equal(await releaseDualCrawlLease(dbSql, { workspaceId: null, keywordId: 55, effectiveToken: goodUuid }), true);
+    assert.deepEqual(dbSql.calls[1].values, [55, goodUuid, null, null]);
 
     // serp-crawler-dual releaseKeywordCrawlLease rethrows fatal PG SQLSTATEs (22P02 / 42703) & returns boolean otherwise
     const fatalSql = createMockSql(() => { throw makePgFatalErr('22P02', 'invalid input syntax for type uuid'); });

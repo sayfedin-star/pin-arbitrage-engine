@@ -7,6 +7,7 @@
  */
 
 import { isFatalPgSqlError } from '../../db/retry.mjs';
+import { isValidUuid } from '../../lib/validators.mjs';
 import { DEFAULT_WORKSPACE_ID, WORKSPACE_OPERATIONAL_DEFAULTS, getWorkspaceSettingsBundle, resolveActivePinterestCookie } from '../workspaces/context.mjs';
 import { runPostSerpCreatorAutoDiscovery } from './serp-crawler-creator-gate.mjs';
 import { invalidateGlobalPulseCache } from '../../lib/cache-registry.mjs';
@@ -24,10 +25,6 @@ import { persistSerpTransaction } from './serp-crawler-post.mjs';
 import { ensureKeywordTaxonomySynced } from './taxonomy-service.mjs';
 
 const activeKeywordCrawls = new Map();
-
-function isUuid(val) {
-  return typeof val === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val);
-}
 
 export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, maybeOptions = {}) {
   const kid = Number(keywordId);
@@ -49,7 +46,7 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
 
   let leaseAcquired = false, leaseCommittedInTx = false, leaseReleased = false, resultPayload = null;
   const skipLeaseRelease = Boolean(options?.skip_lease_release);
-  const callerLeaseToken = isUuid(options?.lease_token) ? options.lease_token : null;
+  const callerLeaseToken = isValidUuid(options?.lease_token) ? options.lease_token.trim() : null;
   const effectiveToken = callerLeaseToken || (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : (await import('node:crypto')).randomUUID());
 
   try {
