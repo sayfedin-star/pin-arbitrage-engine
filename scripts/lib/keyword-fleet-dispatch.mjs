@@ -1,25 +1,25 @@
 /**
  * scripts/lib/keyword-fleet-dispatch.mjs
- *
  * Stage 0 Intelligent Dynamic 20-Runner Fleet Dispatcher (Modes A / B / C).
- * - Executes zero-cookie Stage 0 4-source keyword expansion (`keyword-fleet-expansion.mjs`) on GHA.
- * - Gates SERP vs Velocity campaign switches via `activeSerpCampaignFilterSql` & `activeVelocityCampaignFilterSql`.
+ * - Gates SERP vs Velocity switches via `activeSerpCampaignFilterSql` & `activeVelocityCampaignFilterSql`.
  * - Inherits SERP Top-N via `COALESCE(kfi.serp_top_n, kf.serp_top_n, ws.default_serp_top_n, 25)`.
  */
-
 import { jsonbParam } from '../../src/db/client.mjs';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
-import { parseJsonObject } from '../../src/utils.mjs';
+import { parseJsonObject, toIsoOrNull, toTimestampMs } from '../../src/utils.mjs';
 import { clampSerpQuota } from '../../src/modules/keywords/settings.mjs';
 import { validateIntakeBatchId } from '../../src/modules/keywords/intake-helpers.mjs';
 import { getWorkspaceSettings } from '../../src/modules/workspaces/context.mjs';
+import { getSystemSettings, resolveEffectiveDailyFreshnessCap } from '../../src/modules/system/system-settings-store.mjs';
 import { isCiRedactionEnabled, formatOpaqueShardLabel } from '../../src/lib/ci-redaction.mjs';
 import { PHASE1B_ENVOY_MAX_SHARDS } from '../../src/lib/cookie-runtime-policy.mjs';
-import { isWildcardTarget, parseBoolFlag, resolveOptionAShardCount, splitCsv } from './fleet-matrix.mjs';
-import { emitFleetShardPlanOutputs, serializeFleetMatrixJson, writeGitHubOutput } from './fleet-runner.mjs';
+import { makeRawSqlFragment } from '../../src/lib/sql-guards.mjs';
+import { TRENDS_CACHE_KINDS } from '../../src/lib/trends-cache-kinds.mjs';
 import { resolveFleetLaneBudget } from '../../src/lib/fleet-lane-budget.mjs';
 import { syncStage0OvernightHeartbeatOrCap } from '../../src/modules/overnight/overnight-collision-guard.mjs';
+import { isWildcardTarget, parseBoolFlag, resolveOptionAShardCount, splitCsv } from './fleet-matrix.mjs';
+import { emitFleetShardPlanOutputs, serializeFleetMatrixJson, writeGitHubOutput } from './fleet-runner.mjs';
 import { buildDailyPulseManifestKey, saveDailyPulseManifestSnapshot } from './keyword-fleet-manifest.mjs';
 import { dispatchFolderPinPartitionMode, resolvePhase1ACookieAwareCap } from './keyword-fleet-dispatch-folder-queries.mjs';
 import { computePhase1BWorkloadPlan } from './keyword-fleet-dispatch-config.mjs';
@@ -31,52 +31,89 @@ import {
 } from './keyword-fleet-dispatch-queries.mjs';
 import { buildDispatchStepSummary, buildBoundedShardedTasks, dispatchSinglePinPartitionMode } from './keyword-fleet-dispatch-modes.mjs';
 
-async function resolveOvernightPhase1BDeferredShardCap(sql, {
-  todayUtcIso, workspaceId = null, folderId = null, targetKeyword = '', intakeBatchId = ''
-} = {}) {
+const COOLDOWN_WAIT_MAX_MS = 600_000;
+const COOLDOWN_WAIT_TICK_MS = 120_000;
+const defaultSleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const toInt0 = (v) => Math.max(0, Math.trunc(Number(v) || 0));
+
+async function queryCookieWaitState(sql, { workspaceId = null, serpKeywordIds = [], nowIso }) {
+  const wsScopeSql = workspaceId !== null
+    ? sql`AND wcp.workspace_id = ${workspaceId}`
+    : sql`AND wcp.workspace_id IN (
+        SELECT wk.workspace_id FROM workspace_keywords wk WHERE wk.keyword_id = ANY(${serpKeywordIds}::int[]) AND wk.is_active = TRUE
+        UNION
+        SELECT kfi.workspace_id FROM keyword_folder_items kfi WHERE kfi.keyword_id = ANY(${serpKeywordIds}::int[]) AND kfi.is_active = TRUE)`;
+  const rows = await sql`
+    SELECT
+      COUNT(*) FILTER (WHERE wcp.auth_cooldown_until IS NULL OR wcp.auth_cooldown_until <= ${nowIso}::timestamptz)::int AS healthy_count,
+      COUNT(*)::int AS recoverable_count,
+      MIN(wcp.auth_cooldown_until) FILTER (WHERE wcp.auth_cooldown_until > ${nowIso}::timestamptz) AS min_cooldown_until
+    FROM public.workspace_cookie_pool wcp
+    WHERE wcp.is_enabled = TRUE
+      AND COALESCE(NULLIF(LOWER(wcp.cookie_health), ''), 'untested') IN ('valid', 'untested') ${wsScopeSql};`;
+  const row = Array.isArray(rows) ? rows[0] : null;
+  if (!row || row.recoverable_count === undefined || row.recoverable_count === null) return null;
+  const minCdMs = toTimestampMs(row.min_cooldown_until);
+  return { recoverableCount: toInt0(row.recoverable_count), healthyCount: toInt0(row.healthy_count), minCooldownUntilMs: Number.isFinite(minCdMs) ? minCdMs : null };
+}
+
+async function waitForCoolingAuthCookies(sql, { workspaceId = null, serpKeywordIds = [], triggerSource = '', githubRunId = null, sleepImpl = defaultSleep, nowFn = Date.now } = {}) {
+  const cleanIds = Array.isArray(serpKeywordIds) ? serpKeywordIds.map(Number).filter((n) => Number.isInteger(n) && n > 0) : [];
+  if (typeof sql !== 'function' || cleanIds.length === 0 || (triggerSource !== 'overnight' && triggerSource !== 'self_resume')) return { waited: false, waitedMs: 0, ticks: 0, reason: 'skipped' };
+  const safeNow = () => { const n = Number(nowFn()); return Number.isFinite(n) ? n : Date.now(); };
+  const probeCookies = async () => queryCookieWaitState(sql, { workspaceId, serpKeywordIds: cleanIds, nowIso: new Date(safeNow()).toISOString() });
+  let state = null;
+  try { state = await probeCookies(); } catch (err) { if (isFatalPgSqlError(err)) throw err; return { waited: false, waitedMs: 0, ticks: 0, reason: 'probe_error' }; }
+  if (!state || state.recoverableCount === 0) return { waited: false, waitedMs: 0, ticks: 0, reason: 'no_recoverable' };
+  if (state.healthyCount > 0) return { waited: false, waitedMs: 0, ticks: 0, reason: 'healthy_available' };
+  let remainingMs = state.minCooldownUntilMs !== null ? (state.minCooldownUntilMs - safeNow()) : Number.NaN;
+  if (!Number.isFinite(remainingMs) || remainingMs <= 0 || remainingMs > COOLDOWN_WAIT_MAX_MS) return { waited: false, waitedMs: 0, ticks: 0, reason: 'cooldown_out_of_window' };
+  let [waitedMs, ticks] = [0, 0];
+  const hbArgs = { stage: 'daily_pulse', workflowFile: 'keyword-intelligence-velocity.yml', workspaceScope: workspaceId ?? 'all', githubRunId, baseMaxShards: 20 };
+  while (waitedMs < COOLDOWN_WAIT_MAX_MS && remainingMs > 0) {
+    const tickMs = Math.min(COOLDOWN_WAIT_TICK_MS, remainingMs, COOLDOWN_WAIT_MAX_MS - waitedMs);
+    if (tickMs <= 0) break;
+    const tickNowMs = safeNow();
+    if (triggerSource === 'overnight' || (await syncStage0OvernightHeartbeatOrCap(sql, { ...hbArgs, triggerSource, nowMs: tickNowMs })).overnightActive) {
+      await syncStage0OvernightHeartbeatOrCap(sql, { ...hbArgs, triggerSource: 'overnight', nowMs: tickNowMs });
+    }
+    await sleepImpl(tickMs);
+    waitedMs += tickMs; ticks += 1;
+    try { state = await probeCookies(); } catch (err) { if (isFatalPgSqlError(err)) throw err; return { waited: true, waitedMs, ticks, reason: 'probe_error' }; }
+    if (!state || state.recoverableCount === 0) return { waited: true, waitedMs, ticks, reason: 'no_recoverable' };
+    if (state.healthyCount > 0) return { waited: true, waitedMs, ticks, reason: 'cookie_healthy' };
+    remainingMs = state.minCooldownUntilMs !== null ? (state.minCooldownUntilMs - safeNow()) : 0;
+  }
+  return { waited: true, waitedMs, ticks, reason: 'wait_budget_exhausted' };
+}
+
+async function resolveOvernightPhase1BDeferredShardCap(sql, { todayUtcIso, workspaceId = null, folderId = null, targetKeyword = '', intakeBatchId = '' } = {}) {
   if (typeof sql !== 'function') return null;
-  const resumeKey = `daily_pulse_resume_count:${todayUtcIso}`;
-  const scopeKey = buildDailyPulseResumeScopeKey({ workspaceId, folderId, targetKeyword, intakeBatchId });
+  const [resumeKind, manifestKind] = [TRENDS_CACHE_KINDS.DAILY_PULSE_RESUME_COUNT, TRENDS_CACHE_KINDS.DAILY_PULSE_MANIFEST];
+  const [resumeKindSql, manifestKindSql] = [makeRawSqlFragment(sql, `'${resumeKind}'`), makeRawSqlFragment(sql, `'${manifestKind}'`)];
+  const [resumeKey, scopeKey] = [`${resumeKind}:${todayUtcIso}`, buildDailyPulseResumeScopeKey({ workspaceId, folderId, targetKeyword, intakeBatchId })];
   try {
     const rows = await sql`
-      (
-        SELECT cache_kind, payload FROM trends_cache
-        WHERE country = 'GL' AND expires_at > NOW()
-          AND cache_kind = 'daily_pulse_resume_count'
-          AND filter_key = ${resumeKey}
-        LIMIT 1
-      )
+      (SELECT cache_kind, payload FROM trends_cache WHERE country = 'GL' AND expires_at > NOW() AND cache_kind = ${resumeKindSql} AND filter_key = ${resumeKey} LIMIT 1)
       UNION ALL
-      (
-        SELECT cache_kind, payload FROM trends_cache
-        WHERE country = 'GL' AND expires_at > NOW()
-          AND cache_kind = 'daily_pulse_manifest'
-          AND COALESCE(payload->>'target_utc_date', '') = ${todayUtcIso}
-          AND LOWER(BTRIM(COALESCE(payload->>'trigger_source', ''))) = 'overnight'
-          AND COALESCE(payload->>'scope_key', '') = ${scopeKey}
-          AND (
-            CASE WHEN BTRIM(COALESCE(payload->>'transient_deferred_count', '')) ~ '^[0-9]{1,9}$'
-              THEN BTRIM(payload->>'transient_deferred_count')::int ELSE 0 END
-          ) > 0
-        ORDER BY updated_at DESC
-        LIMIT 1
-      );`;
+      (SELECT cache_kind, payload FROM trends_cache WHERE country = 'GL' AND expires_at > NOW() AND cache_kind = ${manifestKindSql}
+        AND COALESCE(payload->>'target_utc_date', '') = ${todayUtcIso}
+        AND LOWER(BTRIM(COALESCE(payload->>'trigger_source', ''))) = 'overnight'
+        AND COALESCE(payload->>'scope_key', '') = ${scopeKey}
+        AND (CASE WHEN BTRIM(COALESCE(payload->>'transient_deferred_count', '')) ~ '^[0-9]{1,9}$' THEN BTRIM(COALESCE(payload->>'transient_deferred_count', ''))::int ELSE 0 END) > 0
+        ORDER BY updated_at DESC LIMIT 1);`;
     let [hasTransientDeferral, resumeCount] = [false, 0];
     for (const row of Array.isArray(rows) ? rows : []) {
       const p = parseJsonObject(row?.payload, { fallback: null });
       if (!p) continue;
-      if (row.cache_kind === 'daily_pulse_manifest') {
-        const pDate = String(p.target_utc_date || '').trim();
-        if (pDate !== todayUtcIso) continue;
-        if (String(p.trigger_source || '').trim().toLowerCase() !== 'overnight') continue;
-        if (String(p.scope_key || '').trim() !== scopeKey) continue;
-        if (Number(p.transient_deferred_count) > 0) hasTransientDeferral = true;
-      } else if (row.cache_kind === 'daily_pulse_resume_count') {
+      if (row.cache_kind === manifestKind) {
+        if (String(p.target_utc_date || '').trim() === todayUtcIso && String(p.trigger_source || '').trim().toLowerCase() === 'overnight'
+          && String(p.scope_key || '').trim() === scopeKey && Number(p.transient_deferred_count) > 0) hasTransientDeferral = true;
+      } else if (row.cache_kind === resumeKind) {
         const byScope = (p.resume_count_by_scope && typeof p.resume_count_by_scope === 'object') ? p.resume_count_by_scope : {};
-        const rawCnt = Object.prototype.hasOwnProperty.call(byScope, scopeKey)
-          ? byScope[scopeKey]
+        const rawCnt = Object.prototype.hasOwnProperty.call(byScope, scopeKey) ? byScope[scopeKey]
           : (Object.keys(byScope).length === 0 && (!p.scope_key || p.scope_key === scopeKey) ? p.resume_count : 0);
-        resumeCount = Math.max(resumeCount, Math.max(0, Math.trunc(Number(rawCnt) || 0)));
+        resumeCount = Math.max(resumeCount, toInt0(rawCnt));
       }
     }
     return hasTransientDeferral ? (resumeCount >= 2 ? 5 : 10) : null;
@@ -86,23 +123,18 @@ async function resolveOvernightPhase1BDeferredShardCap(sql, {
   }
 }
 
-/**
- * Stage 0: Intelligent Dynamic Fleet Dispatcher (20-Runner Matrix)
- */
-export async function runKeywordFleetDispatch({ sql, env = process.env }) {
-  const rawTargetKeyword = String(env.TARGET_KEYWORD || '').trim();
-  const rawFolderId = String(env.FOLDER_ID || '').trim();
-  const parsedWid = parseOptionalWorkspaceId(env.WORKSPACE_ID);
+/** Stage 0: Intelligent Dynamic Fleet Dispatcher (20-Runner Matrix) */
+export async function runKeywordFleetDispatch({ sql, env = process.env, sleepImpl = defaultSleep, nowFn = Date.now }) {
+  const [rawTargetKeyword, rawFolderId, parsedWid] = [String(env.TARGET_KEYWORD || '').trim(), String(env.FOLDER_ID || '').trim(), parseOptionalWorkspaceId(env.WORKSPACE_ID)];
   const batchCheck = validateIntakeBatchId(env.INTAKE_BATCH_ID || '', parsedWid);
   if (!batchCheck.ok) throw new RangeError(batchCheck.message);
   const intakeBatchId = batchCheck.batchId;
   const workspaceId = parsedWid ?? batchCheck.batchWorkspaceId;
-  const stepSummaryPath = env.GITHUB_STEP_SUMMARY || null;
-  const githubOutputPath = env.GITHUB_OUTPUT || null;
-
+  const [stepSummaryPath, githubOutputPath] = [env.GITHUB_STEP_SUMMARY || null, env.GITHUB_OUTPUT || null];
   console.log('=== KEYWORD INTELLIGENCE & VELOCITY FLEET DISPATCHER (20-RUNNER) ===');
-
-  const wsSettings = workspaceId !== null ? await getWorkspaceSettings(sql, workspaceId) : null;
+  const [wsSettings, sysSettings] = await Promise.all([workspaceId !== null ? getWorkspaceSettings(sql, workspaceId) : Promise.resolve(null), getSystemSettings(sql)]);
+  const enforceDailyFreshnessCap = resolveEffectiveDailyFreshnessCap(sysSettings, { env });
+  const runStartedAt = toIsoOrNull(env?.RUN_STARTED_AT) || null;
   const envHarvest = env.ENABLE_SERP_HARVEST?.trim();
   const enableSerpHarvest = (envHarvest !== undefined && envHarvest !== '') ? (envHarvest === 'true' || envHarvest === '1') : true;
   const forceRefresh = parseBoolFlag(env.FORCE_REFRESH, false) || parseBoolFlag(env.FORCE_DEEP_REFRESH, false);
@@ -116,7 +148,6 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
   }
   const globalFallbackSerpPins = clampSerpTopN(wsSettings?.default_serp_top_n, 25);
   const maxSerpPins = explicitEnvSerpPins ?? globalFallbackSerpPins;
-
   const envCatalogInspect = env.MAX_CATALOG_INSPECT?.trim();
   let maxCatalogInspect = 0;
   if (envCatalogInspect !== undefined && envCatalogInspect !== '') {
@@ -124,75 +155,48 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
     if (!Number.isFinite(parsedInspect) || parsedInspect < 0) throw new RangeError(`Invalid MAX_CATALOG_INSPECT "${envCatalogInspect}": must be a non-negative integer.`);
     maxCatalogInspect = Math.floor(parsedInspect);
   }
+  const [isSweepAll, commaKeywords, ciRedact] = [!intakeBatchId && isWildcardTarget(rawTargetKeyword), splitCsv(rawTargetKeyword, { lower: true }), isCiRedactionEnabled(env)];
+  const targetInputLog = intakeBatchId ? `<INTAKE_BATCH:${intakeBatchId}>` : (isSweepAll ? (rawTargetKeyword || '<EMPTY: ALL ACTIVE KEYWORDS>') : (ciRedact ? `[redacted: ${commaKeywords.length} keyword(s)]` : rawTargetKeyword));
+  console.log(`[Config] Target="${targetInputLog}" Folder="${rawFolderId || '<NONE>'}" WS="${workspaceId ?? 'all'}" Batch="${intakeBatchId || '<NONE>'}" FreshnessCap=${enforceDailyFreshnessCap}`);
+  console.log(`[Config] SERP=${explicitEnvSerpPins !== null ? `${explicitEnvSerpPins} pins` : `DB (default ${globalFallbackSerpPins})`} (${enableSerpHarvest ? 'ENABLED' : 'AUDIT ONLY'}) | Inspect=${maxCatalogInspect === 0 ? 'ALL' : maxCatalogInspect}`);
 
-  const isSweepAll = !intakeBatchId && isWildcardTarget(rawTargetKeyword);
-  const commaKeywords = splitCsv(rawTargetKeyword, { lower: true });
-  const ciRedact = isCiRedactionEnabled(env);
-  const targetInputLog = intakeBatchId
-    ? `<INTAKE_BATCH:${intakeBatchId}>`
-    : (isSweepAll ? (rawTargetKeyword || '<EMPTY: ALL ACTIVE KEYWORDS>') : (ciRedact ? `[redacted: ${commaKeywords.length} keyword(s)]` : rawTargetKeyword));
-
-  console.log(`[Config] Target Input:       "${targetInputLog}"`);
-  console.log(`[Config] Folder ID:          "${rawFolderId || '<NONE>'}"`);
-  console.log(`[Config] Workspace Scope:    "${workspaceId ?? 'all'}"`);
-  console.log(`[Config] Intake Batch ID:    "${intakeBatchId || '<NONE>'}"`);
-  console.log(`[Config] SERP Harvest Quota: ${explicitEnvSerpPins !== null ? `${explicitEnvSerpPins} pins (explicit override)` : `Per-Keyword DB target (workspace default: ${globalFallbackSerpPins} pins)`} (${enableSerpHarvest ? 'ENABLED' : 'DISABLED: AUDIT ONLY'})`);
-  console.log(`[Config] Catalog Inspect:    ${maxCatalogInspect === 0 ? 'UNLIMITED / ALL PINS' : `${maxCatalogInspect} pins`}`);
-
-  const todayUtcIso = new Date().toISOString().slice(0, 10);
-  const triggerSource = String(env.TRIGGER_SOURCE || '').trim().toLowerCase();
+  const [todayUtcIso, triggerSource] = [new Date().toISOString().slice(0, 10), String(env.TRIGGER_SOURCE || '').trim().toLowerCase()];
   if (triggerSource === 'overnight') {
-    await syncStage0OvernightHeartbeatOrCap(sql, {
-      stage: 'daily_pulse', workflowFile: 'keyword-intelligence-velocity.yml',
-      triggerSource, workspaceScope: workspaceId ?? 'all', githubRunId: env.GITHUB_RUN_ID || null, baseMaxShards: 20
-    });
+    await syncStage0OvernightHeartbeatOrCap(sql, { stage: 'daily_pulse', workflowFile: 'keyword-intelligence-velocity.yml', triggerSource, workspaceScope: workspaceId ?? 'all', githubRunId: env.GITHUB_RUN_ID || null, baseMaxShards: 20 });
   }
   const applyOvernightBudgetCap = async (baseBudget) => {
     if (triggerSource === 'overnight') {
       if (enableSerpHarvest) return baseBudget;
-      const passCap = await resolveOvernightPhase1BDeferredShardCap(sql, {
-        todayUtcIso, workspaceId, folderId: parseOptionalWorkspaceId(rawFolderId),
-        targetKeyword: isSweepAll ? '' : commaKeywords.join(','), intakeBatchId
-      });
+      const passCap = await resolveOvernightPhase1BDeferredShardCap(sql, { todayUtcIso, workspaceId, folderId: parseOptionalWorkspaceId(rawFolderId), targetKeyword: isSweepAll ? '' : commaKeywords.join(','), intakeBatchId });
       return passCap !== null && baseBudget.maxShards > passCap ? { ...baseBudget, maxShards: passCap } : baseBudget;
     }
-    const sync = await syncStage0OvernightHeartbeatOrCap(sql, {
-      stage: 'daily_pulse', workflowFile: 'keyword-intelligence-velocity.yml',
-      triggerSource, workspaceScope: workspaceId ?? 'all', githubRunId: env.GITHUB_RUN_ID || null, baseMaxShards: baseBudget.maxShards
-    });
+    const sync = await syncStage0OvernightHeartbeatOrCap(sql, { stage: 'daily_pulse', workflowFile: 'keyword-intelligence-velocity.yml', triggerSource, workspaceScope: workspaceId ?? 'all', githubRunId: env.GITHUB_RUN_ID || null, baseMaxShards: baseBudget.maxShards });
     return sync.capped ? { ...baseBudget, maxShards: sync.maxShards } : baseBudget;
   };
-  const explicitExpOff = ['false', '0'].includes(String(env.RUN_KEYWORD_EXPANSION || '').trim().toLowerCase());
-  const runExpansionEnabled = (Boolean(intakeBatchId) || (!isSweepAll && commaKeywords.length > 0)) && !explicitExpOff;
+  let authCooldownWait = { waited: false, waitedMs: 0, ticks: 0, reason: 'skipped' };
+  const waitForAuthCookies = async (serpKeywordIds) => {
+    authCooldownWait = await waitForCoolingAuthCookies(sql, { workspaceId, serpKeywordIds, triggerSource, githubRunId: env.GITHUB_RUN_ID || null, sleepImpl, nowFn });
+    return authCooldownWait;
+  };
+  const runExpansionEnabled = (Boolean(intakeBatchId) || (!isSweepAll && commaKeywords.length > 0)) && !['false', '0'].includes(String(env.RUN_KEYWORD_EXPANSION || '').trim().toLowerCase());
   const emitEmptyOutputs = (outMode) => emitFleetShardPlanOutputs({
     mode: outMode, matrixTasks: [], githubOutputPath,
     extraOutputs: { phase1a_task_count: '0', phase1a_matrix_tasks: '[]', phase1b_task_count: '0', manifest_key: '' }
   });
-
   const sharedCtx = {
     todayUtcIso, rawFolderId, workspaceId, env, envHarvest, enableSerpHarvest, forceRefresh, globalFallbackSerpPins,
-    intakeBatchId, runExpansionEnabled, commaKeywords, maxSerpPins, explicitEnvSerpPins,
-    envCatalogInspect, maxCatalogInspect, isSweepAll, ciRedact, stepSummaryPath, emitEmptyOutputs,
+    enforceDailyFreshnessCap, runStartedAt, waitForAuthCookies, intakeBatchId, runExpansionEnabled, commaKeywords, maxSerpPins,
+    explicitEnvSerpPins, envCatalogInspect, maxCatalogInspect, isSweepAll, ciRedact, stepSummaryPath, emitEmptyOutputs,
     ensureKeywordRow, fetchIntakeBatchKeywordsForDispatch, buildBoundedShardedTasks, applyOvernightBudgetCap
   };
 
-  let mode = 'keyword_sweep';
-  let phase1aMatrixTasks = [];
-  let matrixTasks = [];
-  let laneBudget = null;
-  let manifestPayload = null;
-  let summaryDetails = {};
-  let expansionSummary = null;
-
+  let mode = 'keyword_sweep', phase1aMatrixTasks = [], matrixTasks = [], laneBudget = null, manifestPayload = null, summaryDetails = {}, expansionSummary = null;
   if (rawFolderId) {
     const out = await dispatchFolderPinPartitionMode(sql, sharedCtx);
     if (out.earlyResult) return out.earlyResult;
     ({ mode, phase1aMatrixTasks, matrixTasks, laneBudget, manifestPayload, summaryDetails, expansionSummary } = out);
   } else if (isSweepAll || Boolean(intakeBatchId) || commaKeywords.length > 1) {
-    let serpTargetRows = [];
-    let velocityTargetRows = [];
-    let expansionTargetRows = [];
-    let expansionCountry = 'US';
+    let serpTargetRows = [], velocityTargetRows = [], expansionTargetRows = [], expansionCountry = 'US';
     if (intakeBatchId) {
       const batchRes = await fetchIntakeBatchKeywordsForDispatch(sql, { workspaceId, intakeBatchId, folderId: null, globalFallbackSerpPins });
       ({ serpTargetRows, velocityTargetRows } = batchRes);
@@ -200,10 +204,7 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
         const eligible = batchRes.batchRows.filter((r) => !r.expansionBlockedByFolder);
         const expCfg = resolveStage0ExpansionConfig(env, eligible, workspaceId, intakeBatchId);
         const targetExpRows = Array.isArray(expCfg.eligibleRows) ? expCfg.eligibleRows : eligible;
-        if (expCfg.shouldRun && targetExpRows.length > 0) {
-          expansionTargetRows = targetExpRows;
-          expansionCountry = expCfg.country;
-        }
+        if (expCfg.shouldRun && targetExpRows.length > 0) { expansionTargetRows = targetExpRows; expansionCountry = expCfg.country; }
       }
     } else if (commaKeywords.length > 1) {
       const expansionTargets = [];
@@ -220,10 +221,7 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
       if (runExpansionEnabled && workspaceId !== null && expansionTargets.length > 0) {
         const expCfg = resolveStage0ExpansionConfig(env, expansionTargets, workspaceId);
         const targetExpRows = Array.isArray(expCfg.eligibleRows) ? expCfg.eligibleRows : expansionTargets;
-        if (expCfg.shouldRun && targetExpRows.length > 0) {
-          expansionTargetRows = targetExpRows;
-          expansionCountry = expCfg.country;
-        }
+        if (expCfg.shouldRun && targetExpRows.length > 0) { expansionTargetRows = targetExpRows; expansionCountry = expCfg.country; }
       }
     } else {
       [serpTargetRows, velocityTargetRows] = await Promise.all([
@@ -231,97 +229,43 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
         fetchActiveVelocityKeywords(sql, { workspaceId })
       ]);
     }
-
     const hasExpansionTargets = expansionTargetRows.length > 0;
     if (hasExpansionTargets) expansionSummary = { enabled: true, deferred_to_stage1: true, target_count: expansionTargetRows.length, country: expansionCountry };
     if (!enableSerpHarvest) serpTargetRows = [];
-
-    const shouldCountVelocityDue = isSweepAll || velocityTargetRows.length > 0;
-    const existingDuePinsToday = shouldCountVelocityDue
-      ? await countDueVelocityPins(sql, {
-          todayUtcIso, workspaceId, folderId: null,
-          targetKeyword: isSweepAll ? '' : commaKeywords.join(','), intakeBatchId,
-          velocityKeywordIds: velocityTargetRows.map((r) => r.id), forceRefresh
-        })
+    const existingDuePinsToday = (isSweepAll || velocityTargetRows.length > 0)
+      ? await countDueVelocityPins(sql, { todayUtcIso, workspaceId, folderId: null, targetKeyword: isSweepAll ? '' : commaKeywords.join(','), intakeBatchId, velocityKeywordIds: velocityTargetRows.map((r) => r.id), forceRefresh, enforceDailyFreshnessCap, runStartedAt })
       : 0;
-
     if (serpTargetRows.length > 0 || velocityTargetRows.length > 0 || existingDuePinsToday > 0 || hasExpansionTargets) {
+      if (enableSerpHarvest && serpTargetRows.length > 0) await waitForAuthCookies(serpTargetRows.map((r) => r.id));
       const sweepItemCount = Math.max(serpTargetRows.length, velocityTargetRows.length, expansionTargetRows.length);
-      laneBudget = await applyOvernightBudgetCap(resolveFleetLaneBudget({
-        workflow: 'daily_pulse', triggerSource: env.TRIGGER_SOURCE || '',
-        phase1bOnly: !enableSerpHarvest && !hasExpansionTargets, keywordCount: sweepItemCount, env
-      }));
+      laneBudget = await applyOvernightBudgetCap(resolveFleetLaneBudget({ workflow: 'daily_pulse', triggerSource: env.TRIGGER_SOURCE || '', phase1bOnly: !enableSerpHarvest && !hasExpansionTargets, keywordCount: sweepItemCount, env }));
       const phase1aItems = Math.max(serpTargetRows.length, expansionTargetRows.length);
-      const rawPhase1aWorkerCount = phase1aItems > 0
-        ? Math.min(phase1aItems, resolveOptionAShardCount({ workload: phase1aItems, itemsPerShard: 25, minShards: 1, maxShards: laneBudget.maxShards }))
-        : 0;
-      const phase1aWorkerCount = rawPhase1aWorkerCount > 0
-        ? Math.min(phase1aItems, await resolvePhase1ACookieAwareCap(sql, { plannedShards: rawPhase1aWorkerCount, workspaceId, serpKeywordIds: serpTargetRows.map((r) => r.id) }))
-        : 0;
-      const phase1bPlan = computePhase1BWorkloadPlan({
-        existingDuePinsToday, enableSerpHarvest, serpTargetRows, velocityTargetRows,
-        explicitEnvSerpPins, fallbackTopN: globalFallbackSerpPins,
-        maxShards: Math.min(laneBudget.maxShards, PHASE1B_ENVOY_MAX_SHARDS)
-      });
+      const rawPhase1aWorkerCount = phase1aItems > 0 ? Math.min(phase1aItems, resolveOptionAShardCount({ workload: phase1aItems, itemsPerShard: 25, minShards: 1, maxShards: laneBudget.maxShards })) : 0;
+      const phase1aWorkerCount = rawPhase1aWorkerCount > 0 ? Math.min(phase1aItems, await resolvePhase1ACookieAwareCap(sql, { plannedShards: rawPhase1aWorkerCount, workspaceId, serpKeywordIds: serpTargetRows.map((r) => r.id) })) : 0;
+      const phase1bPlan = computePhase1BWorkloadPlan({ existingDuePinsToday, enableSerpHarvest, serpTargetRows, velocityTargetRows, explicitEnvSerpPins, fallbackTopN: globalFallbackSerpPins, maxShards: Math.min(laneBudget.maxShards, PHASE1B_ENVOY_MAX_SHARDS) });
       const phase1bWorkerCount = phase1bPlan.shardCount;
-      const topNExtra = `Top ${explicitEnvSerpPins ?? globalFallbackSerpPins}`;
-      const idleLabel = velocityTargetRows.length > 0 ? 'Velocity' : 'Standalone Velocity';
+      const [topNExtra, idleLabel] = [`Top ${explicitEnvSerpPins ?? globalFallbackSerpPins}`, velocityTargetRows.length > 0 ? 'Velocity' : 'Standalone Velocity'];
       const commonSweepArgs = {
-        mode, itemCount: sweepItemCount, hasDurableDbReloadKey: isSweepAll || Boolean(intakeBatchId),
-        intakeBatchId, isSweepAll, ciRedact, commaKeywords,
-        workspaceIdStr: workspaceId !== null ? String(workspaceId) : 'all',
-        expansionCountry,
-        resolvedMaxSerpPins: explicitEnvSerpPins !== null ? String(explicitEnvSerpPins) : '',
-        resolvedMaxCatalogInspect: maxCatalogInspect
+        mode, itemCount: sweepItemCount, hasDurableDbReloadKey: isSweepAll || Boolean(intakeBatchId), intakeBatchId, isSweepAll, ciRedact, commaKeywords,
+        workspaceIdStr: workspaceId !== null ? String(workspaceId) : 'all', expansionCountry,
+        resolvedMaxSerpPins: explicitEnvSerpPins !== null ? String(explicitEnvSerpPins) : '', resolvedMaxCatalogInspect: maxCatalogInspect
       };
       const mkSweepExtra = (total, isWorkStealing = false) => ({ w, serpChunk, expChunk }) => {
         const displayLabel = serpChunk.length > 0
           ? formatOpaqueShardLabel({ slot: w + 1, total, count: serpChunk.length, unit: 'kw', extra: topNExtra })
-          : (expChunk.length > 0
-            ? formatOpaqueShardLabel({ slot: w + 1, total, count: expChunk.length, unit: 'kw', extra: 'Expand' })
-            : formatOpaqueShardLabel({ slot: w + 1, total, extra: idleLabel }));
+          : (expChunk.length > 0 ? formatOpaqueShardLabel({ slot: w + 1, total, count: expChunk.length, unit: 'kw', extra: 'Expand' }) : formatOpaqueShardLabel({ slot: w + 1, total, extra: idleLabel }));
         return {
-          display_label: displayLabel,
-          keyword: displayLabel,
-          keyword_id: (isSweepAll && (total > 1 || isWorkStealing))
-            ? null
-            : (serpChunk[0]?.id || expChunk[0]?.id || serpTargetRows[0]?.id || velocityTargetRows[0]?.id || expansionTargetRows[0]?.id || null),
-          velocity_keywords_count: velocityTargetRows.length,
-          due_velocity_pins_count: existingDuePinsToday,
-          category: 'Global Pin Swarm'
+          display_label: displayLabel, keyword: displayLabel,
+          keyword_id: (isSweepAll && (total > 1 || isWorkStealing)) ? null : (serpChunk[0]?.id || expChunk[0]?.id || serpTargetRows[0]?.id || velocityTargetRows[0]?.id || expansionTargetRows[0]?.id || null),
+          velocity_keywords_count: velocityTargetRows.length, due_velocity_pins_count: existingDuePinsToday, category: 'Global Pin Swarm'
         };
       };
-
       const usePhase1AWorkStealing = Boolean(isSweepAll && phase1aWorkerCount >= 1 && enableSerpHarvest && serpTargetRows.length > 0);
-      if (phase1aWorkerCount > 0) {
-        phase1aMatrixTasks = buildBoundedShardedTasks({
-          ...commonSweepArgs, workerCount: phase1aWorkerCount, serpRows: serpTargetRows, velocityRows: [],
-          expansionRows: expansionTargetRows, hasExpansionTargets, enableSerpHarvest,
-          workStealingSerp: usePhase1AWorkStealing, buildExtraFields: mkSweepExtra(phase1aWorkerCount, usePhase1AWorkStealing)
-        });
-      }
-      if (phase1bWorkerCount > 0) {
-        matrixTasks = buildBoundedShardedTasks({
-          ...commonSweepArgs, workerCount: phase1bWorkerCount, serpRows: [], velocityRows: velocityTargetRows,
-          expansionRows: [], hasExpansionTargets: false, enableSerpHarvest: false, buildExtraFields: mkSweepExtra(phase1bWorkerCount)
-        });
-      }
+      if (phase1aWorkerCount > 0) phase1aMatrixTasks = buildBoundedShardedTasks({ ...commonSweepArgs, workerCount: phase1aWorkerCount, serpRows: serpTargetRows, velocityRows: [], expansionRows: expansionTargetRows, hasExpansionTargets, enableSerpHarvest, workStealingSerp: usePhase1AWorkStealing, buildExtraFields: mkSweepExtra(phase1aWorkerCount, usePhase1AWorkStealing) });
+      if (phase1bWorkerCount > 0) matrixTasks = buildBoundedShardedTasks({ ...commonSweepArgs, workerCount: phase1bWorkerCount, serpRows: [], velocityRows: velocityTargetRows, expansionRows: [], hasExpansionTargets: false, enableSerpHarvest: false, buildExtraFields: mkSweepExtra(phase1bWorkerCount) });
     }
-
-    manifestPayload = {
-      workspaceId, folderId: null, intakeBatchId,
-      serpKeywordIds: serpTargetRows.map((r) => r.id),
-      velocityKeywordIds: velocityTargetRows.map((r) => r.id),
-      expansionKeywordIds: expansionTargetRows.map((r) => r.id)
-    };
-    summaryDetails = {
-      mode: `Global Two-Job Distributed Pin Swarm (1A:${phase1aMatrixTasks.length} / 1B:${matrixTasks.length})`,
-      keywordsCount: serpTargetRows.length,
-      keywordIds: serpTargetRows.map((r) => r.id),
-      velocityKeywordsCount: velocityTargetRows.length,
-      dueVelocityPinsCount: existingDuePinsToday,
-      runnersAssigned: Math.max(phase1aMatrixTasks.length, matrixTasks.length)
-    };
+    manifestPayload = { workspaceId, folderId: null, intakeBatchId, serpKeywordIds: serpTargetRows.map((r) => r.id), velocityKeywordIds: velocityTargetRows.map((r) => r.id), expansionKeywordIds: expansionTargetRows.map((r) => r.id) };
+    summaryDetails = { mode: `Global Two-Job Distributed Pin Swarm (1A:${phase1aMatrixTasks.length} / 1B:${matrixTasks.length})`, keywordsCount: serpTargetRows.length, keywordIds: serpTargetRows.map((r) => r.id), velocityKeywordsCount: velocityTargetRows.length, dueVelocityPinsCount: existingDuePinsToday, runnersAssigned: Math.max(phase1aMatrixTasks.length, matrixTasks.length) };
   } else {
     const out = await dispatchSinglePinPartitionMode(sql, sharedCtx);
     if (out.earlyResult) return out.earlyResult;
@@ -329,53 +273,37 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
   }
 
   let manifestKey = '';
-  const hasSnapshotIds = Boolean(manifestPayload && (
-    manifestPayload.serpKeywordIds.length > 0 || manifestPayload.velocityKeywordIds.length > 0 || manifestPayload.expansionKeywordIds.length > 0
-  ));
+  const hasSnapshotIds = Boolean(manifestPayload && (manifestPayload.serpKeywordIds.length > 0 || manifestPayload.velocityKeywordIds.length > 0 || manifestPayload.expansionKeywordIds.length > 0));
   const hasDispatchedTasks = phase1aMatrixTasks.length > 0 || matrixTasks.length > 0;
   const isOvernightZeroTaskResume = triggerSource === 'overnight' && !hasDispatchedTasks && !enableSerpHarvest;
   if (manifestPayload && (hasSnapshotIds || hasDispatchedTasks || isOvernightZeroTaskResume) && typeof sql === 'function') {
-    const isFreshOperatorManualRun = hasDispatchedTasks && (
-      triggerSource === '' || triggerSource === 'manual' || triggerSource === 'interactive' || triggerSource === 'ui' || triggerSource === 'api'
-    );
-    if (isFreshOperatorManualRun) {
-      await resetDailyPulseScopeResumeBudget(sql, {
-        todayUtcIso, workspaceId: manifestPayload.workspaceId, folderId: manifestPayload.folderId,
-        targetKeyword: isSweepAll ? '' : commaKeywords.join(','), intakeBatchId: manifestPayload.intakeBatchId
-      }).catch((err) => {
+    if (hasDispatchedTasks && ['', 'manual', 'interactive', 'ui', 'api'].includes(triggerSource)) {
+      await resetDailyPulseScopeResumeBudget(sql, { todayUtcIso, workspaceId: manifestPayload.workspaceId, folderId: manifestPayload.folderId, targetKeyword: isSweepAll ? '' : commaKeywords.join(','), intakeBatchId: manifestPayload.intakeBatchId }).catch((err) => {
         if (isFatalPgSqlError(err)) throw err;
         console.warn('[Stage 0] Resume counter reset warning:', redactSecrets(err?.message || String(err)));
       });
     }
     const manifestTriggerSource = triggerSource || 'manual';
-    const manifestScopeKey = buildDailyPulseResumeScopeKey({
-      workspaceId: manifestPayload.workspaceId, folderId: manifestPayload.folderId,
-      targetKeyword: isSweepAll ? '' : commaKeywords.join(','), intakeBatchId: manifestPayload.intakeBatchId
-    });
+    const manifestScopeKey = buildDailyPulseResumeScopeKey({ workspaceId: manifestPayload.workspaceId, folderId: manifestPayload.folderId, targetKeyword: isSweepAll ? '' : commaKeywords.join(','), intakeBatchId: manifestPayload.intakeBatchId });
     const rawGithubRunId = env.GITHUB_RUN_ID ?? null;
-    const cleanGithubRunId = (rawGithubRunId !== null && rawGithubRunId !== undefined && typeof rawGithubRunId !== 'boolean' && String(rawGithubRunId).trim())
-      ? String(rawGithubRunId).trim().slice(0, 64) : null;
-    manifestKey = buildDailyPulseManifestKey({
-      mode, workspaceId: manifestPayload.workspaceId, folderId: manifestPayload.folderId, intakeBatchId: manifestPayload.intakeBatchId
-    });
+    const cleanGithubRunId = (rawGithubRunId !== null && rawGithubRunId !== undefined && typeof rawGithubRunId !== 'boolean' && String(rawGithubRunId).trim()) ? String(rawGithubRunId).trim().slice(0, 64) : null;
+    manifestKey = buildDailyPulseManifestKey({ mode, workspaceId: manifestPayload.workspaceId, folderId: manifestPayload.folderId, intakeBatchId: manifestPayload.intakeBatchId });
     if (isOvernightZeroTaskResume) {
+      const createdAt = new Date().toISOString();
       const zeroPayload = {
         version: 1, mode, workspace_id: manifestPayload.workspaceId ?? null, folder_id: manifestPayload.folderId ?? null,
         intake_batch_id: String(manifestPayload.intakeBatchId || '').trim(),
         serp_keyword_ids: [], velocity_keyword_ids: manifestPayload.velocityKeywordIds || [], expansion_keyword_ids: [],
         target_utc_date: todayUtcIso, trigger_source: manifestTriggerSource, scope_key: manifestScopeKey,
         ...(cleanGithubRunId ? { github_run_id: cleanGithubRunId } : {}),
-        transient_deferred_count: 0, zero_tasks: true, created_at: new Date().toISOString()
+        transient_deferred_count: 0, zero_tasks: true, run_started_at: runStartedAt || createdAt, created_at: createdAt
       };
       await sql`
         INSERT INTO trends_cache (cache_kind, country, filter_key, payload, expires_at, updated_at)
-        VALUES (${'daily_pulse_manifest'}, 'GL', ${manifestKey}, ${jsonbParam(sql, zeroPayload)}, NOW() + INTERVAL '24 hours', NOW())
+        VALUES (${TRENDS_CACHE_KINDS.DAILY_PULSE_MANIFEST}, 'GL', ${manifestKey}, ${jsonbParam(sql, zeroPayload)}, NOW() + INTERVAL '24 hours', NOW())
         ON CONFLICT (cache_kind, country, filter_key) DO UPDATE SET payload = EXCLUDED.payload, expires_at = EXCLUDED.expires_at, updated_at = NOW();`;
     } else {
-      await saveDailyPulseManifestSnapshot(sql, {
-        key: manifestKey, mode, ...manifestPayload, targetUtcDate: todayUtcIso,
-        triggerSource: manifestTriggerSource, scopeKey: manifestScopeKey, githubRunId: env.GITHUB_RUN_ID || null
-      });
+      await saveDailyPulseManifestSnapshot(sql, { key: manifestKey, mode, ...manifestPayload, targetUtcDate: todayUtcIso, triggerSource: manifestTriggerSource, scopeKey: manifestScopeKey, githubRunId: env.GITHUB_RUN_ID || null, runStartedAt, env });
     }
   }
 
@@ -383,18 +311,9 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
   const totalTaskCount = Math.max(phase1aMatrixTasks.length, matrixTasks.length);
   const planOut = await emitFleetShardPlanOutputs({
     mode, matrixTasks, githubOutputPath, stepSummaryPath,
-    stepSummaryMarkdown: stepSummaryPath
-      ? buildDispatchStepSummary({ mode, matrixTasks, phase1aMatrixTasks, summaryDetails, globalFallbackSerpPins, laneBudget })
-      : '',
-    extraOutputs: {
-      phase1a_task_count: String(phase1aMatrixTasks.length), phase1a_matrix_tasks: phase1aMatrixJson,
-      phase1b_task_count: String(matrixTasks.length), manifest_key: manifestKey
-    }
+    stepSummaryMarkdown: stepSummaryPath ? buildDispatchStepSummary({ mode, matrixTasks, phase1aMatrixTasks, summaryDetails, globalFallbackSerpPins, laneBudget }) : '',
+    extraOutputs: { phase1a_task_count: String(phase1aMatrixTasks.length), phase1a_matrix_tasks: phase1aMatrixJson, phase1b_task_count: String(matrixTasks.length), manifest_key: manifestKey }
   });
   if (totalTaskCount !== matrixTasks.length) await writeGitHubOutput('task_count', String(totalTaskCount), githubOutputPath);
-  return {
-    mode: planOut.mode, taskCount: totalTaskCount, matrixTasks: planOut.matrixTasks,
-    phase1aTaskCount: phase1aMatrixTasks.length, phase1aMatrixTasks,
-    phase1bTaskCount: matrixTasks.length, manifestKey, laneBudget, expansionSummary
-  };
+  return { mode: planOut.mode, taskCount: totalTaskCount, matrixTasks: planOut.matrixTasks, phase1aTaskCount: phase1aMatrixTasks.length, phase1aMatrixTasks, phase1bTaskCount: matrixTasks.length, manifestKey, laneBudget, expansionSummary, authCooldownWait };
 }

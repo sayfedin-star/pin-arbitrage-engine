@@ -6,6 +6,7 @@
  * `creator-profile-metrics` (`<= 80 NL`, 0 SCCs).
  */
 
+import { TRENDS_CACHE_KINDS } from '../../src/lib/trends-cache-kinds.mjs';
 import { isValidCreatorHandle, normalizePinterestUsername } from '../../src/domain/normalizers.mjs';
 import { toPositiveIntOrNull } from './fleet-matrix.mjs';
 import {
@@ -15,7 +16,7 @@ import {
   loadTrendsCacheManifestSnapshot
 } from './trends-cache-manifest-ssot.mjs';
 
-export const CREATOR_METRICS_MANIFEST_CACHE_KIND = 'creator_metrics_manifest';
+export const CREATOR_METRICS_MANIFEST_CACHE_KIND = TRENDS_CACHE_KINDS.CREATOR_METRICS_MANIFEST;
 const CREATOR_METRICS_MANIFEST_COUNTRY = 'GL';
 export const CREATOR_METRICS_SOFT_WALL_CLOCK_MS = 35 * 60 * 1000;
 

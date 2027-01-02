@@ -18,6 +18,13 @@ export function resolveOpenBreakerRetryAfterSec(breaker) {
   return (Number.isFinite(remMs) && remMs > 0) ? Math.max(1, Math.ceil(remMs / 1000)) : null;
 }
 
+/** Returns true when a breaker is in a non-CLOSED, non-OPEN recovery state requiring a serial probe. */
+export function needsSerialRecoveryProbe(breaker) {
+  if (!breaker || breaker.isOpen?.()) return false;
+  const state = typeof breaker.getState === 'function' ? breaker.getState()?.state : breaker.state;
+  return Boolean(state && state !== 'CLOSED');
+}
+
 /** Creates a composed caller + wall-clock deadline `AbortSignal` with timer/listener cleanup. */
 export function createPidgetsDeadlineSignal(deadlineMs, callerSignal = null, nowFn = Date.now) {
   const numericDeadline = (deadlineMs === null || deadlineMs === undefined || typeof deadlineMs === 'boolean' || deadlineMs === '')

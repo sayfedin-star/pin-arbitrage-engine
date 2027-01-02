@@ -342,7 +342,7 @@ describe('W4.3 Bug #5 Layer 2 — Same-Day Attempt Guard for Non-Transient Unhyd
     await flushToUnifiedPostgres(syncList, { id: 7, workspace_id: 2 }, null, { sql: flushSql, workspaceId: 2 });
     const stampCall = flushSql.calls.find((c) => /UPDATE universal_master_pins ump[\s\S]*hydration_attempted_utc/i.test(c.sql));
     assert.ok(stampCall, 'flushToUnifiedPostgres must atomically stamp hydration_attempted_utc on UMP');
-    assert.deepEqual(unwrapJsonb(stampCall.values[0]), [{ pin_id: '940000000001', attempted_utc: todayUtc }]);
+    assert.deepEqual(unwrapJsonb(stampCall.values[0]), [{ pin_id: '940000000001', attempted_utc: todayUtc, attempted_at: new Date(todayMs).toISOString() }]);
     assert.equal(flushSql.calls.some((c) => /UPDATE keyword_serp_positions/i.test(c.sql)), false, 'Unhydratable attempt must not bump SERP crawled_at');
     assert.equal(flushSql.calls.some((c) => /UPDATE workspace_newborn_pins/i.test(c.sql)), false, 'Unhydratable attempt must not bump newborn last_polled_at');
 
@@ -375,6 +375,7 @@ describe('W4.3 Bug #5 Layer 2 — Same-Day Attempt Guard for Non-Transient Unhyd
     const attemptedPin = mkPin('940000000020', { metadata: { hydration_attempted_utc: todayUtc } });
     const skippedSameDay = await inspectPinsConcurrently([attemptedPin], { id: 7 }, 'SameDaySkip', {
       nowMs: todayMs + 3_600_000,
+      enforceDailyFreshnessCap: true,
       skipJitter: true,
       batchPidgetsFn: async () => new Map(),
       fetchPinHybridFn: async () => { liveCalls += 1; return { ok: true, status: 200, pin: { pin_id: '940000000020', save_count: 55, has_explicit_saves: true } }; }
@@ -383,6 +384,7 @@ describe('W4.3 Bug #5 Layer 2 — Same-Day Attempt Guard for Non-Transient Unhyd
 
     const nextDayOut = await inspectPinsConcurrently([attemptedPin], { id: 7 }, 'NextDayRetry', {
       nowMs: Date.parse('2026-12-22T01:00:00.000Z'),
+      enforceDailyFreshnessCap: true,
       skipJitter: true,
       batchPidgetsFn: async () => new Map(),
       fetchPinHybridFn: async () => { liveCalls += 1; return { ok: true, status: 200, pin: { pin_id: '940000000020', save_count: 55, has_explicit_saves: true } }; }
@@ -393,7 +395,7 @@ describe('W4.3 Bug #5 Layer 2 — Same-Day Attempt Guard for Non-Transient Unhyd
     for (const scope of [{ folderId: 9 }, { targetKeyword: 'boho lamp', velocityKeywordIds: [7, 8] }, { velocityKeywordIds: [7, 8] }]) {
       const remSql = createMockSql((q) => (/AS remaining/i.test(q) ? [{ remaining: 0 }] : []));
       const res = await evaluateAndDispatchDailyPulseResume(remSql, {
-        env: { STAGE1B_RESULT: 'success' }, workspaceId: 2, ...scope, nowMs: todayMs
+        env: { STAGE1B_RESULT: 'success' }, workspaceId: 2, enforceDailyFreshnessCap: true, ...scope, nowMs: todayMs
       });
       assert.equal(res.reason, 'complete');
       const remCall = remSql.calls.find((c) => /AS remaining/i.test(c.sql));

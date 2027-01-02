@@ -241,11 +241,11 @@ async function proveV05ToV08P29HydrationUpsertAndC8Stamping(sql) {
     assert.deepEqual([stRow.save_count, stRow.is_hydrated, stRow.att], [null, false, targetUtcDate], 'V-08: unhydrated stub must be stamped with targetUtcDate');
     assert.deepEqual([Number(hyRow.save_count), hyRow.is_hydrated, hyRow.att], [120, true, null], 'P2 #9: stampHydrationAttemptedUtcTx must never stamp already-hydrated rows');
 
-    const dueSameDay = await countDueVelocityPins(tx, { workspaceId: ws, folderId: folder.id, todayUtcIso: targetUtcDate });
-    const dueNextDay = await countDueVelocityPins(tx, { workspaceId: ws, folderId: folder.id, todayUtcIso: nextUtcDate });
+    const dueSameDay = await countDueVelocityPins(tx, { workspaceId: ws, folderId: folder.id, todayUtcIso: targetUtcDate, enforceDailyFreshnessCap: true });
+    const dueNextDay = await countDueVelocityPins(tx, { workspaceId: ws, folderId: folder.id, todayUtcIso: nextUtcDate, enforceDailyFreshnessCap: true });
     assert.deepEqual([dueSameDay, dueNextDay], [0, 1], 'V-08: countDueVelocityPins must skip stamped stub on >= targetUtcDate and re-admit next day');
 
-    const predSameDay = buildPhase1BDuePinPredicateSql(tx, { alias: 'ump', targetUtcDate });
+    const predSameDay = buildPhase1BDuePinPredicateSql(tx, { alias: 'ump', targetUtcDate, enforceDailyFreshnessCap: true });
     const workerMatchSame = await tx`SELECT ump.pin_id FROM public.universal_master_pins ump WHERE ump.pin_id = ${pStampStub} ${predSameDay};`;
     assert.equal(workerMatchSame.length, 0, 'V-08: buildPhase1BDuePinPredicateSql must skip stamped stub on >= targetUtcDate');
   });

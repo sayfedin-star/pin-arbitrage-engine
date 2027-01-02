@@ -122,34 +122,31 @@ describe('255.1 PR-12 L1: Wire-RTT-Only AIMD, Floor-Latch Fix, >=6h Idle Reset, 
     }
   });
 
-  it('resets >=6h idle strike-free cookies below 2.0 back to 2.0 + aimd_generation+1 in resetIdleAimdCookiePoolTargets and loadWorkspaceCookiePool', async () => {
+  it('resets >=6h idle strike-free cookies via K-aware SSOT (1.15 for K<=1, 2.0 for K>=2, 1.5 clamp for K<=1) in resetIdleAimdCookiePoolTargets and loadWorkspaceCookiePool', async () => {
     const env = { COOKIE_ENCRYPTION_KEY: TEST_ENCRYPTION_KEY_HEX };
     const enc = encryptSecret(VALID_COOKIE, { aad: buildWorkspaceCookieAad(9), env });
     const oldTs = new Date(Date.now() - (8 * 3_600_000)).toISOString();
     const freshTs = new Date(Date.now() - (1 * 3_600_000)).toISOString();
 
     const directSql = makeRouterSql([
-      { match: /UPDATE\s+workspace_cookie_pool/i, rows: [{ id: 11, aimd_target_rps: 2.0, aimd_generation: 6 }] }
+      { match: /UPDATE\s+workspace_cookie_pool/i, rows: [{ id: 11, aimd_target_rps: 1.15, aimd_generation: 6 }] }
     ]);
     const directRes = await resetIdleAimdCookiePoolTargets(directSql, 9);
-    assert.equal(directRes.ok, true);
-    assert.equal(directRes.resetCount, 1);
-    assert.deepEqual(directRes.resetIds, [11]);
-    assert.match(directSql.calls[0].sql, /aimd_target_rps\s*=\s*2\.0[\s\S]*aimd_generation\s*=\s*aimd_generation\s*\+\s*1[\s\S]*backoff_strike_count\s*=\s*0[\s\S]*INTERVAL\s*'6 hours'/i);
+    assert.deepEqual([directRes.ok, directRes.resetCount, directRes.resetIds], [true, 1, [11]]);
+    assert.match(directSql.calls[0].sql, /WITH\s+ws_counts\s+AS[\s\S]*::real[\s\S]*aimd_generation\s*=\s*p\.aimd_generation\s*\+\s*1[\s\S]*p\.backoff_strike_count\s*=\s*0[\s\S]*INTERVAL\s*'6 hours'/i);
+    assert.deepEqual([1.15, 1.5, 2].every((v) => directSql.calls[0].values.includes(v)), true);
 
-    // Eligible >=6h idle cookie triggers UPDATE and returns 2.0 RPS
+    // Eligible >=6h idle K=1 cookie triggers UPDATE and returns 1.15 RPS
     const idleSql = makeRouterSql([
+      { match: /UPDATE\s+workspace_cookie_pool/i, rows: [{ id: 11, aimd_target_rps: 1.15, aimd_generation: 6 }] },
       { match: /FROM\s+workspace_cookie_pool/i, rows: [{ id: 11, label: 'c1', cookie_enc: enc, is_enabled: true, cookie_health: 'valid', aimd_target_rps: 0.25, aimd_generation: 5, backoff_strike_count: 0, auth_cooldown_until: null, updated_at: oldTs, cookie_checked_at: oldTs, created_at: oldTs }] },
-      { match: /FROM\s+workspace_settings/i, rows: [{ auth_max_concurrent_shards_per_cookie: null }] },
-      { match: /UPDATE\s+workspace_cookie_pool/i, rows: [{ id: 11, aimd_target_rps: 2.0, aimd_generation: 6 }] }
+      { match: /FROM\s+workspace_settings/i, rows: [{ auth_max_concurrent_shards_per_cookie: null }] }
     ]);
     const idlePool = await loadWorkspaceCookiePool(idleSql, 9, { env });
-    assert.equal(idlePool.cookies.length, 1);
-    assert.equal(idlePool.cookies[0].aimdTargetRps, 2.0);
-    assert.equal(idlePool.cookies[0].aimdGeneration, 6);
+    assert.deepEqual([idlePool.cookies.length, idlePool.cookies[0].aimdTargetRps, idlePool.cookies[0].aimdGeneration], [1, 1.15, 6]);
     assert.equal(idleSql.calls.filter((c) => /UPDATE\s+workspace_cookie_pool/i.test(c.sql)).length, 1);
 
-    // Non-idle or struck cookie does NOT trigger UPDATE
+    // Non-idle or struck K=2 cookies do NOT trigger UPDATE
     const struckSql = makeRouterSql([
       { match: /FROM\s+workspace_cookie_pool/i, rows: [
         { id: 12, label: 'struck', cookie_enc: enc, is_enabled: true, cookie_health: 'valid', aimd_target_rps: 0.25, aimd_generation: 5, backoff_strike_count: 1, auth_cooldown_until: null, updated_at: oldTs, cookie_checked_at: oldTs, created_at: oldTs },
@@ -158,8 +155,7 @@ describe('255.1 PR-12 L1: Wire-RTT-Only AIMD, Floor-Latch Fix, >=6h Idle Reset, 
       { match: /FROM\s+workspace_settings/i, rows: [{ auth_max_concurrent_shards_per_cookie: null }] }
     ]);
     const struckPool = await loadWorkspaceCookiePool(struckSql, 9, { env });
-    assert.equal(struckPool.cookies.length, 2);
-    assert.equal(struckSql.calls.filter((c) => /UPDATE\s+workspace_cookie_pool/i.test(c.sql)).length, 0);
+    assert.deepEqual([struckPool.cookies.length, struckSql.calls.filter((c) => /UPDATE\s+workspace_cookie_pool/i.test(c.sql)).length], [2, 0]);
   });
 
   it('applies Phase-1A stagger once at worker startup and skips it on subsequent batches (skipPhaseStagger:true)', async () => {

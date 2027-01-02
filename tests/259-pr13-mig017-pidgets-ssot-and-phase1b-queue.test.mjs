@@ -4,7 +4,7 @@
  * PR-13 Migration 017 Offline Behavioral Verification Suite (`<= 490 NL`, LF-only, 0 BOM, 0 `node:fs`, 0 public IPv4):
  *  - 259.1: `017_phase1b_work_batches.sql` LF/BOM/validator/parity/double-tx `applyMigration` replay
  *  - 259.2: L8 Single-SSOT AIMD pacing (`C=1`), `0` `allowCooldownProbe`, `600s` fail-fast on bare & `<600s` 429,
- *           canonical 5-export `pin-pidgets-cooldown.mjs` surface & header sanitization
+ *           canonical 6-export `pin-pidgets-cooldown.mjs` surface & header sanitization
  *  - 259.3: L9 Lazy seeding, adaptive batch sizing, `SKIP LOCKED` priority claiming, `attempt_count < 3` & `requeue_count < 10`,
  *           cross-IP 429 tail requeue + immediate banned-shard exit, unconditional `consolidate` cleanup & Class A 24h retention
  *  - 259.4: L10 `CREATOR_METRICS_PER_SHARD = 200` (`5,757 -> 20/20`, `4,000 -> 20/20`, `fanout -> 6/6`)
@@ -129,7 +129,7 @@ describe('259.1 Migration 017 Integrity — LF, 0-BOM, Validator, Parity & Doubl
 });
 
 describe('259.2 L8 Single-SSOT AIMD Pacing (C=1) & 600s Pidgets Fail-Fast', () => {
-  it('locks 5 canonical cooldown exports, C=1 default concurrency, 0 allowCooldownProbe, and 600s fail-fast on bare & <600s 429', async () => {
+  it('locks 6 canonical cooldown exports, C=1 default concurrency, 0 allowCooldownProbe, and 600s fail-fast on bare & <600s 429', async () => {
     resetTransport();
     const origWarn = console.warn;
     console.warn = () => {};
@@ -141,6 +141,7 @@ describe('259.2 L8 Single-SSOT AIMD Pacing (C=1) & 600s Pidgets Fail-Fast', () =
           'createPidgetsDeadlineSignal',
           'extractSanitizedPidgets429Telemetry',
           'formatPidgets429TelemetrySuffix',
+          'needsSerialRecoveryProbe',
           'resolveOpenBreakerRetryAfterSec'
         ]
       );

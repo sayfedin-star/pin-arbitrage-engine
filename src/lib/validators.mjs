@@ -16,9 +16,7 @@ const LEADING_ZERO_POS_INT_RE = /^\d+$/;
 const VALID_CREATOR_FILTERS = new Set(['all', 'surges', 'watchlisted']);
 const VALID_CREATOR_SURFACES = new Set(['all', 'active_serp', 'displaced_vault', 'newborn', 'related', 'tracked']);
 
-/**
- * Checks whether a string contains ASCII control characters (0x00-0x1F or 0x7F).
- */
+/** Checks whether a string contains ASCII control characters (0x00-0x1F or 0x7F). */
 function hasControlChars(str) {
   for (let i = 0; i < str.length; i++) {
     const code = str.charCodeAt(i);
@@ -48,9 +46,7 @@ export function hasMalformedRequestTarget(rawUrlValue) {
   );
 }
 
-/**
- * Validates and sanitizes an HTTP `Host` header value to prevent URL authority/path confusion.
- */
+/** Validates and sanitizes an HTTP `Host` header value to prevent URL authority/path confusion. */
 export function sanitizeRequestHost(rawHost, fallbackPort = 3000) {
   if (rawHost === undefined || rawHost === null) {
     return { valid: true, host: `127.0.0.1:${Number(fallbackPort) || 3000}`, provided: false };
@@ -75,9 +71,7 @@ export function sanitizeRequestHost(rawHost, fallbackPort = 3000) {
   return { valid: true, host: trimmed, provided: true };
 }
 
-/**
- * Returns true if `rawIp` is an exact loopback address (`127.0.0.1`, `::1`, or `::ffff:127.0.0.1`).
- */
+/** Returns true if `rawIp` is an exact loopback address (`127.0.0.1`, `::1`, or `::ffff:127.0.0.1`). */
 export function isLoopbackIp(rawIp) {
   if (typeof rawIp !== 'string') return false;
   const normalized = rawIp.trim().toLowerCase();
@@ -88,18 +82,28 @@ export function isLoopbackIp(rawIp) {
   );
 }
 
-/**
- * Validates that a Pin ID is a strictly numeric Snowflake ID (10 to 30 digits).
- */
+/** Validates that a Pin ID is a strictly numeric Snowflake ID (10 to 30 digits). */
 export function isValidPinId(pinId) {
   if (!pinId || typeof pinId !== 'string') return false;
   const clean = pinId.trim();
   return /^\d{10,30}$/.test(clean);
 }
 
-/**
- * Clamps a numeric pagination limit into [1, max] with a safe fallback.
- */
+/** Strict RFC-4122 (v1-v5) UUID regex and helpers. */
+export const RFC4122_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+export function isValidUuid(val) {
+  return typeof val === 'string' && RFC4122_UUID_RE.test(val.trim());
+}
+
+export function assertValidUuid(val, label = 'uuid') {
+  if (typeof val !== 'string') throw new TypeError(`${label} must be a valid RFC-4122 UUID string.`);
+  const trimmed = val.trim();
+  if (!RFC4122_UUID_RE.test(trimmed)) throw new TypeError(`${label} must be a valid RFC-4122 UUID string.`);
+  return trimmed;
+}
+
+/** Clamps a numeric pagination limit into [1, max] with a safe fallback. */
 export function clampLimit(val, fallback = 50, max = 1000) {
   const n = parseInt(val, 10);
   if (isNaN(n) || n <= 0) return fallback;
@@ -298,17 +302,13 @@ export function toNullableNumber(val) {
   return null;
 }
 
-/**
- * Coerces a numeric value to a truncated integer (`Math.trunc`) or `null`.
- */
+/** Coerces a numeric value to a truncated integer (`Math.trunc`) or `null`. */
 export function toNullableInt(val) {
   const n = toNullableNumber(val);
   return n === null ? null : Math.trunc(n);
 }
 
-/**
- * Coerces a numeric value to a non-negative finite number (`Math.max(0, n)`) or `null`.
- */
+/** Coerces a numeric value to a non-negative finite number (`Math.max(0, n)`) or `null`. */
 export function toNullableNonNegNum(val) {
   const n = toNullableNumber(val);
   return n === null ? null : Math.max(0, n);
@@ -332,9 +332,7 @@ export function parseStrictPositiveInt(raw, { allowLeadingZeros = false } = {}) 
   return null;
 }
 
-/**
- * Clamps a SERP Top-N quota into `[5, 50]` with configurable fallback or null passthrough.
- */
+/** Clamps a SERP Top-N quota into `[5, 50]` with configurable fallback or null passthrough. */
 export function clampSerpTopN(value, fallback = 25, { allowNull = false } = {}) {
   if (value === null || value === undefined || value === '') {
     return allowNull ? null : fallback;
@@ -346,9 +344,7 @@ export function clampSerpTopN(value, fallback = 25, { allowNull = false } = {}) 
   return Math.max(5, Math.min(50, Math.round(parsed)));
 }
 
-/**
- * Clamps an integer parsed via `parseInt(..., 10)` into `[min, max]` with fallback.
- */
+/** Clamps an integer parsed via `parseInt(..., 10)` into `[min, max]` with fallback. */
 export function clampInt(val, fallback, min = null, max = null) {
   const parsed = parseInt(String(val ?? '').trim(), 10);
   if (!Number.isFinite(parsed)) return fallback;
@@ -358,18 +354,14 @@ export function clampInt(val, fallback, min = null, max = null) {
   return out;
 }
 
-/**
- * Coerces a value to a positive safe integer or `null`.
- */
+/** Coerces a value to a positive safe integer or `null`. */
 export function toPositiveIntOrNull(val) {
   if (val === undefined || val === null || val === '') return null;
   const n = Number(val);
   return Number.isSafeInteger(n) && n > 0 ? n : null;
 }
 
-/**
- * Coerces a positive SERP rank (`>= 1`) to a rounded positive integer (optionally capped at `max`), or `null`.
- */
+/** Coerces a positive SERP rank (`>= 1`) to a rounded positive integer (optionally capped at `max`), or `null`. */
 export function parsePositiveRank(val, { max = null } = {}) {
   const n = toNullableNumber(val);
   if (n === null || n <= 0) return null;

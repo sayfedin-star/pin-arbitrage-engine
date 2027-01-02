@@ -343,13 +343,26 @@ describe('57. V6 Phase 1 Wave 1.0 & Wave 1.2 Shared Contracts', () => {
     await probeCreatorsDue(probeSql, { workspaceId: 1 });
     await probeDomainsDue(probeSql, { workspaceId: 1 });
     await probeTaxonomyDue(probeSql, { workspaceId: 1 });
-    assert.equal(probeSql.calls[0].sql.includes('candidate_graph_nodes'), false, 'Prong 1 probe must exclude candidate_graph_nodes');
-    assert.match(probeSql.calls[0].sql, /profile_metrics_attempted_at[\s\S]*60 minutes[\s\S]*make_interval\(hours/i);
-    assert.equal(probeSql.calls[0].sql.includes("INTERVAL '6 hours'"), false, 'Prong 1 probe must not use mismatched 6h window');
-    assert.match(probeSql.calls[1].sql, /whois_checked_at[\s\S]*24 hours[\s\S]*ads_checked_at[\s\S]*24 hours/i);
-    assert.equal(probeSql.calls[1].sql.includes("INTERVAL '7 days'"), false, 'Prong 2 probe must not use legacy 7d ads retry window');
-    assert.equal(probeSql.calls[1].sql.includes("INTERVAL '14 days'"), true, 'Prong 2 probe must keep 14d resolved ads.txt refresh cycle');
-    const taxSqlCalls = probeSql.calls.slice(2).map((c) => c.sql).join('\n');
+    const creatorQ = probeSql.calls.find((c) => /folder_competitor_items/i.test(c.sql))?.sql || '';
+    const domainQ = probeSql.calls.find((c) => /folder_pinned_domains/i.test(c.sql))?.sql || '';
+    const taxSqlCalls = probeSql.calls.filter((c) => /pinterest_interest_taxonomy/i.test(c.sql)).map((c) => c.sql).join('\n');
+    assert.ok(probeSql.calls.some((c) => /FROM system_settings/i.test(c.sql)), 'Prong 1 probe must read system_settings when cap is omitted');
+    assert.ok(creatorQ && domainQ && taxSqlCalls, 'Expected Prong 1/2/3 probe SQL calls');
+    assert.equal(creatorQ.includes('candidate_graph_nodes'), false, 'Prong 1 probe must exclude candidate_graph_nodes');
+    assert.match(creatorQ, /profile_metrics_attempted_at[\s\S]*60 minutes/i);
+    assert.equal(creatorQ.includes('make_interval(hours'), false, 'Default enforceDailyFreshnessCap=false must omit 20h cap');
+    assert.equal(creatorQ.includes("INTERVAL '6 hours'"), false, 'Prong 1 probe must not use mismatched 6h window');
+    const capTrueSql = createMockSql((q) => (/FROM system_settings/i.test(q) ? [{ overnight_stages: { enforce_daily_freshness_cap: true }, updated_at: null }] : [{ has_due: false }]));
+    await probeCreatorsDue(capTrueSql, { workspaceId: 1 });
+    const creatorCapTrueQ = capTrueSql.calls.find((c) => /folder_competitor_items/i.test(c.sql))?.sql || '';
+    assert.match(creatorCapTrueQ, /profile_metrics_attempted_at[\s\S]*60 minutes[\s\S]*make_interval\(hours/i);
+    const capOptSql = createMockSql(() => [{ has_due: false }]);
+    await probeCreatorsDue(capOptSql, { workspaceId: 1, enforceDailyFreshnessCap: true });
+    assert.equal(capOptSql.calls.length, 1, 'Explicit enforceDailyFreshnessCap boolean should skip extra system_settings query');
+    assert.match(capOptSql.calls[0].sql, /profile_metrics_attempted_at[\s\S]*60 minutes[\s\S]*make_interval\(hours/i);
+    assert.match(domainQ, /whois_checked_at[\s\S]*24 hours[\s\S]*ads_checked_at[\s\S]*24 hours/i);
+    assert.equal(domainQ.includes("INTERVAL '7 days'"), false, 'Prong 2 probe must not use legacy 7d ads retry window');
+    assert.equal(domainQ.includes("INTERVAL '14 days'"), true, 'Prong 2 probe must keep 14d resolved ads.txt refresh cycle');
     assert.match(taxSqlCalls, /ELSE s\.eff_days END\)::double precision \* 77760\.0[\s\S]*FROM ann_slugs a/i);
 
     const manualTaxSql = createMockSql((q) => (/FROM workspace_settings/i.test(q) ? [{ taxonomy_refresh_days: 0, taxonomy_scope_include_related: true }] : []));
@@ -376,11 +389,14 @@ describe('57. V6 Phase 1 Wave 1.0 & Wave 1.2 Shared Contracts', () => {
     const dispatchStub = async (_e, opts) => { dispatched.push(opts); return { ok: true, status: 204 }; };
     const r1 = await executePostCrawlFanout({ sql: async () => [{ has_due: true }], env: envGh, workspaceId: 3, folderId: 9, source: 'keyword_fleet', dispatchWorkflowFn: dispatchStub, nowFn: () => fakeNow });
     assert.deepEqual([r1.flushed, r1.due_probes_skipped, dispatched.length], [true, null, 3]);
-    assert.deepEqual(dispatched.map((d) => [d.workflowFile, d.inputs.mode, 'skip_wakeup' in d.inputs, d.inputs.trigger_source]), [
-      ['creator-profile-metrics.yml', 'due_only', false, 'fanout'],
-      ['domain-intelligence.yml', 'full', false, 'fanout'],
-      ['taxonomy-harvester.yml', 'campaign_sync', false, 'fanout']
-    ]);
+    assert.deepEqual(
+      dispatched.map((d) => [d.workflowFile, d.inputs.mode, 'skip_wakeup' in d.inputs, d.inputs.trigger_source]).sort((a, b) => a[0].localeCompare(b[0])),
+      [
+        ['creator-profile-metrics.yml', 'due_only', false, 'fanout'],
+        ['domain-intelligence.yml', 'full', false, 'fanout'],
+        ['taxonomy-harvester.yml', 'campaign_sync', false, 'fanout']
+      ]
+    );
     fakeNow += 5_000;
     const r2 = await executePostCrawlFanout({ sql: async () => [{ has_due: true }], env: envGh, workspaceId: 3, folderId: 9, source: 'keyword_fleet', dispatchWorkflowFn: dispatchStub, nowFn: () => fakeNow });
     assert.deepEqual([r2.dispatched.creators.coalesced, r2.dispatched.domains.coalesced, r2.dispatched.taxonomy.coalesced, dispatched.length], [true, true, true, 3]);

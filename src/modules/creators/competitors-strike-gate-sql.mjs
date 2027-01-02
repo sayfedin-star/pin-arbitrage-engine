@@ -13,8 +13,8 @@
 
 import {
   creatorNotPersonalStatusSql,
-  creatorNotRemoved404Sql
-} from '../workspaces/creator-metrics-due-sql.mjs';
+  creatorNotRemoved404StatusSql
+} from '../workspaces/entity-status-sql.mjs';
 
 function normalizeUtcDateOrNull(utcDateIso) {
   if (typeof utcDateIso !== 'string') return null;
@@ -67,7 +67,7 @@ export async function partitionAndStampNonDestructiveStrikesTx(tx, {
   const targetDate = normalizeUtcDateOrNull(utcDateIso);
   const fallbackUtcDate = targetDate || new Date().toISOString().slice(0, 10);
   const notPersonalSql = creatorNotPersonalStatusSql(tx, 'cp');
-  const notRemoved404Sql = creatorNotRemoved404Sql(tx, 'cp');
+  const notRemoved404Sql = creatorNotRemoved404StatusSql(tx, 'cp');
   const statusGuardSql = includeAlreadyRemoved404
     ? tx`((${notRemoved404Sql} AND cp.deleted_at IS NULL) OR cp.profile_status = 'removed_404')`
     : tx`(${notRemoved404Sql} AND cp.deleted_at IS NULL)`;

@@ -8,10 +8,10 @@
 import { runInTx } from '../../db/client.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { isValidPinId, redactSecrets } from '../../http/security-and-response.mjs';
+import { RFC4122_UUID_RE, assertValidUuid } from '../../lib/validators.mjs';
 
 export const DISPATCH_LEASE_TTL_MINUTES = 90;
 const MAX_DISPATCH_LEASE_TTL_MINUTES = 240;
-const RFC4122_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 export function parseOptionalLeaseUuid(raw) {
   if (typeof raw !== 'string') return null;
@@ -32,10 +32,7 @@ export async function claimClusterSeedDispatchLeasesTx(tx, {
   ttlMinutes = DISPATCH_LEASE_TTL_MINUTES,
   allowOverrideActiveLease = false
 }) {
-  const cleanToken = parseOptionalLeaseUuid(dispatchLeaseToken);
-  if (!cleanToken) {
-    throw new TypeError('Valid RFC-4122 UUID dispatchLeaseToken is required to pre-lease cluster_seeds.');
-  }
+  const cleanToken = assertValidUuid(dispatchLeaseToken, 'dispatchLeaseToken').toLowerCase();
   const sortedPinIds = Array.from(new Set(
     (Array.isArray(pinIds) ? pinIds : [])
       .map((id) => String(id || '').trim())

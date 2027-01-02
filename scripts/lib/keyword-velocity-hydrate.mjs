@@ -39,7 +39,8 @@ export async function resolvePhase1BEmptyAnnotationRetryConfig() {
 }
 
 export function phase1bDuePinPredicateSql(targetSql, options = {}) {
-  return buildPhase1BDuePinPredicateSql(targetSql, options);
+  const { enforceDailyFreshnessCap = false, runStartedAt = null, ...rest } = options || {};
+  return buildPhase1BDuePinPredicateSql(targetSql, { ...rest, enforceDailyFreshnessCap, runStartedAt });
 }
 
 function isSkinnyManifestPin(pin) {

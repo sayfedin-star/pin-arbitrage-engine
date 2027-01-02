@@ -9,7 +9,7 @@ import { parseJsonObject } from '../../utils.mjs';
 import { isFatalPgSqlError, withDbRetry } from '../../db/retry.mjs';
 import { isCircuitBreakerOpenError } from '../../http/circuit-breaker-guard.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
-import { isAbortError } from '../../lib/validators.mjs';
+import { assertValidUuid, isAbortError, toPositiveIntOrNull } from '../../lib/validators.mjs';
 import { activeNewbornCampaignFilterSql, effectiveSerpTopNSql, makeRawSqlFragment } from '../../lib/sql-guards.mjs';
 import { fetchSerpSearchPages } from './serp-crawler-fetch.mjs';
 import { executeZoneASerpAuthBurst } from './serp-crawler-shard-ctx.mjs';
@@ -109,17 +109,26 @@ export async function renewKeywordCrawlLease(sql, { workspaceId, keywordId, call
   }
 }
 
-export async function releaseKeywordCrawlLease(sql, { workspaceId, keywordId, effectiveToken }) {
+export async function releaseKeywordCrawlLease(sql, { workspaceId = null, keywordId, effectiveToken } = {}) {
+  const cleanToken = assertValidUuid(effectiveToken, 'effectiveToken');
+  const kid = toPositiveIntOrNull(keywordId);
+  const cleanWid = toPositiveIntOrNull(workspaceId);
+  const leaseSql = sql?.noRetry || sql;
+  if (typeof leaseSql !== 'function' || !kid) return false;
+  const inTx = typeof leaseSql.begin !== 'function' && typeof leaseSql.savepoint === 'function';
+  const execRelease = () => leaseSql`
+    UPDATE workspace_keywords
+    SET crawl_lease_token = NULL, crawl_lease_until = NULL, updated_at = NOW()
+    WHERE keyword_id = ${kid}
+      AND crawl_lease_token = ${cleanToken}::uuid
+      AND (${cleanWid}::int IS NULL OR workspace_id = ${cleanWid});
+  `;
   try {
-    await sql`
-      UPDATE workspace_keywords
-      SET crawl_lease_token = NULL, crawl_lease_until = NULL, updated_at = NOW()
-      WHERE workspace_id = ${workspaceId} AND keyword_id = ${keywordId} AND crawl_lease_token = ${effectiveToken}::uuid;
-    `;
+    await (inTx ? execRelease() : withDbRetry(execRelease, { maxRetries: 2, baseDelayMs: 300, maxDelayMs: 1500 }));
     return true;
   } catch (err) {
     if (isFatalPgSqlError(err)) throw err;
-    console.warn(`[serp-crawler] Crawl lease release failed for ws=${workspaceId} kw=${keywordId}:`, redactSecrets(err?.message || String(err)));
+    console.warn(`[serp-crawler] Crawl lease release failed for ws=${cleanWid ?? 'any'} kw=${kid}:`, redactSecrets(err?.message || String(err)));
     return false;
   }
 }

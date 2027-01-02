@@ -9,7 +9,7 @@
 
 import crypto from 'node:crypto';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
-import { sleepAbortable } from '../../src/utils.mjs';
+import { sleepAbortable, toIsoOrNull } from '../../src/utils.mjs';
 import { PHASE1A_PARETO_POLICY } from '../../src/lib/cookie-runtime-policy.mjs';
 import { resolveWorkspacePhase1AClaimMode } from '../../src/modules/keywords/phase1a-due-sql.mjs';
 import { shardModSql, activeSerpCampaignFilterSql, activeVelocityCampaignFilterSql, activeScopedKeywordWhereSql } from '../../src/lib/sql-guards.mjs';
@@ -92,6 +92,8 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
   }
 
   const { bypassSameDaySkip } = resolvePhase1BForceFlags(cfg);
+  const enforceDailyFreshnessCap = cfg.enforceDailyFreshnessCap === true;
+  const runStartedAt = toIsoOrNull(cfg.runStartedAt);
   const useWorkStealingSweep = Boolean(
     runPhase1A && enableSerpHarvest && !hasExplicitKeywordIdsEnv && serpKeywordIdsInput.length === 0
     && !isTargetedCommaRun && (cfg.useWorkStealingQueue === true || (!keywordIdInput && workerTotal >= 1))
@@ -99,7 +101,9 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
   );
   const workStealingStaleBeforeIso = bypassSameDaySkip
     ? null
-    : `${targetUtcDate || new Date().toISOString().slice(0, 10)}T00:00:00.000Z`;
+    : (enforceDailyFreshnessCap
+      ? `${targetUtcDate || new Date().toISOString().slice(0, 10)}T00:00:00.000Z`
+      : (runStartedAt || toIsoOrNull(cfg.sweepStartedAt) || new Date().toISOString()));
   let workStealingWorkspaces = [];
   let eligibleWorkStealingWids = [];
   if (useWorkStealingSweep) {
@@ -317,7 +321,7 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
     terminalSkippedCount = 0, skippedSameDayCount = 0, sameDayAttemptSkippedCount = 0, stampedStubCount = 0,
     transientDeferredCount = 0, softWallClockHit = false, remainingCount = 0, batchesClaimed = 0
   } = await runPhase1BDynamicQueueWorker({
-    sql, mode: 'keyword_sweep', cfg, context: fleetContext,
+    sql, mode: 'keyword_sweep', cfg: { ...cfg, enforceDailyFreshnessCap, runStartedAt }, context: fleetContext,
     sliceLabel: `Global Swarm Slice ${workerIndex + 1}/${workerTotal}`,
     logPrefix: '[Mode A]', workspaceId: workspaceIdInput,
     scopedKeywordIds: useUnscopedGlobalVelocitySql ? null : velocityKeywordIds,

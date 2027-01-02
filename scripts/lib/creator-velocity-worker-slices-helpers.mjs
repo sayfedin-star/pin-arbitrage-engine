@@ -11,8 +11,8 @@ import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { sleep } from '../../src/core/pinterest/index.mjs';
 import { normalizePinterestUsername } from '../../src/domain/normalizers.mjs';
 import { matchesTargetBoard } from '../../src/domain/board-matcher.mjs';
-import { creatorNotRemoved404Sql } from '../../src/modules/workspaces/creator-metrics-due-sql.mjs';
-import { creatorNotPersonalStatusSql } from '../../src/modules/workspaces/entity-status-sql.mjs';
+import { creatorNotPersonalStatusSql, creatorNotRemoved404StatusSql } from '../../src/modules/workspaces/entity-status-sql.mjs';
+import { getSystemSettings, resolveEffectiveDailyFreshnessCap } from '../../src/modules/system/system-settings-store.mjs';
 import { workspaceOwnsCreatorSql } from '../../src/modules/workspaces/ownership-sql.mjs';
 import { Semaphore } from '../../src/utils.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
@@ -31,7 +31,7 @@ import {
   processCreatorCatalogPin
 } from './creator-velocity-pin-refresh.mjs';
 
-export async function runMultiAccountBatchPhase2Slice(dbSql, batchIds, cfg, { signal = null, deadlineMs = null } = {}) {
+export async function runMultiAccountBatchPhase2Slice(dbSql, batchIds, cfg, { signal = null, deadlineMs = null, env = process.env } = {}) {
   if (!Array.isArray(batchIds) || batchIds.length === 0 || signal?.aborted) return 0;
   const workerIndex = Number.isInteger(Number(cfg?.workerIndex)) && Number(cfg.workerIndex) >= 0 ? Number(cfg.workerIndex) : 0;
   const workerTotal = Number.isInteger(Number(cfg?.workerTotal)) && Number(cfg.workerTotal) >= 1 ? Number(cfg.workerTotal) : 1;
@@ -39,9 +39,16 @@ export async function runMultiAccountBatchPhase2Slice(dbSql, batchIds, cfg, { si
   const parsedMax = cfg?.phase2MaxPins !== null && cfg?.phase2MaxPins !== undefined && cfg?.phase2MaxPins !== '' ? Number(cfg.phase2MaxPins) : NaN;
   const maxTotalPins = Number.isFinite(parsedMax) && parsedMax > 0 ? Math.floor(parsedMax) : Infinity;
   const effBatchSize = 1000;
+  const effEnv = cfg?.env && typeof cfg.env === 'object' ? cfg.env : env;
+  const sysSettings = await getSystemSettings(dbSql);
+  const enforceDailyFreshnessCap = resolveEffectiveDailyFreshnessCap(sysSettings, {
+    env: effEnv,
+    explicitOverride: typeof cfg?.enforceDailyFreshnessCap === 'boolean' ? cfg.enforceDailyFreshnessCap : undefined
+  });
   const freshnessClause = buildCreatorPhase2FreshnessClause(dbSql, {
     pidgetsDedupMinutes: PHASE2_PIDGETS_DEDUP_MINUTES,
-    deepFreshnessHours: Number(cfg?.phase2FreshHours) || 18
+    deepFreshnessHours: Number(cfg?.phase2FreshHours) || 18,
+    enforceDailyFreshnessCap
   });
 
   let totalProcessed = 0;
@@ -76,7 +83,7 @@ export async function runMultiAccountBatchPhase2Slice(dbSql, batchIds, cfg, { si
         INNER JOIN public.universal_master_pins p ON p.pin_id = wctp.pin_id
         WHERE wctp.is_active = TRUE
           AND wctp.competitor_id = ANY(${batchIds}::int[])
-          AND ${creatorNotRemoved404Sql(dbSql, 'cp')}
+          AND ${creatorNotRemoved404StatusSql(dbSql, 'cp')}
           AND ${creatorNotPersonalStatusSql(dbSql, 'cp')}
           AND ${shardModSql(dbSql, 'wctp.pin_id', workerIndex, workerTotal)}
           AND (${cleanWid}::int IS NULL OR wctp.workspace_id = ${cleanWid})
@@ -174,7 +181,7 @@ export async function crawlShardedBatchBoardsPass({
       JOIN competitor_profiles cp ON cp.id = cb.competitor_id
       WHERE cb.competitor_id = ANY(${batchIds}::int[])
         AND cp.deleted_at IS NULL
-        AND ${creatorNotRemoved404Sql(dbSql, 'cp')}
+        AND ${creatorNotRemoved404StatusSql(dbSql, 'cp')}
         AND ${creatorNotPersonalStatusSql(dbSql, 'cp')}
       ORDER BY cb.competitor_id ASC, cb.pin_count DESC NULLS LAST, cb.board_id ASC;
     `;

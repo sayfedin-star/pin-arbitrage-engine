@@ -22,7 +22,8 @@ import {
   claimOvernightDailyRunGuard,
   writeOvernightStageHeartbeat
 } from '../src/modules/overnight/overnight-state-store.mjs';
-import { getSystemSettings } from '../src/modules/system/system-settings-store.mjs';
+import { getSystemSettings, resolveEffectiveDailyFreshnessCap } from '../src/modules/system/system-settings-store.mjs';
+import { resetIdleAimdCookiePoolTargets } from '../src/modules/workspaces/auth-session-sql.mjs';
 import { queryActiveCreatorsForDispatch } from './lib/creator-fleet-helpers.mjs';
 import { clampInt } from './lib/fleet-matrix.mjs';
 import { resetDailyPulseScopeResumeBudget } from './lib/keyword-fleet-resume.mjs';
@@ -143,6 +144,7 @@ export async function runOvernightPreflight({
   });
 
   const sysSettings = await getSystemSettingsFn(sql);
+  const enforceDailyFreshnessCap = resolveEffectiveDailyFreshnessCap(sysSettings, { env });
   const rawStages = (sysSettings?.overnight_stages && typeof sysSettings.overnight_stages === 'object')
     ? sysSettings.overnight_stages
     : {};
@@ -179,32 +181,10 @@ export async function runOvernightPreflight({
     });
 
     if (typeof sql === 'function') {
-      try {
-        const resetRows = await sql`
-          UPDATE public.workspace_cookie_pool
-          SET aimd_target_rps = 2.0,
-              aimd_generation = aimd_generation + 1,
-              updated_at = NOW()
-          WHERE (${ctx.workspaceId}::int IS NULL OR workspace_id = ${ctx.workspaceId}::int)
-            AND is_enabled = TRUE
-            AND cookie_health IN ('valid', 'untested')
-            AND aimd_target_rps < 2.0
-            AND backoff_strike_count = 0
-            AND (auth_cooldown_until IS NULL OR auth_cooldown_until <= NOW())
-            AND GREATEST(
-              COALESCE(updated_at, created_at),
-              COALESCE(cookie_checked_at, created_at),
-              COALESCE(auth_cooldown_until, created_at)
-            ) <= NOW() - INTERVAL '6 hours'
-          RETURNING id;
-        `;
-        aimdIdleResetCount = Array.isArray(resetRows) ? resetRows.length : 0;
-        if (aimdIdleResetCount > 0) {
-          console.log(`[overnight-preflight] Reset ${aimdIdleResetCount} idle Zone-A cookie(s) (>= 6h idle, 0 strikes) to aimd_target_rps=2.0.`);
-        }
-      } catch (err) {
-        if (isFatalPgSqlError(err)) throw err;
-        console.warn('[overnight-preflight] Idle AIMD reset warning:', redactSecrets(err?.message || String(err)));
+      const resetOut = await resetIdleAimdCookiePoolTargets(sql, ctx.workspaceId);
+      aimdIdleResetCount = Number(resetOut?.resetCount || 0);
+      if (aimdIdleResetCount > 0) {
+        console.log(`[overnight-preflight] Reset/clamped ${aimdIdleResetCount} Zone-A cookie(s) via SSOT AIMD policy.`);
       }
 
       if (ctx.triggerOrigin === 'wake_shield_cron') {
@@ -277,9 +257,10 @@ export async function runOvernightPreflight({
       ['Workspace Scope', ctx.workspaceScope === 'all' ? 'All Workspaces' : `Workspace #${ctx.workspaceScope}`],
       ['Claim Daily Guard', `${effectiveClaimDailyGuard ? 'true' : 'false'}${claim?.guard_claimed ? ' (`run_guard` claimed)' : ''}`],
       ['Overnight Stages', stagesSummary],
+      ['Daily Freshness Cap', enforceDailyFreshnessCap ? 'ON (enforce)' : 'OFF (default)'],
       ['Stage 2 Creator Due', shouldRun && overnightStages.stage2_creator_sync ? (stage2HasDue ? 'Yes' : 'No (0 due)') : 'Skipped']
     ];
-    if (aimdIdleResetCount > 0) rows.push(['Idle AIMD Reset (>=6h)', `${aimdIdleResetCount} cookie(s) -> 2.0 RPS`]);
+    if (aimdIdleResetCount > 0) rows.push(['Idle AIMD Reset/Clamp', `${aimdIdleResetCount} cookie(s) (SSOT K-aware policy)`]);
     if (!shouldRun && existing) {
       rows.push(['Prior Claim Origin', sanitizeSummaryCell(existing.trigger_origin || 'unknown')]);
       rows.push(['Prior Claim Run ID', sanitizeSummaryCell(existing.github_run_id || 'n/a')]);
@@ -296,12 +277,12 @@ export async function runOvernightPreflight({
   if (shouldRun) {
     console.log(
       `[overnight-preflight] Guard claimed for ${ctx.utcDate} ` +
-      `(origin=${ctx.triggerOrigin}, scope=${ctx.workspaceScope}, claim_daily_guard=${effectiveClaimDailyGuard ? 'true' : 'false'}, scheduled=${ctx.scheduledForUtc || 'manual'}, stage2_has_due=${stage2HasDue}).`
+      `(origin=${ctx.triggerOrigin}, scope=${ctx.workspaceScope}, claim_daily_guard=${effectiveClaimDailyGuard ? 'true' : 'false'}, enforce_daily_freshness_cap=${enforceDailyFreshnessCap}, scheduled=${ctx.scheduledForUtc || 'manual'}, stage2_has_due=${stage2HasDue}).`
     );
   } else {
     console.log(
       `[overnight-preflight] Skipping duplicate automated run for ${ctx.utcDate} ` +
-      `(origin=${ctx.triggerOrigin}, claim_daily_guard=false, prior_run=${sanitizeSummaryCell(claim?.existing?.github_run_id || 'unknown')}).`
+      `(origin=${ctx.triggerOrigin}, claim_daily_guard=false, enforce_daily_freshness_cap=${enforceDailyFreshnessCap}, prior_run=${sanitizeSummaryCell(claim?.existing?.github_run_id || 'unknown')}).`
     );
   }
 
@@ -316,6 +297,7 @@ export async function runOvernightPreflight({
     claim_daily_guard: effectiveClaimDailyGuard,
     github_run_id: ctx.githubRunId,
     overnight_stages: overnightStages,
+    enforce_daily_freshness_cap: enforceDailyFreshnessCap,
     stage2_has_due: stage2HasDue,
     aimd_idle_reset_count: aimdIdleResetCount,
     wake_shield_armed: wakeShieldArmed,

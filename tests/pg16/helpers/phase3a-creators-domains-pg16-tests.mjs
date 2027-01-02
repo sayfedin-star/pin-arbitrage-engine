@@ -393,7 +393,7 @@ export async function runPhase3aCreatorsDomainsPg16Tests(sql) {
     const [tombComp] = await tx`INSERT INTO public.competitor_profiles (username, display_name, monthly_reach, profile_views, delta_reach_24h, last_synced_at, dead_strike_count, dead_strike_last_date) VALUES ('p3a_tomb_biz', 'Tomb Biz', 150000, 300000, 1200, NOW() - INTERVAL '25 hours', 2, (NOW() AT TIME ZONE 'UTC')::date - 1) RETURNING id;`;
     await tx`INSERT INTO public.folder_competitor_items (folder_id, workspace_id, competitor_id, is_active) VALUES (${fA.id}, ${wsA.id}, ${tombComp.id}, TRUE);`;
     await tx`INSERT INTO public.competitor_history_snapshots (competitor_id, monthly_reach, profile_views, recorded_date) VALUES (${tombComp.id}, 150000, 300000, (NOW() AT TIME ZONE 'UTC')::date - 1);`;
-    assert.equal((await probeCreatorsDue(tx, { workspaceId: wsA.id, folderId: fA.id })).has_due, true);
+    assert.equal((await probeCreatorsDue(tx, { workspaceId: wsA.id, folderId: fA.id, enforceDailyFreshnessCap: true })).has_due, true);
 
     await syncCompetitorProfile(tx, 'p3a_tomb_biz', '', { workspaceId: wsA.id, fetchUserResource: async () => ({ ok: false, notFound: true, status: 404, httpStatus: 404 }) });
     const [t1] = await tx`SELECT cp.profile_status, cp.deleted_at, cp.delta_reach_24h, (cp.metadata ?| ARRAY['last_pin_save_time','profile_status','is_personal_account','removed_at']) AS has_mirror, cp.metadata->>'http_status' AS http_st, (SELECT COUNT(*)::int FROM public.folder_competitor_items WHERE competitor_id = cp.id AND is_active = TRUE) AS fci_c, (SELECT COUNT(*)::int FROM public.competitor_history_snapshots WHERE competitor_id = cp.id) AS snap_c FROM public.competitor_profiles cp WHERE cp.id = ${tombComp.id};`;
@@ -405,7 +405,7 @@ export async function runPhase3aCreatorsDomainsPg16Tests(sql) {
     assert.deepEqual([new Date(t2.deleted_at).toISOString(), t2.http_st], [new Date(t1.deleted_at).toISOString(), '410']);
 
     await tx`UPDATE public.competitor_profiles SET last_synced_at = NOW() - INTERVAL '48 hours' WHERE id = ${tombComp.id};`;
-    assert.equal((await probeCreatorsDue(tx, { workspaceId: wsA.id, folderId: fA.id })).has_due, false);
+    assert.equal((await probeCreatorsDue(tx, { workspaceId: wsA.id, folderId: fA.id, enforceDailyFreshnessCap: true })).has_due, false);
     await syncCompetitorProfile(tx, 'p3a_tomb_biz', '', { workspaceId: wsA.id, skipBoardsMetadata: true, fetchUserResource: async () => ({ ok: true, httpStatus: 200, username: 'p3a_tomb_biz', display_name: 'Tomb Biz', monthly_reach: 185000, profile_views: 340000, follower_count: 4200, total_pins: 110, total_boards: 9 }) });
     const [healed] = await tx`SELECT profile_status, deleted_at, monthly_reach FROM public.competitor_profiles WHERE id = ${tombComp.id};`;
     assert.deepEqual([healed.profile_status, healed.deleted_at, Number(healed.monthly_reach)], ['active', null, 185000]);
@@ -426,9 +426,9 @@ export async function runPhase3aCreatorsDomainsPg16Tests(sql) {
     assert.equal((await getWorkspaceSettings(tx, wsA.id)).min_repin_count, 2500);
     assert.equal((await listCompetitors(tx, { workspaceId: wsA.id })).some((c) => c.username === 'p3a_shared_multi'), false);
     assert.equal((await getCompetitorsOverview(tx, { workspaceId: wsA.id })).tracked_profiles, 1);
-    assert.equal((await probeCreatorsDue(tx, { workspaceId: wsA.id, folderId: fA.id })).has_due, false);
+    assert.equal((await probeCreatorsDue(tx, { workspaceId: wsA.id, folderId: fA.id, enforceDailyFreshnessCap: true })).has_due, false);
     assert.equal((await listCompetitors(tx, { workspaceId: wsB.id })).some((c) => c.username === 'p3a_shared_multi'), true);
-    assert.equal((await probeCreatorsDue(tx, { workspaceId: wsB.id, folderId: fB.id })).has_due, true);
+    assert.equal((await probeCreatorsDue(tx, { workspaceId: wsB.id, folderId: fB.id, enforceDailyFreshnessCap: true })).has_due, true);
 
     await linkCreatorToFolder(tx, fA.id, sharedComp.id, { workspaceId: wsA.id });
     const [fciARe] = await tx`SELECT is_active FROM public.folder_competitor_items WHERE folder_id = ${fA.id} AND competitor_id = ${sharedComp.id};`;

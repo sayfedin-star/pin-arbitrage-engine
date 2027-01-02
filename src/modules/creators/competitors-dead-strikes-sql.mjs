@@ -22,11 +22,8 @@ import { runInRetryableTx } from '../../db/client.mjs';
 import { normalizePinterestUsername } from '../../domain/normalizers.mjs';
 import { reapOrphanedCreatorsAfterUnlink } from '../workspaces/entity-lifecycle.mjs';
 import { workspaceOwnsCreatorSql } from '../workspaces/ownership-sql.mjs';
-import {
-  creatorNotPersonalStatusSql,
-  creatorNotRemoved404Sql,
-  upsertCreatorNonBusinessCacheBatch
-} from '../workspaces/creator-metrics-due-sql.mjs';
+import { upsertCreatorNonBusinessCacheBatch } from '../workspaces/creator-metrics-due-sql.mjs';
+import { creatorNotPersonalStatusSql, creatorNotRemoved404StatusSql } from '../workspaces/entity-status-sql.mjs';
 
 function resolveEffectiveStrikeCount(row, todayUtc) {
   if (row?.effective_strike_count !== undefined && row?.effective_strike_count !== null) {
@@ -97,7 +94,7 @@ export async function executeDeadCreatorStrikesOrPurgeTx(sql, {
       const attemptStrikeRecorded = [];
       const attemptHandled = new Set();
       const wsOwnerPredSql = scopedWid !== null ? workspaceOwnsCreatorSql(tx, scopedWid, 'cp') : tx`TRUE`;
-      const notRemoved404PredSql = creatorNotRemoved404Sql(tx, 'cp');
+      const notRemoved404PredSql = creatorNotRemoved404StatusSql(tx, 'cp');
       const notPersonalPredSql = creatorNotPersonalStatusSql(tx, 'cp');
       const anyWsWatchlistedPredSql = buildAnyWsWatchlistedPredSql(tx);
       const effectiveStrikeSql = buildEffectiveStrikeExprSql(tx);
@@ -186,7 +183,7 @@ export async function executeDeadCreatorStrikesOrPurgeTx(sql, {
       let attemptDeletedRows = [];
       let attemptUnlinkedIds = [];
       const wsOwnerPredSql = scopedWid !== null ? workspaceOwnsCreatorSql(tx, scopedWid, 'cp') : tx`TRUE`;
-      const notRemoved404PredSql = creatorNotRemoved404Sql(tx, 'cp');
+      const notRemoved404PredSql = creatorNotRemoved404StatusSql(tx, 'cp');
       const notPersonalPredSql = creatorNotPersonalStatusSql(tx, 'cp');
       const anyWsWatchlistedPredSql = buildAnyWsWatchlistedPredSql(tx);
 

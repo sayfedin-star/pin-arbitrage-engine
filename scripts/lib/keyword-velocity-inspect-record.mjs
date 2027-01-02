@@ -13,6 +13,7 @@ import {
 import { resolveNonSelfRootPinId, slimAnnotationsWithLinks } from '../../src/domain/pin-intelligence-slim.mjs';
 import { evaluateLivePinMetricAcceptance } from '../../src/lib/math-hydration.mjs';
 import { buildStage1DeepDnaMetaPatch } from '../../src/modules/workspaces/settings-helpers.mjs';
+import { toIsoOrNull } from '../../src/utils.mjs';
 import { resolvePinKeywordId } from './keyword-velocity-guard.mjs';
 
 function resolveSplitLanePidgetsMetrics(detail, isDead, pidgetsPin, { prevSaves, prevRepins, deepAcceptance }) {
@@ -102,6 +103,7 @@ export function buildInspectedPinRecord(
     : null;
   const safeNowMs = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
   const todayUtcIso = cleanTargetUtcDate || new Date(safeNowMs).toISOString().slice(0, 10);
+  const attemptedAtIso = toIsoOrNull(safeNowMs) || new Date().toISOString();
   const lacksHydratedBaseline = pin?.save_count == null || pin?.is_hydrated === false;
   const shouldStampAttemptUtc = Boolean(!isDead && isNonTransientResponse && !hasExplicitSaves && lacksHydratedBaseline);
   const authenticRepins = mergedMetrics.repinCount;
@@ -196,7 +198,7 @@ export function buildInspectedPinRecord(
     annotations_with_links: cleanLinkedAnnotations.length > 0 ? cleanLinkedAnnotations : (slimAnnotationsWithLinks(meta.annotations_with_links) || []),
     deep_dna_checked_at: deepDnaCheckedAt,
     ...(emptyAnnotationRetriedAt ? { empty_annotation_retried_at: emptyAnnotationRetriedAt } : {}),
-    ...(shouldStampAttemptUtc ? { hydration_attempted_utc: todayUtcIso } : {}),
+    ...(shouldStampAttemptUtc ? { hydration_attempted_utc: todayUtcIso, hydration_attempted_at: attemptedAtIso } : {}),
     golden_set_interest: detail?.golden_set_interest || meta.golden_set_interest || null,
     ...(typeof resolvedHasExplicitRepinFlag === 'boolean' ? { has_explicit_repin_flag: resolvedHasExplicitRepinFlag } : {}),
     ...(typeof resolvedRootAgeVerified === 'boolean' ? { root_age_verified: resolvedRootAgeVerified } : {}),

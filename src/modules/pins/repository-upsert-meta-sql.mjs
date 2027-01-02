@@ -137,6 +137,11 @@ function buildUmpMetadataCandidateSql(tx, { isLiveSync, stripToastMetaFrag, stri
             WHEN EXCLUDED.is_hydrated = TRUE AND EXCLUDED.save_count IS NOT NULL THEN 'hydration_attempted_utc'
             ELSE ''
           END
+        - CASE
+            WHEN COALESCE(universal_master_pins.is_hydrated, FALSE) = TRUE AND universal_master_pins.save_count IS NOT NULL THEN 'hydration_attempted_at'
+            WHEN EXCLUDED.is_hydrated = TRUE AND EXCLUDED.save_count IS NOT NULL THEN 'hydration_attempted_at'
+            ELSE ''
+          END
         || CASE
           WHEN ${isLiveSync} = TRUE
             AND jsonb_typeof(universal_master_pins.metadata->'deleted_snapshot_dates') = 'array'
@@ -191,6 +196,11 @@ function buildCatalogMetadataCandidateSql(tx, stripMetaFrag) {
         WHEN COALESCE(universal_master_pins.is_hydrated, FALSE) = TRUE AND universal_master_pins.save_count IS NOT NULL THEN 'hydration_attempted_utc'
         WHEN COALESCE(EXCLUDED.is_hydrated, FALSE) AND EXCLUDED.save_count IS NOT NULL THEN 'hydration_attempted_utc'
         ELSE ''
+      END
+    - CASE
+        WHEN COALESCE(universal_master_pins.is_hydrated, FALSE) = TRUE AND universal_master_pins.save_count IS NOT NULL THEN 'hydration_attempted_at'
+        WHEN COALESCE(EXCLUDED.is_hydrated, FALSE) AND EXCLUDED.save_count IS NOT NULL THEN 'hydration_attempted_at'
+        ELSE ''
       END`;
 }
 
@@ -209,6 +219,11 @@ export function buildGuardedQuickPeekMetadataOnConflictSql(tx) {
     - CASE
         WHEN COALESCE(universal_master_pins.is_hydrated, FALSE) = TRUE AND universal_master_pins.save_count IS NOT NULL THEN 'hydration_attempted_utc'
         WHEN COALESCE(EXCLUDED.is_hydrated, FALSE) AND EXCLUDED.save_count IS NOT NULL THEN 'hydration_attempted_utc'
+        ELSE ''
+      END
+    - CASE
+        WHEN COALESCE(universal_master_pins.is_hydrated, FALSE) = TRUE AND universal_master_pins.save_count IS NOT NULL THEN 'hydration_attempted_at'
+        WHEN COALESCE(EXCLUDED.is_hydrated, FALSE) AND EXCLUDED.save_count IS NOT NULL THEN 'hydration_attempted_at'
         ELSE ''
       END`;
   return wrapSingleEvalToastGuardSql(tx, candidate);

@@ -287,7 +287,7 @@ describe('142.3 [Lock #5B] Creator Daytime Interactive Freshness & Pidgets 10m D
     assert.equal(resolveCreatorForceRefresh({ env: { GITHUB_EVENT_NAME: 'workflow_dispatch', TRIGGER_SOURCE: 'manual' } }), true);
 
     const daySql = createMockSql(() => []);
-    await daySql`SELECT 1 WHERE ${buildCreatorPhase2FreshnessClause(daySql, { forceRefresh: false })}`;
+    await daySql`SELECT 1 WHERE ${buildCreatorPhase2FreshnessClause(daySql, { forceRefresh: false, enforceDailyFreshnessCap: true })}`;
     const dayText = daySql.calls[0]?.sql || '';
     assert.match(dayText, /MAKE_INTERVAL\(hours =>/i);
     assert.match(dayText, /MAKE_INTERVAL\(mins =>/i);

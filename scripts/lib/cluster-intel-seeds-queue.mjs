@@ -7,6 +7,7 @@
 
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
+import { isValidUuid } from '../../src/lib/validators.mjs';
 import { normalizeManualShardsPerCookie, resolveEffectiveZoneAShardCap } from '../../src/lib/cookie-runtime-policy.mjs';
 import { getWorkspaceSettingsBundle, normalizeRelatedPinEngineMode } from '../../src/modules/workspaces/context.mjs';
 import { getWorkspaceCookiePoolSummary } from '../../src/modules/workspaces/cookie-pool.mjs';
@@ -21,7 +22,6 @@ import {
 
 const DEFAULT_SEED_QUEUE_LIMIT = 5000;
 const MAX_SEED_QUEUE_LIMIT = 10000;
-const RFC4122_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 export function parseDispatchLeaseToken(explicitToken = null, argv = process.argv, env = process.env) {
   let raw = explicitToken;
@@ -30,7 +30,7 @@ export function parseDispatchLeaseToken(explicitToken = null, argv = process.arg
     raw = flags['dispatch-lease-token'] ?? flags.dispatch_lease_token ?? env?.DISPATCH_LEASE_TOKEN ?? '';
   }
   const clean = String(raw || '').trim().toLowerCase();
-  return RFC4122_UUID_RE.test(clean) ? clean : null;
+  return isValidUuid(clean) ? clean : null;
 }
 
 export async function claimSeedCrawlLease(sql, { sqlWithRetry, pinId, callerLeaseToken = null }) {

@@ -199,7 +199,7 @@ describe('172.1 [P1-1] Strict deadlineMs Enforcement & Zero Discard of Already-F
     const statsPast = {};
     const pastDl = Date.now() + 400;
     const enrichedPast = await inspectPinsConcurrently(pins, { id: 11 }, 'PastDl', {
-      nowMs: todayMs, deadlineMs: pastDl, skipJitter: true, statsOut: statsPast,
+      nowMs: todayMs, deadlineMs: pastDl, enforceDailyFreshnessCap: true, skipJitter: true, statsOut: statsPast,
       batchPidgetsFn: async () => {
         await new Promise((r) => setTimeout(r, Math.max(20, (pastDl - Date.now()) + 30)));
         return new Map([

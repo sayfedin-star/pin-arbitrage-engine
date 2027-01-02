@@ -75,9 +75,9 @@ describe('66A. Non-Starving Probes, Precedence & Live-Pin Quarantine (S4-1/2/5/6
     await probeDomainsDue(sql, { workspaceId: 2, folderId: 10 });
     await probeTaxonomyDue(sql, { workspaceId: 2, folderId: 10 });
 
-    const creatorQ = sql.calls[0].sql;
-    const domainQ = sql.calls[1].sql;
-    const taxQueries = sql.calls.slice(2).map((c) => c.sql);
+    const creatorQ = sql.calls.find((c) => /folder_competitor_items/i.test(c.sql))?.sql || '';
+    const domainQ = sql.calls.find((c) => /folder_pinned_domains/i.test(c.sql))?.sql || '';
+    const taxQueries = sql.calls.filter((c) => !/folder_competitor_items|folder_pinned_domains|FROM system_settings/i.test(c.sql)).map((c) => c.sql);
     const taxJoined = taxQueries.join('\n');
 
     assert.equal(/LIMIT\s+250/i.test(creatorQ), false, 'probeCreatorsDue must remove LIMIT 250 starvation');

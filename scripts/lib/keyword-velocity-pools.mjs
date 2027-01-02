@@ -17,6 +17,7 @@ import { isPhase1aDueSql, resolveWorkspacePhase1AClaimMode } from '../../src/mod
 import { activeSerpCampaignFilterSql } from '../../src/lib/sql-guards.mjs';
 import { Semaphore, sleepAbortable } from '../../src/utils.mjs';
 import { crawlKeywordSERP } from '../../src/modules/keywords/serp-crawler.mjs';
+import { releaseKeywordCrawlLease } from '../../src/modules/keywords/serp-crawler-dual.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { redactText } from '../../src/lib/ci-redaction.mjs';
 import { toPositiveIntOrNull } from './fleet-matrix.mjs';
@@ -25,7 +26,7 @@ import { runStage1ExpansionSlice } from './keyword-fleet-expansion.mjs';
 import { fetchIntakeCapsuleModeByKeywordId } from './keyword-fleet-dispatch-config.mjs';
 import {
   classifyFatalSerpSqlError, createPhase1AShardContextCache,
-  preloadPhase1AShardData, releaseKeywordCrawlLease, runPhase1ASerpHarvestForKeyword
+  preloadPhase1AShardData, runPhase1ASerpHarvestForKeyword
 } from './keyword-velocity-db.mjs';
 
 const isTestEnv = () => typeof process !== 'undefined' && (process.env?.NODE_ENV === 'test' || Boolean(process.env?.NODE_TEST_CONTEXT));
@@ -56,12 +57,12 @@ export async function loadPhase1AWorkStealingWorkspaces(targetSql, {
       COUNT(DISTINCT wcp.id) FILTER (WHERE wcp.is_enabled = TRUE)::int AS enabled_count,
       COUNT(DISTINCT wcp.id) FILTER (
         WHERE wcp.is_enabled = TRUE
-          AND COALESCE(NULLIF(LOWER(wcp.cookie_health), ''), 'untested') NOT IN ('expired', 'decrypt_failed')
+          AND COALESCE(NULLIF(LOWER(wcp.cookie_health), ''), 'untested') IN ('valid', 'untested')
           AND (wcp.auth_cooldown_until IS NULL OR wcp.auth_cooldown_until <= NOW())
       )::int AS healthy_count,
       COALESCE(MIN(wcp.aimd_target_rps) FILTER (
         WHERE wcp.is_enabled = TRUE
-          AND COALESCE(NULLIF(LOWER(wcp.cookie_health), ''), 'untested') NOT IN ('expired', 'decrypt_failed')
+          AND COALESCE(NULLIF(LOWER(wcp.cookie_health), ''), 'untested') IN ('valid', 'untested')
           AND (wcp.auth_cooldown_until IS NULL OR wcp.auth_cooldown_until <= NOW())
       ), 2.0)::real AS min_target_rps
     FROM workspace_keywords wk
@@ -235,7 +236,7 @@ export async function runPhase1ASerpBatch(sql, keywordIds, {
         } finally {
           if (!leaseConfirmedClear && !managedBatchLease) {
             try {
-              await releaseKeywordCrawlLease(sql, kid, effectiveToken, explicitWorkspaceId);
+              await releaseKeywordCrawlLease(sql, { workspaceId: explicitWorkspaceId, keywordId: kid, effectiveToken });
             } catch (leaseErr) {
               if (isFatalPgSqlError(leaseErr)) {
                 if (!fatalSerpDbErr) fatalSerpDbErr = leaseErr;

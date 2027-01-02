@@ -278,7 +278,7 @@ async function provePillar3Phase1BSkinnyAndHydrate(sql) {
     await tx`INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, is_displaced) VALUES (${wid}, ${kw.id}, ${pStale}, 1, FALSE);`;
 
     // Pass 1 skinny discovery: excludes satisfied same-day pin, keeps unhydrated/missing-DNA/stale
-    const dueRows = await discoverOrderedDueVelocityPins(tx, { mode: 'folder_pin_partition', workspaceId: wid, folderId: f.id, force: false, forceDeep: false });
+    const dueRows = await discoverOrderedDueVelocityPins(tx, { mode: 'folder_pin_partition', workspaceId: wid, folderId: f.id, force: false, forceDeep: false, enforceDailyFreshnessCap: true });
     assert.deepEqual(dueRows.map((r) => r.pin_id).sort(), [pMiss, pStale, pUnh].sort());
     for (const r of dueRows) {
       for (const wideCol of ['description', 'metadata', 'visual_annotations', 'alt_text', 'folder_positions']) {
@@ -287,7 +287,7 @@ async function provePillar3Phase1BSkinnyAndHydrate(sql) {
     }
 
     // --force bypasses same-day UTC skip
-    const forcedRows = await discoverOrderedDueVelocityPins(tx, { mode: 'folder_pin_partition', workspaceId: wid, folderId: f.id, force: true, forceDeep: false });
+    const forcedRows = await discoverOrderedDueVelocityPins(tx, { mode: 'folder_pin_partition', workspaceId: wid, folderId: f.id, force: true, forceDeep: false, enforceDailyFreshnessCap: true });
     assert.deepEqual(forcedRows.map((r) => r.pin_id).sort(), [pMiss, pSat, pStale, pUnh].sort());
 
     // Verify Migration 017 dropped idx_ctp_active_mod20 while preserving idx_cbp_hashtext_mod20 & idx_wctp_active_mod20

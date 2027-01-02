@@ -115,11 +115,11 @@ function buildValidHandlesCteSql(sql, opts) {
   )`;
 }
 
-export async function collectDueCreatorMetricsUsernames(sql, { workspaceId = null, folderId = null, forceAll = false } = {}) {
+export async function collectDueCreatorMetricsUsernames(sql, { workspaceId = null, folderId = null, forceAll = false, enforceDailyFreshnessCap = false } = {}) {
   const rows = await sql`
     WITH ${buildValidHandlesCteSql(sql, { workspaceId, folderId })}
     SELECT vh.username FROM valid_handles vh LEFT JOIN competitor_profiles cp ON cp.username = vh.username
-    WHERE ${buildValidCreatorHandleWhereSql(sql)} AND ${buildCreatorProfileDueWhereSql(sql, { forceRefresh: forceAll })}
+    WHERE ${buildValidCreatorHandleWhereSql(sql)} AND ${buildCreatorProfileDueWhereSql(sql, { forceRefresh: forceAll, enforceDailyFreshnessCap })}
     ORDER BY (cp.last_synced_at IS NULL) DESC, cp.last_synced_at ASC NULLS FIRST, vh.username ASC;`;
   const out = [];
   const seen = new Set();
@@ -149,7 +149,7 @@ export async function loadCreatorMetricsTargetsByUsernames(sql, usernames = []) 
 }
 
 export async function loadDueCreatorMetricsTargets(sql, {
-  workspaceId = null, folderId = null, forceAll = false, workerIndex = 0, workerTotal = 1
+  workspaceId = null, folderId = null, forceAll = false, enforceDailyFreshnessCap = false, workerIndex = 0, workerTotal = 1
 } = {}) {
   const wTotal = clampInt(workerTotal, 1, 1, MAX_CREATOR_METRICS_SHARDS);
   const wIdx = clampInt(workerIndex, 0, 0, wTotal - 1);
@@ -160,7 +160,7 @@ export async function loadDueCreatorMetricsTargets(sql, {
            cp.monthly_reach, cp.profile_views, cp.total_pins, cp.total_boards,
            cp.follower_count, cp.following_count, cp.profile_status, cp.deleted_at, cp.metadata, cp.last_synced_at
     FROM valid_handles vh LEFT JOIN competitor_profiles cp ON cp.username = vh.username
-    WHERE ${buildValidCreatorHandleWhereSql(sql)} AND ${buildCreatorProfileDueWhereSql(sql, { forceRefresh: forceAll })} ${shardPred}
+    WHERE ${buildValidCreatorHandleWhereSql(sql)} AND ${buildCreatorProfileDueWhereSql(sql, { forceRefresh: forceAll, enforceDailyFreshnessCap })} ${shardPred}
     ORDER BY (cp.last_synced_at IS NULL) DESC, cp.last_synced_at ASC NULLS FIRST, vh.username ASC;`;
   return (Array.isArray(rows) ? rows : []).map((r) => {
     const clean = normalizePinterestUsername(r?.username);

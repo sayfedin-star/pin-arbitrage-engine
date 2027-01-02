@@ -351,7 +351,7 @@ describe('216.4 Fleet Pidgets 600s Fail-Fast on 429, Strict Purity & Unified Pre
     assert.equal(hydratedRec.extra_meta.hydration_attempted_utc, undefined);
 
     const dueSql = createMockSql(() => [{ remaining: 5 }]);
-    await countDueVelocityPins(dueSql, { todayUtcIso: '2026-12-25', velocityKeywordIds: [1] });
+    await countDueVelocityPins(dueSql, { todayUtcIso: '2026-12-25', velocityKeywordIds: [1], enforceDailyFreshnessCap: true });
     assert.match(dueSql.calls[0].sql, /\(ump\.is_hydrated = TRUE AND ump\.save_count IS NOT NULL\)\s+OR\s+COALESCE\(ump\.metadata->>'hydration_attempted_utc',\s*''\)\s*<\s*\$\d+/i);
 
     // Pass 1 -> Pass 2 -> Pass 3 resume persistence (persists terminal remaining_due on max_resumes_reached and 0 on complete)

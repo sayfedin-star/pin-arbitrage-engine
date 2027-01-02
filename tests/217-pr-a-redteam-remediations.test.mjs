@@ -302,7 +302,7 @@ describe('217.4 [P1-2] Zero Residual updated_at Spoofs of last_scraped_at', () =
 describe('217.5 [P1-3] Unified Stage-0 & Worker Due-Pin Predicate + target_utc_date Rollover Anchor', () => {
   it('shares annotationSatisfiedSql across countDueVelocityPins, discoverOrderedDueVelocityPins, and dynamic queue workers with target_utc_date anchor', async () => {
     const dueSql = createMockSql(() => [{ remaining: 3 }]);
-    await countDueVelocityPins(dueSql, { todayUtcIso: '2026-12-25', velocityKeywordIds: [1], emptyAnnotationRetryEnabled: true, emptyAnnotationRetryDays: 7 });
+    await countDueVelocityPins(dueSql, { todayUtcIso: '2026-12-25', velocityKeywordIds: [1], enforceDailyFreshnessCap: true, emptyAnnotationRetryEnabled: true, emptyAnnotationRetryDays: 7 });
     assert.match(dueSql.calls[0].sql, /OR NOT \(COALESCE\(jsonb_typeof\(ump\.visual_annotations\) = 'array'/i);
     assert.match(dueSql.calls[0].sql, /deep_dna_checked_at[\s\S]*INTERVAL '7 days'/i);
     assert.match(dueSql.calls[0].sql, /\(ump\.is_hydrated = TRUE AND ump\.save_count IS NOT NULL\)\s+OR\s+COALESCE\(ump\.metadata->>'hydration_attempted_utc',\s*''\)\s*<\s*\$\d+/i);
@@ -310,13 +310,13 @@ describe('217.5 [P1-3] Unified Stage-0 & Worker Due-Pin Predicate + target_utc_d
     const discSql = createMockSql(() => []);
     await discoverOrderedDueVelocityPins(discSql, {
       mode: 'keyword_sweep', scopedKeywordIds: [1], includeStandalonePools: false,
-      targetUtcDate: '2026-12-25', emptyAnnotationRetryEnabled: true, emptyAnnotationRetryDays: 7
+      targetUtcDate: '2026-12-25', enforceDailyFreshnessCap: true, emptyAnnotationRetryEnabled: true, emptyAnnotationRetryDays: 7
     });
     assert.match(discSql.calls[0].sql, /'2026-12-25'::date/i);
     assert.match(discSql.calls[0].sql, /COALESCE\(ump\.metadata->>'hydration_attempted_utc',\s*''\) >= '2026-12-25'/i);
     assert.match(discSql.calls[0].sql, /deep_dna_checked_at[\s\S]*INTERVAL '7 days'/i);
 
-    const anchoredPred = buildPhase1BDuePinPredicateSql(dueSql, { alias: 'ump', targetUtcDate: '2026-12-25' }).text;
+    const anchoredPred = buildPhase1BDuePinPredicateSql(dueSql, { alias: 'ump', targetUtcDate: '2026-12-25', enforceDailyFreshnessCap: true }).text;
     assert.match(anchoredPred, /\(ump\.last_scraped_at AT TIME ZONE 'UTC'\)::date >= '2026-12-25'::date/i);
     assert.match(anchoredPred, /COALESCE\(ump\.metadata->>'hydration_attempted_utc',\s*''\) >= '2026-12-25'/i);
 
@@ -326,7 +326,7 @@ describe('217.5 [P1-3] Unified Stage-0 & Worker Due-Pin Predicate + target_utc_d
       cfg: {
         fleetPhase: 'phase1b', workerIndex: 0, workerTotal: 2, compactMatrix: true,
         rawTargetKeyword: 'all', targetKeyword: '', workspaceIdInput: 1, enableSerpHarvest: false,
-        maxCatalogInspect: 0, targetUtcDate: '2026-12-25'
+        maxCatalogInspect: 0, targetUtcDate: '2026-12-25', enforceDailyFreshnessCap: true
       }
     });
     const serpQuery = workerSql.calls.find((c) => /FROM keyword_serp_positions ksp/i.test(c.sql));

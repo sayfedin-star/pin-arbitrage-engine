@@ -218,7 +218,7 @@ describe('181.3 Unified 6-Pool countDueVelocityPins & Folder-Scoped Dismiss Excl
       ['targeted force', { workspaceId: 2, targetKeyword: 'oak desk', velocityKeywordIds: [10] }]
     ]) {
       const defSql = createMockSql(() => [{ remaining: 0 }]);
-      await countDueVelocityPins(defSql, { todayUtcIso: '2026-12-23', ...opts });
+      await countDueVelocityPins(defSql, { todayUtcIso: '2026-12-23', enforceDailyFreshnessCap: true, ...opts });
       assert.match(defSql.calls[0].sql, /last_scraped_at/i, `${label} default must apply staleness filter`);
       assert.match(defSql.calls[0].sql, /hydration_attempted_utc/i, `${label} default must apply attempt filter`);
 

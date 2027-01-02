@@ -146,7 +146,7 @@ describe('36. P2-07 Primary DB Propagation (cluster-builder, cluster-intel-crawl
       return [];
     });
     await assert.rejects(
-      () => buildNewbornKeywordCluster(failingSql, { seedKeyword: 'cozy soup', workspaceId: 2, router: { requestJson: async () => ({ ok: false, data: null }) }, enrichLimit: 5 }),
+      () => buildNewbornKeywordCluster(failingSql, { seedKeyword: 'cozy soup', workspaceId: 2, router: { requestJson: async () => ({ ok: false, data: null }) }, enrichLimit: 5, routerOptions: { fetchImpl: async () => new Response('[]', { status: 200 }) } }),
       /terminating connection/i
     );
   });

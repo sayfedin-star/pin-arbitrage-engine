@@ -11,6 +11,7 @@ import {
 } from '../../src/domain/pin-intelligence-titles.mjs';
 import { evaluateLivePinMetricAcceptance } from '../../src/lib/math-hydration.mjs';
 import { isStage1AnnotationCheckSatisfied } from '../../src/modules/workspaces/settings-helpers.mjs';
+import { toIsoOrNull } from '../../src/utils.mjs';
 import { clampInt, toTimestampMs } from './fleet-matrix.mjs';
 import { isPinConfirmedDeleted } from './keyword-velocity-records.mjs';
 
@@ -141,21 +142,36 @@ export function evaluateHydrationGuard(pin, currentUtcTimestamp = Date.now(), op
     };
   }
 
-  const sameUtcDay = (
-    !isForce &&
-    options.skipSameDayUtc !== false &&
-    Number.isFinite(lastScrapedMs) &&
-    toUtcDateIso(lastScrapedMs) === toUtcDateIso(currentUtcTimestamp)
-  );
-  if (sameUtcDay) {
-    return {
-      shouldFetch: false,
-      lane: 'cache',
-      shouldFetchDeep: false,
-      sameDaySkipped: true,
-      reason: 'same_day_utc_hydrated_skip',
-      reuseTelemetry
-    };
+  if (!isForce && options.skipSameDayUtc !== false && Number.isFinite(lastScrapedMs)) {
+    if (options.enforceDailyFreshnessCap === true) {
+      const cleanTarget = /^\d{4}-\d{2}-\d{2}$/.test(String(options.targetUtcDate || '').trim())
+        ? String(options.targetUtcDate).trim()
+        : null;
+      const targetDayIso = cleanTarget || toUtcDateIso(currentUtcTimestamp);
+      if (toUtcDateIso(lastScrapedMs) >= targetDayIso) {
+        return {
+          shouldFetch: false,
+          lane: 'cache',
+          shouldFetchDeep: false,
+          sameDaySkipped: true,
+          reason: 'same_day_utc_hydrated_skip',
+          reuseTelemetry
+        };
+      }
+    } else {
+      const runStartedIso = toIsoOrNull(options.runStartedAt);
+      const runStartedMs = runStartedIso ? Date.parse(runStartedIso) : NaN;
+      if (Number.isFinite(runStartedMs) && lastScrapedMs >= runStartedMs) {
+        return {
+          shouldFetch: false,
+          lane: 'cache',
+          shouldFetchDeep: false,
+          sameDaySkipped: true,
+          reason: 'current_run_hydrated_skip',
+          reuseTelemetry
+        };
+      }
+    }
   }
 
   return {
@@ -166,6 +182,25 @@ export function evaluateHydrationGuard(pin, currentUtcTimestamp = Date.now(), op
     reason: isForce ? 'force_pidgets_refresh' : 'pidgets_fast_telemetry',
     reuseTelemetry: null
   };
+}
+
+export function isSameDayUnhydratableSkip(pin, nowMs, options = {}) {
+  if (!pin || typeof pin !== 'object') return false;
+  if (options.skipSameDayUtc === false || resolveForceRefreshFlag(options) || resolveForceDeepFlag(options)) return false;
+  if (pin.save_count != null && pin.is_hydrated !== false) return false;
+  if (options.enforceDailyFreshnessCap === true) {
+    const attemptedUtc = String(pin.metadata?.hydration_attempted_utc || '').trim();
+    if (!attemptedUtc) return false;
+    const cleanTarget = /^\d{4}-\d{2}-\d{2}$/.test(String(options.targetUtcDate || '').trim())
+      ? String(options.targetUtcDate).trim()
+      : null;
+    return attemptedUtc >= (cleanTarget || new Date(nowMs).toISOString().slice(0, 10));
+  }
+  const runStartedIso = toIsoOrNull(options.runStartedAt);
+  const rawAt = String(pin.metadata?.hydration_attempted_at || '').trim();
+  const attemptedAtIso = rawAt.includes('T') ? toIsoOrNull(rawAt) : null;
+  if (!runStartedIso || !attemptedAtIso) return false;
+  return Date.parse(attemptedAtIso) >= Date.parse(runStartedIso);
 }
 
 /**

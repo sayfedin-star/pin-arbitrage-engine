@@ -233,6 +233,7 @@ describe('232.4 [V-08 + P2 #9] C8 Midnight UTC Rollover Consistency & Flush Conc
       { id: 7 }
     );
     assert.equal(frozenRec.extra_meta.hydration_attempted_utc, '2026-12-25');
+    assert.equal(frozenRec.extra_meta.hydration_attempted_at, '2026-12-26T00:05:00.000Z');
 
     // Fallback to UTC today when targetUtcDate is omitted
     const fallbackRec = buildInspectedPinRecord(
@@ -258,7 +259,7 @@ describe('232.4 [V-08 + P2 #9] C8 Midnight UTC Rollover Consistency & Flush Conc
       { id: 7 },
       'MidnightSkip',
       {
-        nowMs: postMidnightMs, targetUtcDate: '2026-12-25', skipJitter: true, statsOut: skipStats,
+        nowMs: postMidnightMs, targetUtcDate: '2026-12-25', enforceDailyFreshnessCap: true, skipJitter: true, statsOut: skipStats,
         batchPidgetsFn: async () => new Map(),
         fetchPinHybridFn: async () => { deepCalls += 1; return { ok: true, status: 200, pin: { save_count: 10, has_explicit_saves: true } }; }
       }
@@ -267,9 +268,9 @@ describe('232.4 [V-08 + P2 #9] C8 Midnight UTC Rollover Consistency & Flush Conc
 
     // 3. keyword-velocity-due-sql.mjs >= and < midnight-safe predicates
     const dueSql = createMockSql(() => [{ remaining: 0 }]);
-    const predAnchored = buildPhase1BDuePinPredicateSql(dueSql, { alias: 'ump', targetUtcDate: '2026-12-25' }).text;
+    const predAnchored = buildPhase1BDuePinPredicateSql(dueSql, { alias: 'ump', targetUtcDate: '2026-12-25', enforceDailyFreshnessCap: true }).text;
     assert.match(predAnchored, /COALESCE\(ump\.metadata->>'hydration_attempted_utc',\s*''\) >= '2026-12-25'/i);
-    await countDueVelocityPins(dueSql, { todayUtcIso: '2026-12-25', velocityKeywordIds: [7] });
+    await countDueVelocityPins(dueSql, { todayUtcIso: '2026-12-25', velocityKeywordIds: [7], enforceDailyFreshnessCap: true });
     assert.match(dueSql.calls[0].sql, /COALESCE\(ump\.metadata->>'hydration_attempted_utc',\s*''\) < \$\d+/i);
 
     // 4. P2 #9: flushToUnifiedPostgres strips hydration_attempted_utc from ingestPinsBatch payload so guarded stampHydrationAttemptedUtcTx is sole writer
@@ -288,15 +289,17 @@ describe('232.4 [V-08 + P2 #9] C8 Midnight UTC Rollover Consistency & Flush Conc
     const ingestRows = unwrapJson(ingestCall.values[0]);
     for (const r of ingestRows) {
       assert.equal(r.metadata?.hydration_attempted_utc, undefined, `ingestPinsBatch metadata must NOT carry hydration_attempted_utc for ${r.pin_id}`);
+      assert.equal(r.metadata?.hydration_attempted_at, undefined, `ingestPinsBatch metadata must NOT carry hydration_attempted_at for ${r.pin_id}`);
     }
     const stampUpdate = flushSql.calls.find((c) => /UPDATE universal_master_pins ump/i.test(c.sql) && /hydration_attempted_utc/i.test(c.sql));
     assert.ok(stampUpdate, 'Expected stampHydrationAttemptedUtcTx UPDATE');
     assert.match(stampUpdate.sql, /AND \(ump\.save_count IS NULL OR ump\.is_hydrated = FALSE\)/i);
+    assert.match(stampUpdate.sql, /hydration_attempted_at.*IS DISTINCT FROM u\.attempted_at/i);
     const stampRows = unwrapJson(stampUpdate.values[0]);
-    assert.deepEqual(stampRows, [
-      { pin_id: '232300000001', attempted_utc: '2026-12-25' },
-      { pin_id: '232300000004', attempted_utc: '2026-12-25' }
-    ]);
+    assert.equal(stampRows.length, 2);
+    assert.deepEqual([stampRows[0].pin_id, stampRows[0].attempted_utc, stampRows[0].attempted_at], ['232300000001', '2026-12-25', '2026-12-26T00:05:00.000Z']);
+    assert.deepEqual([stampRows[1].pin_id, stampRows[1].attempted_utc], ['232300000004', '2026-12-25']);
+    assert.ok(Number.isFinite(Date.parse(stampRows[1].attempted_at)), 'Expected valid ISO attempted_at');
 
     // 5. overnight-digest-queries.mjs: matches post-midnight updated manifest by target_utc_date & counts >= utcDate stubs
     const qSql = createMockSql((q) => {
@@ -387,7 +390,7 @@ describe('232.5 [P2 #1 + Wave 1B C8] Stamped-Stub Telemetry, Distinct Multi-Pass
       context: { id: 7, workspace_id: 1 }, sliceLabel: 'Slice232', manifestKey: 'daily-pulse:test:all:1:232',
       workerIndex: 0, targetUtcDate: '2026-12-25', retryConfig: { emptyAnnotationRetryEnabled: false, emptyAnnotationRetryDays: 7 },
       inspectOptions: {
-        nowMs: postMidnightMs, skipJitter: true, batchPidgetsFn: async () => new Map(),
+        nowMs: postMidnightMs, enforceDailyFreshnessCap: true, skipJitter: true, batchPidgetsFn: async () => new Map(),
         fetchPinHybridFn: async () => ({ ok: true, status: 200, pin: { title: 'Unhydratable Stub' } })
       }
     });
@@ -431,7 +434,7 @@ describe('232.5 [P2 #1 + Wave 1B C8] Stamped-Stub Telemetry, Distinct Multi-Pass
         cfg: {
           fleetPhase: 'phase1b', workerIndex: 0, workerTotal: 1, workspaceIdInput: 1,
           rawTargetKeyword: 'all', enableSerpHarvest: false, maxCatalogInspect: 0,
-          targetUtcDate: '2026-12-25', stepSummaryPath: aPath
+          targetUtcDate: '2026-12-25', enforceDailyFreshnessCap: true, stepSummaryPath: aPath
         }
       });
       await runSingleKeywordPartitionMode({
@@ -439,14 +442,14 @@ describe('232.5 [P2 #1 + Wave 1B C8] Stamped-Stub Telemetry, Distinct Multi-Pass
         cfg: {
           fleetPhase: 'phase1b', workerIndex: 0, workerTotal: 1, workspaceIdInput: 1,
           targetKeyword: 'oak shelf', keywordIdInput: 7, hasExplicitAllKeywordIdsEnv: true, velocityKeywordIdsInput: [7],
-          enableSerpHarvest: false, maxCatalogInspect: 0, targetUtcDate: '2026-12-25', stepSummaryPath: bPath
+          enableSerpHarvest: false, maxCatalogInspect: 0, targetUtcDate: '2026-12-25', enforceDailyFreshnessCap: true, stepSummaryPath: bPath
         }
       });
       await runFolderPinPartitionMode({
         sql: mkModeSql('232500000003'),
         cfg: {
           fleetPhase: 'phase1b', workerIndex: 0, workerTotal: 1, folderIdInput: 14, workspaceIdInput: 1,
-          enableSerpHarvest: false, maxCatalogInspect: 0, targetUtcDate: '2026-12-25', stepSummaryPath: cPath
+          enableSerpHarvest: false, maxCatalogInspect: 0, targetUtcDate: '2026-12-25', enforceDailyFreshnessCap: true, stepSummaryPath: cPath
         }
       });
       for (const [label, filePath] of [['Mode A', aPath], ['Mode B', bPath], ['Mode C', cPath]]) {

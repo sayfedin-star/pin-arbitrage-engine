@@ -95,7 +95,7 @@ describe('236.1 UMP TOAST Single-Eval (OFFSET 0) & Zero No-Op OLD.metadata Detoa
     assert.equal(/-\s*'domain_official_user'/i.test(upQ), false);
 
     // P1-3(b): 0 no-op OLD.metadata detoast in repository-upsert-sql WHERE
-    assert.match(whereBlock, /EXCLUDED\.is_hydrated\s*=\s*TRUE\s+AND\s+EXCLUDED\.save_count\s+IS\s+NOT\s+NULL\s+AND\s+COALESCE\(universal_master_pins\.is_hydrated,\s*FALSE\)\s*=\s*FALSE\s+AND\s+\(universal_master_pins\.metadata\s*\?\s*'hydration_attempted_utc'\)/i);
+    assert.match(whereBlock, /EXCLUDED\.is_hydrated\s*=\s*TRUE\s+AND\s+EXCLUDED\.save_count\s+IS\s+NOT\s+NULL\s+AND\s+COALESCE\(universal_master_pins\.is_hydrated,\s*FALSE\)\s*=\s*FALSE\s+AND\s+\(universal_master_pins\.metadata\s*\?\s*'hydration_attempted_utc'\s+OR\s+universal_master_pins\.metadata\s*\?\s*'hydration_attempted_at'\)/i);
     assert.equal(/COALESCE\(universal_master_pins\.is_hydrated,\s*FALSE\)\s*=\s*TRUE\s+AND\s+universal_master_pins\.save_count\s+IS\s+NOT\s+NULL\)\)\s+AND\s+\(universal_master_pins\.metadata\s*\?\s*'hydration_attempted_utc'\)/i.test(whereBlock), false);
     assert.match(whereBlock, /EXCLUDED\.metadata->'annotations_with_links'\s+IS\s+NOT\s+NULL\s+AND\s+jsonb_typeof\(EXCLUDED\.metadata->'annotations_with_links'\)\s*=\s*'array'\s+AND\s+jsonb_array_length\(EXCLUDED\.metadata->'annotations_with_links'\)\s*>\s*0\s+AND\s+\(jsonb_typeof\(universal_master_pins\.metadata->'annotations_with_links'\)\s*<>\s*'array'/i);
 
@@ -120,7 +120,7 @@ describe('236.1 UMP TOAST Single-Eval (OFFSET 0) & Zero No-Op OLD.metadata Detoa
     const catWhere = catQ.slice(catQ.indexOf('\n        WHERE '));
     assert.match(catQ, SINGLE_EVAL_TOAST_RE, 'catalog-hydration must use single-eval OFFSET 0 TOAST guard');
     assert.equal(/-\s*'domain_official_user'/i.test(catQ), false);
-    assert.match(catWhere, /COALESCE\(EXCLUDED\.is_hydrated,\s*FALSE\)\s+AND\s+EXCLUDED\.save_count\s+IS\s+NOT\s+NULL\s+AND\s+COALESCE\(universal_master_pins\.is_hydrated,\s*FALSE\)\s*=\s*FALSE\s+AND\s+\(universal_master_pins\.metadata\s*\?\s*'hydration_attempted_utc'\)/i);
+    assert.match(catWhere, /COALESCE\(EXCLUDED\.is_hydrated,\s*FALSE\)\s+AND\s+EXCLUDED\.save_count\s+IS\s+NOT\s+NULL\s+AND\s+COALESCE\(universal_master_pins\.is_hydrated,\s*FALSE\)\s*=\s*FALSE\s+AND\s+\(universal_master_pins\.metadata\s*\?\s*'hydration_attempted_utc'\s+OR\s+universal_master_pins\.metadata\s*\?\s*'hydration_attempted_at'\)/i);
     assert.match(catWhere, /EXCLUDED\.metadata->'annotations_with_links'\s+IS\s+NOT\s+NULL\s+AND\s+jsonb_typeof\(EXCLUDED\.metadata->'annotations_with_links'\)\s*=\s*'array'[\s\S]*universal_master_pins\.metadata->'annotations_with_links'/i);
     assert.match(catWhere, /EXCLUDED\.metadata->'domain_official_user'\s+IS\s+NOT\s+NULL\s+AND\s+EXCLUDED\.metadata->'domain_official_user'\s+IS\s+DISTINCT\s+FROM\s+universal_master_pins\.metadata->'domain_official_user'/i);
   });

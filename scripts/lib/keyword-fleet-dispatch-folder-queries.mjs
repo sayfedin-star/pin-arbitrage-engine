@@ -77,12 +77,12 @@ export async function resolvePhase1ACookieAwareCap(sql, { plannedShards = 0, wor
         COUNT(wcp.id) FILTER (WHERE wcp.is_enabled = TRUE)::int AS enabled_count,
         COUNT(wcp.id) FILTER (
           WHERE wcp.is_enabled = TRUE
-            AND COALESCE(NULLIF(LOWER(wcp.cookie_health), ''), 'untested') NOT IN ('expired', 'decrypt_failed')
+            AND COALESCE(NULLIF(LOWER(wcp.cookie_health), ''), 'untested') IN ('valid', 'untested')
             AND (wcp.auth_cooldown_until IS NULL OR wcp.auth_cooldown_until <= NOW())
         )::int AS healthy_count,
         COALESCE(MIN(wcp.aimd_target_rps) FILTER (
           WHERE wcp.is_enabled = TRUE
-            AND COALESCE(NULLIF(LOWER(wcp.cookie_health), ''), 'untested') NOT IN ('expired', 'decrypt_failed')
+            AND COALESCE(NULLIF(LOWER(wcp.cookie_health), ''), 'untested') IN ('valid', 'untested')
             AND (wcp.auth_cooldown_until IS NULL OR wcp.auth_cooldown_until <= NOW())
         ), 2.0)::real AS min_target_rps
       FROM active_ws aw
@@ -251,9 +251,14 @@ export async function dispatchFolderPinPartitionMode(sql, ctx) {
         targetKeyword: scopedTerms ? scopedTerms.join(',') : '',
         intakeBatchId: ctx.intakeBatchId,
         velocityKeywordIds: folderVelocityKeywords.map((k) => k.id),
-        forceRefresh
+        forceRefresh,
+        enforceDailyFreshnessCap: Boolean(ctx.enforceDailyFreshnessCap),
+        runStartedAt: ctx.runStartedAt || null
       })
     : 0;
+  if (effectiveSerpEnabled && folderKeywords.length > 0 && ctx.waitForAuthCookies) {
+    await ctx.waitForAuthCookies(folderKeywords.map((k) => k.id));
+  }
   const folderItemCount = Math.max(folderKeywords.length, folderVelocityKeywords.length, expansionTargetRows.length);
   const rawLaneBudget = resolveFleetLaneBudget({
     workflow: 'daily_pulse',

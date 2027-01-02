@@ -232,7 +232,10 @@ ${renderCreatorPreviewState()}
                 </div>
               </div>
               <div class="p-4 sm:p-5 flex flex-col justify-between gap-2 col-span-2 lg:col-span-1">
-                <span class="pae-th">Tracked daily pins</span>
+                <div>
+                  <span class="pae-th">Tracked daily pins</span>
+                  <p class="mt-0.5 text-[11px] leading-snug pae-muted">Stage 2 full-sweep/manual queue (Stage 1B auto-tracked pins sync via Daily Pulse).</p>
+                </div>
                 <div>
                   <div class="text-xl sm:text-2xl font-bold tracking-tight pae-text pae-num" x-text="formatNumber(activeCreatorTrackedPinsTotal || 0)"></div>
                   <button type="button" @click="switchCreatorTab('all_pins'); switchAccountPinsMode('tracked')" class="mt-0.5 text-[11px] font-semibold pae-muted hover:text-slate-900 dark:hover:text-slate-100 hover:underline cursor-pointer">View tracked list →</button>
